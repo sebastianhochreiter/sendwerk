@@ -1,0 +1,343 @@
+//! HTTP surface.
+//!
+//! The routes and their payloads follow the FileSender REST API closely enough
+//! that an existing client can be pointed at this server: create a transfer,
+//! add files, PUT every chunk, then call `complete`. Three behaviours differ
+//! from 3.16 on purpose, and all three come from bugs this project started
+//! against:
+//!
+//! * a premature `complete` answers 409 with the files that still miss chunks,
+//!   and the transfer stays uploadable, instead of failing with a 500 (#2951)
+//! * a chunk whose length does not match the grid is refused before it is
+//!   stored, not discovered after the upload (#2893)
+//! * expiry is applied on read, so a transfer that ran out cannot be
+//!   downloaded even if nothing has swept the table
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use sendwerk_core::{
+    ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, Validity,
+    ValidityError,
+};
+use sendwerk_storage::{ChunkStore, FileSystemChunked};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use time::OffsetDateTime;
+use tokio::sync::RwLock;
+
+#[derive(Clone)]
+pub struct AppState {
+    transfers: Arc<RwLock<HashMap<TransferId, Transfer>>>,
+    store: Arc<dyn ChunkStore>,
+}
+
+impl AppState {
+    pub fn new(store: Arc<dyn ChunkStore>) -> Self {
+        Self {
+            transfers: Arc::new(RwLock::new(HashMap::new())),
+            store,
+        }
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/status", get(status))
+        .route("/rest/transfer", post(create_transfer))
+        .route("/rest/transfer/{id}", get(get_transfer))
+        .route("/rest/transfer/{id}/file", post(add_file))
+        .route(
+            "/rest/transfer/{id}/file/{file_id}/chunk/{index}",
+            put(put_chunk),
+        )
+        .route("/rest/transfer/{id}/complete", post(complete))
+        .route("/download/{id}/{file_id}", get(download))
+        .with_state(state)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ApiError {
+    #[error("transfer not found")]
+    TransferNotFound,
+    #[error("file not found")]
+    FileNotFound,
+    #[error("validity must be between 1 and {0} days")]
+    InvalidValidity(u8),
+    #[error("chunk has {actual} bytes but the grid says {expected}")]
+    ChunkLength { actual: u64, expected: u64 },
+    #[error("transfer still has files without all chunks: {}", pending.len())]
+    Incomplete { pending: Vec<FileId> },
+    #[error(transparent)]
+    Transfer(#[from] TransferError),
+    #[error(transparent)]
+    Store(#[from] sendwerk_storage::StoreError),
+}
+
+impl From<ValidityError> for ApiError {
+    fn from(_: ValidityError) -> Self {
+        Self::InvalidValidity(sendwerk_core::MAX_DAYS_VALID)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = match &self {
+            Self::TransferNotFound => (StatusCode::NOT_FOUND, "transfer_not_found"),
+            Self::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
+            Self::InvalidValidity(_) => (StatusCode::BAD_REQUEST, "invalid_validity"),
+            Self::ChunkLength { .. } => (StatusCode::BAD_REQUEST, "chunk_length_mismatch"),
+            Self::Incomplete { .. } => (StatusCode::CONFLICT, "transfer_files_incomplete"),
+            Self::Transfer(TransferError::NotUploading) => {
+                (StatusCode::CONFLICT, "transfer_not_uploading")
+            }
+            Self::Transfer(TransferError::NotAvailable) => {
+                (StatusCode::CONFLICT, "transfer_not_available")
+            }
+            Self::Transfer(TransferError::DownloadLimitReached) => {
+                (StatusCode::FORBIDDEN, "download_limit_reached")
+            }
+            Self::Transfer(TransferError::Expired) => (StatusCode::GONE, "transfer_expired"),
+            Self::Transfer(TransferError::ChunkNotInFile { .. }) => {
+                (StatusCode::BAD_REQUEST, "chunk_not_in_file")
+            }
+            Self::Transfer(TransferError::DuplicateFileName) => {
+                (StatusCode::CONFLICT, "duplicate_file_name")
+            }
+            Self::Transfer(TransferError::IncompleteFile { .. }) => {
+                (StatusCode::CONFLICT, "transfer_files_incomplete")
+            }
+            Self::Transfer(TransferError::Chunk(ChunkError::IndexOutOfRange { .. })) => {
+                (StatusCode::BAD_REQUEST, "chunk_not_in_file")
+            }
+            Self::Transfer(TransferError::Chunk(_)) => {
+                (StatusCode::BAD_REQUEST, "invalid_chunk_grid")
+            }
+            Self::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+        };
+
+        let body = match &self {
+            Self::Incomplete { pending } => json!({
+                "error": code,
+                "message": "not every file has all of its chunks yet",
+                "pending_files": pending,
+            }),
+            other => json!({ "error": code, "message": other.to_string() }),
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CreateTransfer {
+    validity_days: Option<u8>,
+    max_downloads: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct TransferView {
+    id: TransferId,
+    state: &'static str,
+    expires_at: String,
+    validity_days: u8,
+    max_downloads: u32,
+    downloads: u32,
+    files: Vec<FileView>,
+}
+
+#[derive(Debug, Serialize)]
+struct FileView {
+    id: FileId,
+    name: String,
+    size: u64,
+    chunk_size: u64,
+    chunks: u64,
+    missing: Vec<u64>,
+}
+
+fn view(transfer: &Transfer) -> TransferView {
+    TransferView {
+        id: transfer.id(),
+        state: transfer.state().as_str(),
+        expires_at: transfer
+            .expires_at()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+        validity_days: transfer.validity().days(),
+        max_downloads: transfer.policy().max_downloads(),
+        downloads: transfer.downloads(),
+        files: transfer
+            .files()
+            .iter()
+            .map(|file| FileView {
+                id: file.id(),
+                name: file.name().to_string(),
+                size: file.size(),
+                chunk_size: file.grid().chunk_size(),
+                chunks: file.grid().chunk_count(),
+                missing: file.missing(),
+            })
+            .collect(),
+    }
+}
+
+async fn status(State(state): State<AppState>) -> impl IntoResponse {
+    let transfers = state.transfers.read().await.len();
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "transfers": transfers,
+        "time": OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+    }))
+}
+
+async fn create_transfer(
+    State(state): State<AppState>,
+    Json(body): Json<CreateTransfer>,
+) -> Result<Json<TransferView>, ApiError> {
+    let validity = match body.validity_days {
+        Some(days) => Validity::new(days)?,
+        None => Validity::default(),
+    };
+    let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
+    let transfer = Transfer::new(validity, policy);
+    let response = view(&transfer);
+    state
+        .transfers
+        .write()
+        .await
+        .insert(transfer.id(), transfer);
+    Ok(Json(response))
+}
+
+async fn get_transfer(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+) -> Result<Json<TransferView>, ApiError> {
+    let transfers = state.transfers.read().await;
+    let transfer = transfers.get(&id).ok_or(ApiError::TransferNotFound)?;
+    Ok(Json(view(transfer)))
+}
+
+#[derive(Debug, Deserialize)]
+struct AddFile {
+    name: String,
+    size: u64,
+    chunk_size: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct AddFileResponse {
+    file_id: FileId,
+    chunk_size: u64,
+    chunks: u64,
+}
+
+async fn add_file(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+    Json(body): Json<AddFile>,
+) -> Result<Json<AddFileResponse>, ApiError> {
+    let chunk_size = body
+        .chunk_size
+        .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
+
+    let mut transfers = state.transfers.write().await;
+    let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
+    let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
+    let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
+    Ok(Json(AddFileResponse {
+        file_id,
+        chunk_size,
+        chunks: file.grid().chunk_count(),
+    }))
+}
+
+async fn put_chunk(
+    State(state): State<AppState>,
+    Path((id, file_id, index)): Path<(TransferId, FileId, u64)>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let expected = {
+        let transfers = state.transfers.read().await;
+        let transfer = transfers.get(&id).ok_or(ApiError::TransferNotFound)?;
+        let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
+        file.grid()
+            .chunk_len(index)
+            .map_err(|_| ApiError::Transfer(TransferError::ChunkNotInFile { index }))?
+    };
+
+    if body.len() as u64 != expected {
+        return Err(ApiError::ChunkLength {
+            actual: body.len() as u64,
+            expected,
+        });
+    }
+
+    state.store.put_chunk(id, file_id, index, &body).await?;
+
+    let mut transfers = state.transfers.write().await;
+    let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
+    if let Some(file) = transfer.file_mut(file_id) {
+        file.mark_chunk(index)?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn complete(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+) -> Result<Json<TransferView>, ApiError> {
+    let mut transfers = state.transfers.write().await;
+    let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
+
+    match transfer.complete() {
+        Ok(()) => Ok(Json(view(transfer))),
+        Err(TransferError::IncompleteFile { .. }) => Err(ApiError::Incomplete {
+            pending: transfer.incomplete(),
+        }),
+        Err(other) => Err(ApiError::Transfer(other)),
+    }
+}
+
+async fn download(
+    State(state): State<AppState>,
+    Path((id, file_id)): Path<(TransferId, FileId)>,
+) -> Result<Vec<u8>, ApiError> {
+    let (chunks, size) = {
+        let mut transfers = state.transfers.write().await;
+        let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
+        transfer.expire_if_due(OffsetDateTime::now_utc());
+        transfer.register_download(OffsetDateTime::now_utc())?;
+        let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
+        (file.grid().chunk_count(), file.size())
+    };
+
+    let mut out = Vec::with_capacity(size as usize);
+    for index in 0..chunks {
+        out.extend_from_slice(&state.store.get_chunk(id, file_id, index).await?);
+    }
+    Ok(out)
+}
+
+pub async fn serve(store: Arc<dyn ChunkStore>, address: &str) -> std::io::Result<()> {
+    let app = router(AppState::new(store));
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    tracing::info!("listening on {}", listener.local_addr()?);
+    axum::serve(listener, app).await
+}
+
+pub async fn filesystem_store() -> std::io::Result<Arc<dyn ChunkStore>> {
+    let root = std::env::var("SENDWERK_STORAGE").unwrap_or_else(|_| "data/chunks".to_string());
+    let store = FileSystemChunked::new(root)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(Arc::new(store))
+}

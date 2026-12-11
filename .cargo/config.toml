@@ -1,0 +1,9 @@
+# Statically linked musl builds, so the binary runs on any Linux without a
+# glibc version to match. The linker is the one that ships with the toolchain.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[alias]
+t = "test --target x86_64-unknown-linux-musl"
+b = "build --release --target x86_64-unknown-linux-musl"

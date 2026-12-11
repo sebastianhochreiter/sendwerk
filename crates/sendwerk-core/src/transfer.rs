@@ -1,0 +1,524 @@
+//! Transfers, files and their state machine.
+//!
+//! The rules are the ones users already know from FileSender:
+//!
+//! * a transfer starts as `uploading` and only becomes `available` when every
+//!   chunk of every file has arrived
+//! * validity is 7 days by default and never more than 20
+//! * a download limit of zero means unlimited
+//! * an expired or closed transfer cannot be downloaded
+//!
+//! One behaviour is deliberately stricter than FileSender 3.16 before #2951:
+//! asking a transfer to complete while a file still has chunks missing returns
+//! the list of those files instead of a bare failure, and the state stays
+//! `uploading` so a later attempt can succeed. That is the bug this model was
+//! written against.
+
+use crate::chunk::{ChunkError, ChunkGrid};
+use crate::digest::sha256_hex;
+use crate::ids::{FileId, TransferId};
+use std::collections::BTreeSet;
+use time::{Duration, OffsetDateTime};
+
+pub const DEFAULT_DAYS_VALID: u8 = 7;
+pub const MAX_DAYS_VALID: u8 = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ValidityError {
+    #[error("validity must be between 1 and {MAX_DAYS_VALID} days, got {0}")]
+    OutOfRange(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validity {
+    days: u8,
+}
+
+impl Validity {
+    pub fn new(days: u8) -> Result<Self, ValidityError> {
+        if days == 0 || days > MAX_DAYS_VALID {
+            return Err(ValidityError::OutOfRange(days));
+        }
+        Ok(Self { days })
+    }
+
+    #[must_use]
+    pub fn days(self) -> u8 {
+        self.days
+    }
+}
+
+impl Default for Validity {
+    fn default() -> Self {
+        Self {
+            days: DEFAULT_DAYS_VALID,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadPolicy {
+    max_downloads: u32,
+}
+
+impl DownloadPolicy {
+    /// Zero means unlimited, as in `max_transfer_downloads`.
+    #[must_use]
+    pub fn new(max_downloads: u32) -> Self {
+        Self { max_downloads }
+    }
+
+    #[must_use]
+    pub fn max_downloads(self) -> u32 {
+        self.max_downloads
+    }
+
+    #[must_use]
+    pub fn allows(self, downloads_so_far: u32) -> bool {
+        self.max_downloads == 0 || downloads_so_far < self.max_downloads
+    }
+}
+
+impl Default for DownloadPolicy {
+    fn default() -> Self {
+        Self { max_downloads: 0 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferState {
+    Uploading,
+    Available,
+    Expired,
+    Closed,
+}
+
+impl TransferState {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Uploading => "uploading",
+            Self::Available => "available",
+            Self::Expired => "expired",
+            Self::Closed => "closed",
+        }
+    }
+
+    #[must_use]
+    pub fn can_download(self) -> bool {
+        matches!(self, Self::Available)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TransferError {
+    #[error("transfer is not uploading")]
+    NotUploading,
+    #[error("transfer is not available")]
+    NotAvailable,
+    #[error("download limit reached")]
+    DownloadLimitReached,
+    #[error("transfer has expired")]
+    Expired,
+    #[error("file {file_id} is missing {missing} of {total} chunks")]
+    IncompleteFile {
+        file_id: FileId,
+        missing: u64,
+        total: u64,
+    },
+    #[error("chunk index {index} is not part of this file")]
+    ChunkNotInFile { index: u64 },
+    #[error("a file with that name already exists in this transfer")]
+    DuplicateFileName,
+    #[error(transparent)]
+    Chunk(#[from] ChunkError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    id: FileId,
+    name: String,
+    grid: ChunkGrid,
+    received: BTreeSet<u64>,
+}
+
+impl FileEntry {
+    pub fn new(name: impl Into<String>, size: u64, chunk_size: u64) -> Result<Self, ChunkError> {
+        Ok(Self {
+            id: FileId::new(),
+            name: name.into(),
+            grid: ChunkGrid::new(chunk_size, size)?,
+            received: BTreeSet::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn id(&self) -> FileId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn grid(&self) -> ChunkGrid {
+        self.grid
+    }
+
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        self.grid.total_size()
+    }
+
+    /// Empty files count as complete, they have nothing to upload.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.received.len() as u64 == self.grid.chunk_count()
+    }
+
+    /// Chunk indices that have not arrived yet, in order.
+    #[must_use]
+    pub fn missing(&self) -> Vec<u64> {
+        self.grid.indices().filter(|i| !self.received.contains(i)).collect()
+    }
+
+    /// Records that a chunk arrived. An empty chunk is only accepted when the
+    /// grid says it is the empty tail of an empty file, everything else is
+    /// rejected by the storage layer on length.
+    pub fn mark_chunk(&mut self, index: u64) -> Result<(), TransferError> {
+        if index >= self.grid.chunk_count() {
+            return Err(TransferError::ChunkNotInFile { index });
+        }
+        self.received.insert(index);
+        Ok(())
+    }
+
+    /// Digest over the bytes, given in chunk order. The caller passes the
+    /// stored bytes so the digest covers what is on disk or in the bucket.
+    #[must_use]
+    pub fn digest(&self, chunks: &[Vec<u8>]) -> Option<String> {
+        if !self.is_complete() || chunks.len() as u64 != self.grid.chunk_count() {
+            return None;
+        }
+        let mut flat = Vec::with_capacity(self.size() as usize);
+        for chunk in chunks {
+            flat.extend_from_slice(chunk);
+        }
+        Some(sha256_hex(&flat))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Transfer {
+    id: TransferId,
+    files: Vec<FileEntry>,
+    state: TransferState,
+    validity: Validity,
+    policy: DownloadPolicy,
+    downloads: u32,
+    created_at: OffsetDateTime,
+}
+
+impl Transfer {
+    #[must_use]
+    pub fn new(validity: Validity, policy: DownloadPolicy) -> Self {
+        Self {
+            id: TransferId::new(),
+            files: Vec::new(),
+            state: TransferState::Uploading,
+            validity,
+            policy,
+            downloads: 0,
+            created_at: OffsetDateTime::now_utc(),
+        }
+    }
+
+    #[must_use]
+    pub fn id(&self) -> TransferId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn state(&self) -> TransferState {
+        self.state
+    }
+
+    #[must_use]
+    pub fn validity(&self) -> Validity {
+        self.validity
+    }
+
+    #[must_use]
+    pub fn policy(&self) -> DownloadPolicy {
+        self.policy
+    }
+
+    #[must_use]
+    pub fn downloads(&self) -> u32 {
+        self.downloads
+    }
+
+    #[must_use]
+    pub fn files(&self) -> &[FileEntry] {
+        &self.files
+    }
+
+    #[must_use]
+    pub fn created_at(&self) -> OffsetDateTime {
+        self.created_at
+    }
+
+    #[must_use]
+    pub fn expires_at(&self) -> OffsetDateTime {
+        self.created_at + Duration::days(i64::from(self.validity.days()))
+    }
+
+    pub fn add_file(
+        &mut self,
+        name: impl Into<String>,
+        size: u64,
+        chunk_size: u64,
+    ) -> Result<FileId, TransferError> {
+        if self.state != TransferState::Uploading {
+            return Err(TransferError::NotUploading);
+        }
+        let name = name.into();
+        if self.files.iter().any(|f| f.name == name) {
+            return Err(TransferError::DuplicateFileName);
+        }
+        let file = FileEntry::new(name, size, chunk_size)?;
+        let id = file.id();
+        self.files.push(file);
+        Ok(id)
+    }
+
+    pub fn file_mut(&mut self, id: FileId) -> Option<&mut FileEntry> {
+        self.files.iter_mut().find(|f| f.id == id)
+    }
+
+    #[must_use]
+    pub fn file(&self, id: FileId) -> Option<&FileEntry> {
+        self.files.iter().find(|f| f.id == id)
+    }
+
+    /// Files that still have chunks missing.
+    #[must_use]
+    pub fn incomplete(&self) -> Vec<FileId> {
+        self.files
+            .iter()
+            .filter(|f| !f.is_complete())
+            .map(FileEntry::id)
+            .collect()
+    }
+
+    /// Moves the transfer to `available` when every chunk of every file has
+    /// arrived. Called by the client after the last upload and, independently,
+    /// by the maintenance task, so a client that disappears mid transfer does
+    /// not leave a finished upload stuck in `uploading`.
+    pub fn complete(&mut self) -> Result<(), TransferError> {
+        if self.state != TransferState::Uploading {
+            return Err(TransferError::NotUploading);
+        }
+        if let Some(file) = self.files.iter().find(|f| !f.is_complete()) {
+            return Err(TransferError::IncompleteFile {
+                file_id: file.id(),
+                missing: file.grid.chunk_count() - file.received.len() as u64,
+                total: file.grid.chunk_count(),
+            });
+        }
+        self.state = TransferState::Available;
+        Ok(())
+    }
+
+    /// Counts a download if the transfer allows it.
+    pub fn register_download(&mut self, now: OffsetDateTime) -> Result<(), TransferError> {
+        if self.state == TransferState::Expired || now >= self.expires_at() {
+            self.state = TransferState::Expired;
+            return Err(TransferError::Expired);
+        }
+        if !self.state.can_download() {
+            return Err(TransferError::NotAvailable);
+        }
+        if !self.policy.allows(self.downloads) {
+            return Err(TransferError::DownloadLimitReached);
+        }
+        self.downloads += 1;
+        Ok(())
+    }
+
+    /// Applies expiry. Returns true when the state changed.
+    pub fn expire_if_due(&mut self, now: OffsetDateTime) -> bool {
+        if matches!(self.state, TransferState::Uploading | TransferState::Available)
+            && now >= self.expires_at()
+        {
+            self.state = TransferState::Expired;
+            return true;
+        }
+        false
+    }
+
+    pub fn close(&mut self) {
+        self.state = TransferState::Closed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::DEFAULT_CHUNK_SIZE;
+
+    fn transfer_with_one_file(size: u64, chunk_size: u64) -> (Transfer, FileId) {
+        let mut t = Transfer::new(Validity::default(), DownloadPolicy::default());
+        let id = t
+            .add_file("report.pdf", size, chunk_size)
+            .expect("file added");
+        (t, id)
+    }
+
+    #[test]
+    fn validity_defaults_to_seven_days() {
+        assert_eq!(Validity::default().days(), DEFAULT_DAYS_VALID);
+    }
+
+    #[test]
+    fn validity_rejects_zero_and_twenty_one() {
+        assert!(Validity::new(0).is_err());
+        assert!(Validity::new(21).is_err());
+        assert_eq!(Validity::new(20).expect("valid").days(), 20);
+    }
+
+    #[test]
+    fn a_transfer_starts_uploading_and_is_not_downloadable() {
+        let (t, _) = transfer_with_one_file(10, 4);
+        assert_eq!(t.state(), TransferState::Uploading);
+        assert!(!t.state().can_download());
+    }
+
+    #[test]
+    fn duplicate_file_names_are_rejected() {
+        let mut t = Transfer::new(Validity::default(), DownloadPolicy::default());
+        t.add_file("a.bin", 10, 4).expect("first");
+        assert_eq!(
+            t.add_file("a.bin", 10, 4),
+            Err(TransferError::DuplicateFileName)
+        );
+    }
+
+    #[test]
+    fn completion_needs_every_chunk() {
+        let (mut t, file) = transfer_with_one_file(10, 4);
+        t.file_mut(file).expect("file").mark_chunk(0).expect("chunk 0");
+        t.file_mut(file).expect("file").mark_chunk(1).expect("chunk 1");
+        assert!(matches!(
+            t.complete(),
+            Err(TransferError::IncompleteFile { missing: 1, total: 3, .. })
+        ));
+        assert_eq!(t.state(), TransferState::Uploading);
+    }
+
+    #[test]
+    fn completion_succeeds_once_the_last_chunk_arrives() {
+        let (mut t, file) = transfer_with_one_file(10, 4);
+        for index in 0..3 {
+            t.file_mut(file).expect("file").mark_chunk(index).expect("ok");
+        }
+        assert!(t.complete().is_ok());
+        assert_eq!(t.state(), TransferState::Available);
+    }
+
+    #[test]
+    fn an_empty_file_is_complete_immediately() {
+        let (mut t, file) = transfer_with_one_file(0, DEFAULT_CHUNK_SIZE);
+        assert!(t.file(file).expect("file").is_complete());
+        assert!(t.complete().is_ok());
+    }
+
+    #[test]
+    fn a_chunk_outside_the_grid_is_rejected() {
+        let (mut t, file) = transfer_with_one_file(10, 4);
+        assert_eq!(
+            t.file_mut(file).expect("file").mark_chunk(3),
+            Err(TransferError::ChunkNotInFile { index: 3 })
+        );
+    }
+
+    #[test]
+    fn a_completed_transfer_cannot_take_more_files() {
+        let (mut t, file) = transfer_with_one_file(4, 4);
+        t.file_mut(file).expect("file").mark_chunk(0).expect("ok");
+        t.complete().expect("complete");
+        assert_eq!(
+            t.add_file("late.bin", 4, 4),
+            Err(TransferError::NotUploading)
+        );
+    }
+
+    #[test]
+    fn downloads_are_counted_while_available() {
+        let (mut t, file) = transfer_with_one_file(4, 4);
+        t.file_mut(file).expect("file").mark_chunk(0).expect("ok");
+        t.complete().expect("complete");
+        t.register_download(OffsetDateTime::now_utc()).expect("first");
+        assert_eq!(t.downloads(), 1);
+    }
+
+    #[test]
+    fn a_limit_of_zero_means_unlimited() {
+        let policy = DownloadPolicy::new(0);
+        assert!(policy.allows(1_000_000));
+    }
+
+    #[test]
+    fn a_finite_limit_is_enforced() {
+        let mut t = Transfer::new(Validity::default(), DownloadPolicy::new(1));
+        let file = t.add_file("a.bin", 4, 4).expect("file");
+        t.file_mut(file).expect("file").mark_chunk(0).expect("ok");
+        t.complete().expect("complete");
+        let now = OffsetDateTime::now_utc();
+        t.register_download(now).expect("first");
+        assert_eq!(
+            t.register_download(now),
+            Err(TransferError::DownloadLimitReached)
+        );
+    }
+
+    #[test]
+    fn an_expired_transfer_cannot_be_downloaded() {
+        let (mut t, file) = transfer_with_one_file(4, 4);
+        t.file_mut(file).expect("file").mark_chunk(0).expect("ok");
+        t.complete().expect("complete");
+        let later = t.expires_at() + Duration::seconds(1);
+        assert_eq!(t.register_download(later), Err(TransferError::Expired));
+        assert_eq!(t.state(), TransferState::Expired);
+    }
+
+    #[test]
+    fn expiry_settles_uploading_transfers_too() {
+        let (mut t, _) = transfer_with_one_file(10, 4);
+        let later = t.expires_at() + Duration::seconds(1);
+        assert!(t.expire_if_due(later));
+        assert_eq!(t.state(), TransferState::Expired);
+    }
+
+    #[test]
+    fn digest_covers_all_bytes_in_order() {
+        let (mut t, file) = transfer_with_one_file(5, 3);
+        let entry = t.file_mut(file).expect("file");
+        entry.mark_chunk(0).expect("0");
+        entry.mark_chunk(1).expect("1");
+        let digest = entry
+            .digest(&[b"abc".to_vec(), b"de".to_vec()])
+            .expect("digest");
+        assert_eq!(digest, sha256_hex(b"abcde"));
+    }
+
+    #[test]
+    fn digest_is_none_while_chunks_are_missing() {
+        let (mut t, file) = transfer_with_one_file(5, 3);
+        let entry = t.file_mut(file).expect("file");
+        entry.mark_chunk(0).expect("0");
+        assert!(entry.digest(&[b"abc".to_vec()]).is_none());
+    }
+}

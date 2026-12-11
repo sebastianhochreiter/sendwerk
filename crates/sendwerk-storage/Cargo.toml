@@ -1,0 +1,16 @@
+[package]
+name = "sendwerk-storage"
+description = "Chunk storage for Sendwerk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+sendwerk-core = { path = "../sendwerk-core" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

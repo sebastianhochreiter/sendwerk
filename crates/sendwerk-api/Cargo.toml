@@ -1,0 +1,28 @@
+[package]
+name = "sendwerk-api"
+description = "HTTP API for Sendwerk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sendwerk"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+bytes = { workspace = true }
+sendwerk-core = { path = "../sendwerk-core" }
+sendwerk-storage = { path = "../sendwerk-storage" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+tower = { workspace = true }

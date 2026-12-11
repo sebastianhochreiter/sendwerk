@@ -1,0 +1,20 @@
+//! Domain model for Sendwerk.
+//!
+//! The model follows the behaviour of FileSender 3.x where it is visible to
+//! clients and users: chunk grids of 5 MiB, transfer validity of 7 days by
+//! default and at most 20, download limits where zero means unlimited, and a
+//! transfer that can only become available once every chunk of every file has
+//! arrived.
+
+pub mod chunk;
+pub mod digest;
+pub mod ids;
+pub mod transfer;
+
+pub use chunk::{ChunkError, ChunkGrid};
+pub use digest::sha256_hex;
+pub use ids::{FileId, TransferId};
+pub use transfer::{
+    DEFAULT_DAYS_VALID, DownloadPolicy, FileEntry, MAX_DAYS_VALID, Transfer, TransferError,
+    TransferState, Validity, ValidityError,
+};
