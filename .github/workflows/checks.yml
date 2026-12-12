@@ -56,8 +56,29 @@ jobs:
       - name: build
         run: cargo build --release --target x86_64-unknown-linux-musl
 
-      - name: the artifact is a static binary
-        run: file target/x86_64-unknown-linux-musl/release/sendwerk | grep "statically linked"
+      # `file` calls a static-pie build "static-pie linked", so its wording is
+      # not a check. ldd is: a static binary has no interpreter to report.
+      - name: no dynamic loader
+        run: |
+          set -o pipefail
+          ldd target/x86_64-unknown-linux-musl/release/sendwerk 2>&1 | tee /dev/stderr | grep -qE "not a dynamic executable|statically linked"
+
+      # The point of this job: the artifact an operator downloads actually starts
+      # and answers on a clean machine.
+      - name: the artifact answers
+        run: |
+          SENDWERK_ADDR=127.0.0.1:8080 \
+          SENDWERK_STORAGE="$RUNNER_TEMP/chunks" \
+          SENDWERK_DB="$RUNNER_TEMP/transfers.db" \
+          ./target/x86_64-unknown-linux-musl/release/sendwerk &
+          pid=$!
+          ok=0
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8080/status | grep -q '"status":"ok"'; then ok=1; break; fi
+            sleep 0.5
+          done
+          kill "$pid" 2>/dev/null || true
+          test "$ok" = 1
 
   audit:
     runs-on: ubuntu-latest
