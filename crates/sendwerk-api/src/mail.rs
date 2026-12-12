@@ -292,14 +292,25 @@ pub async fn send_news_farewell(config: &MailerConfig, to: &str) -> Result<(), S
         config,
         to,
         "Ausgetragen: Sendwerk-Newsletter",
-        "Sie wurden aus dem Sendwerk-Newsletter ausgetragen. Es kommt nichts mehr.\n\nSendwerk\n".to_string(),
+        "Sie wurden aus dem Sendwerk-Newsletter ausgetragen. Es kommt nichts mehr.\n\nSendwerk\n"
+            .to_string(),
     )
     .await
 }
 
-async fn deliver(config: &MailerConfig, to: &str, subject: &str, body: String) -> Result<(), String> {
-    let from = config.from.parse().map_err(|e: lettre::address::AddressError| e.to_string())?;
-    let to = to.parse().map_err(|e: lettre::address::AddressError| e.to_string())?;
+async fn deliver(
+    config: &MailerConfig,
+    to: &str,
+    subject: &str,
+    body: String,
+) -> Result<(), String> {
+    let from = config
+        .from
+        .parse()
+        .map_err(|e: lettre::address::AddressError| e.to_string())?;
+    let to = to
+        .parse()
+        .map_err(|e: lettre::address::AddressError| e.to_string())?;
     let message = Message::builder()
         .from(from)
         .to(to)
@@ -307,5 +318,10 @@ async fn deliver(config: &MailerConfig, to: &str, subject: &str, body: String) -
         .header(lettre::message::header::ContentType::TEXT_PLAIN)
         .body(body)
         .map_err(|e| e.to_string())?;
-    config.transport().send(message).await.map(|_| ()).map_err(|e| e.to_string())
+    config
+        .transport()
+        .send(message)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }

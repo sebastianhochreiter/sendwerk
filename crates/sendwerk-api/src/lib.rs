@@ -888,7 +888,6 @@ async fn admin_quota(
     redirect_with_cookie(&format!("{prefix}/admin"), "")
 }
 
-
 // --- newsletter -------------------------------------------------------------
 //
 // The landing page is static and lives on GitHub Pages, so the form cannot post
@@ -921,7 +920,9 @@ fn allowed_origin(headers: &HeaderMap) -> Option<String> {
 fn with_cors(mut response: Response, headers: &HeaderMap) -> Response {
     if let Some(origin) = allowed_origin(headers) {
         if let Ok(value) = origin.parse() {
-            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            response
+                .headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
             if let Ok(value) = "content-type".parse() {
                 response
                     .headers_mut()
@@ -947,25 +948,44 @@ async fn news_subscribe(
     Json(body): Json<SubscribeForm>,
 ) -> Response {
     let answer = |status: StatusCode, message: &str| {
-        with_cors((status, Json(json!({ "message": message }))).into_response(), &headers)
+        with_cors(
+            (status, Json(json!({ "message": message }))).into_response(),
+            &headers,
+        )
     };
 
     // A hidden field only a script fills. Silent success, so a bot learns nothing.
-    if body.website.as_deref().is_some_and(|value| !value.trim().is_empty()) {
-        return answer(StatusCode::OK, "Bitte bestätigen Sie die Mail in Ihrem Postfach.");
+    if body
+        .website
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return answer(
+            StatusCode::OK,
+            "Bitte bestätigen Sie die Mail in Ihrem Postfach.",
+        );
     }
 
     let email = body.email.trim().to_lowercase();
     let plausible = email.len() >= 6
         && email.matches('@').count() == 1
         && !email.contains(char::is_whitespace)
-        && email.split('@').nth(1).is_some_and(|domain| domain.contains('.'));
+        && email
+            .split('@')
+            .nth(1)
+            .is_some_and(|domain| domain.contains('.'));
     if !plausible {
-        return answer(StatusCode::BAD_REQUEST, "Bitte geben Sie eine gültige E-Mail-Adresse an.");
+        return answer(
+            StatusCode::BAD_REQUEST,
+            "Bitte geben Sie eine gültige E-Mail-Adresse an.",
+        );
     }
 
     if !state.note_subscribe(email.as_str()) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, "Zu viele Anfragen. Bitte später erneut.");
+        return answer(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Zu viele Anfragen. Bitte später erneut.",
+        );
     }
 
     let Some(mailer) = state.mailer.clone() else {
@@ -979,45 +999,74 @@ async fn news_subscribe(
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     if let Err(error) = state.db.news_pending(&email, &token, now) {
         tracing::warn!(%error, "newsletter could not be stored");
-        return answer(StatusCode::INTERNAL_SERVER_ERROR, "Das hat nicht geklappt. Bitte später erneut.");
+        return answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Das hat nicht geklappt. Bitte später erneut.",
+        );
     }
 
     match mail::send_news_confirmation(&mailer, &email, &token).await {
         Ok(()) => {
             let _ = state.db.record_event("news.requested", "landing", &email);
-            answer(StatusCode::OK, "Bitte bestätigen Sie die Mail in Ihrem Postfach.")
+            answer(
+                StatusCode::OK,
+                "Bitte bestätigen Sie die Mail in Ihrem Postfach.",
+            )
         }
         Err(error) => {
             tracing::warn!(%error, "newsletter confirmation mail failed");
-            answer(StatusCode::BAD_GATEWAY, "Das hat nicht geklappt. Bitte später erneut.")
+            answer(
+                StatusCode::BAD_GATEWAY,
+                "Das hat nicht geklappt. Bitte später erneut.",
+            )
         }
     }
 }
 
 /// The consent page behind the link in the confirmation mail.
-async fn news_confirm(State(state): State<AppState>, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn news_confirm(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let Some(token) = query.get("t").map(String::as_str) else {
-        return news_page("Unbekannter Link", "Diesem Link fehlt die Kennung. Bitte fordern Sie die Mail erneut an.");
+        return news_page(
+            "Unbekannter Link",
+            "Diesem Link fehlt die Kennung. Bitte fordern Sie die Mail erneut an.",
+        );
     };
 
     match state.db.news_by_token(token) {
         Ok(Some(record)) => {
             if state.db.news_set_state(&record.email, "confirmed").is_err() {
-                return news_page("Fehler", "Der Eintrag konnte nicht gespeichert werden. Bitte später erneut.");
+                return news_page(
+                    "Fehler",
+                    "Der Eintrag konnte nicht gespeichert werden. Bitte später erneut.",
+                );
             }
-            let _ = state.db.record_event("news.confirmed", "landing", &record.email);
+            let _ = state
+                .db
+                .record_event("news.confirmed", "landing", &record.email);
             news_page(
                 "Eingetragen",
                 "Danke, Ihre Anmeldung ist bestätigt. Sie hören von uns, wenn es etwas zu berichten gibt, und sonst nicht.",
             )
         }
-        Ok(None) => news_page("Unbekannter Link", "Dieser Link ist nicht mehr gültig. Bitte melden Sie sich erneut an."),
-        Err(_) => news_page("Fehler", "Der Eintrag konnte nicht gelesen werden. Bitte später erneut."),
+        Ok(None) => news_page(
+            "Unbekannter Link",
+            "Dieser Link ist nicht mehr gültig. Bitte melden Sie sich erneut an.",
+        ),
+        Err(_) => news_page(
+            "Fehler",
+            "Der Eintrag konnte nicht gelesen werden. Bitte später erneut.",
+        ),
     }
 }
 
 /// One click out, no questions asked.
-async fn news_unsubscribe(State(state): State<AppState>, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn news_unsubscribe(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let Some(token) = query.get("t").map(String::as_str) else {
         return news_page("Unbekannter Link", "Diesem Link fehlt die Kennung.");
     };
@@ -1025,14 +1074,19 @@ async fn news_unsubscribe(State(state): State<AppState>, Query(query): Query<Has
     match state.db.news_by_token(token) {
         Ok(Some(record)) => {
             let _ = state.db.news_set_state(&record.email, "out");
-            let _ = state.db.record_event("news.unsubscribed", "landing", &record.email);
+            let _ = state
+                .db
+                .record_event("news.unsubscribed", "landing", &record.email);
             if let Some(mailer) = state.mailer.clone() {
                 let address = record.email.clone();
                 tokio::spawn(async move {
                     let _ = mail::send_news_farewell(&mailer, &address).await;
                 });
             }
-            news_page("Ausgetragen", "Ihre Adresse ist entfernt. Es kommt nichts mehr.")
+            news_page(
+                "Ausgetragen",
+                "Ihre Adresse ist entfernt. Es kommt nichts mehr.",
+            )
         }
         Ok(None) => news_page("Unbekannter Link", "Dieser Link ist nicht mehr gültig."),
         Err(_) => news_page("Fehler", "Der Eintrag konnte nicht gelesen werden."),
@@ -1098,7 +1152,10 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", post(login_submit))
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))
-        .route("/news/subscribe", post(news_subscribe).options(news_preflight))
+        .route(
+            "/news/subscribe",
+            post(news_subscribe).options(news_preflight),
+        )
         .route("/news/confirm", get(news_confirm))
         .route("/news/unsubscribe", get(news_unsubscribe))
         .route("/my", get(my_page))
