@@ -16,8 +16,15 @@ use tower::ServiceExt;
 async fn app_at(database: &std::path::Path) -> (axum::Router, std::path::PathBuf) {
     let root = database.with_extension("chunks");
     let store = FileSystemChunked::new(&root).await.expect("store");
-    let transfers = Store::open(database).expect("db");
-    let state = AppState::new(Arc::new(store), Arc::new(transfers), None, sendwerk_core::chunk::DEFAULT_CHUNK_SIZE, None);
+    let db = Arc::new(Store::open(database).expect("db"));
+    let state = AppState::new(
+        Arc::new(store),
+        db,
+        None,
+        sendwerk_core::chunk::DEFAULT_CHUNK_SIZE,
+        None,
+        false,
+    );
     (router(state), root)
 }
 
@@ -265,6 +272,87 @@ async fn a_transfer_survives_a_restart() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.expect("body").to_bytes();
     assert_eq!(&body[..], b"abcd");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+    tokio::fs::remove_file(&database).await.ok();
+}
+
+#[tokio::test]
+async fn a_local_account_can_sign_in_and_create_a_transfer() {
+    let database =
+        std::env::temp_dir().join(format!("sendwerk-auth-{}", uuid::Uuid::new_v4()));
+    let (app, root) = app_at(&database).await;
+
+    let form = Request::post("/auth/register")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("name=Test&email=test%40example.org&password=langespasswort1"))
+        .expect("request");
+    let response = app.clone().oneshot(form).await.expect("register");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("session cookie")
+        .split(';')
+        .next()
+        .expect("pair")
+        .to_string();
+    assert!(cookie.starts_with("sendwerk_session="));
+
+    let create = Request::post("/rest/transfer")
+        .header("content-type", "application/json")
+        .header("cookie", cookie.clone())
+        .body(Body::from("{}"))
+        .expect("request");
+    let response = app.clone().oneshot(create).await.expect("create");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Without the cookie the same call still works while auth is optional.
+    let anonymous = Request::post("/rest/transfer")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .expect("request");
+    let response = app.clone().oneshot(anonymous).await.expect("create");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Signing out clears the cookie.
+    let logout = Request::post("/auth/logout")
+        .body(Body::empty())
+        .expect("request");
+    let response = app.clone().oneshot(logout).await.expect("logout");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+    tokio::fs::remove_file(&database).await.ok();
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_refused() {
+    let database =
+        std::env::temp_dir().join(format!("sendwerk-auth2-{}", uuid::Uuid::new_v4()));
+    let (app, root) = app_at(&database).await;
+
+    let form = Request::post("/auth/register")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("name=Test&email=zwei%40example.org&password=langespasswort1"))
+        .expect("request");
+    app.clone().oneshot(form).await.expect("register");
+
+    let attempt = Request::post("/auth/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("email=zwei%40example.org&password=falschfalsch"))
+        .expect("request");
+    let response = app.clone().oneshot(attempt).await.expect("login");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("set-cookie").is_none());
+
+    let good = Request::post("/auth/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("email=zwei%40example.org&password=langespasswort1"))
+        .expect("request");
+    let response = app.clone().oneshot(good).await.expect("login");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
     tokio::fs::remove_dir_all(&root).await.ok();
     tokio::fs::remove_file(&database).await.ok();

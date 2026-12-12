@@ -458,6 +458,7 @@ pub fn upload_page(copy: &Copy) -> String {
   <input id="file" type="file" multiple hidden>
   <ul class="files" id="files"></ul>
   <p class="fsize" id="summary"></p>
+  <p style="margin:16px 0 0;text-align:right"><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>
   <div class="opts">
     <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
     <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
@@ -610,4 +611,84 @@ fn escape(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+
+/// Login page. Offers a password form and, when configured, the providers.
+pub fn sign_in_page(copy: &Copy, oidc: bool, saml: bool, error: Option<&str>, prefix: &str) -> String {
+    let notice = error
+        .map(|text| format!(r#"<p class="hint err">{}</p>"#, escape(text)))
+        .unwrap_or_default();
+
+    let providers = if oidc || saml {
+        let mut buttons = String::new();
+        if oidc {
+            buttons.push_str(r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/oidc/login">Weiter mit dem Identity Provider (OIDC)</a>"#);
+        }
+        if saml {
+            buttons.push_str(r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/saml/login">Weiter mit SAML</a>"#);
+        }
+        format!(r#"<div style="margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px">oder</div>{buttons}"#)
+    } else {
+        String::new()
+    };
+
+    let body = format!(
+        r#"<h1>{title}</h1>
+<p class="lead">{lead}</p>
+<div class="card">
+  <form method="post" action="{prefix}/auth/login">
+    <label class="field" for="email">E-Mail</label>
+    <input id="email" name="email" type="email" autocomplete="username" required>
+    <div style="margin-top:12px"><label class="field" for="password">Passwort</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required></div>
+    <button class="primary" type="submit">Anmelden</button>
+  </form>
+  {providers}
+  {notice}
+  <p class="meta">Noch kein Konto? <a href="{prefix}/register">Konto erstellen</a></p>
+</div>"#,
+        title = if copy.lang == "de" { "Anmelden" } else { "Sign in" },
+        lead = if copy.lang == "de" {
+            "Mit Passwort oder über Ihre Einrichtung."
+        } else {
+            "With a password, or through your organisation."
+        },
+        providers = providers,
+        notice = notice,
+        prefix = prefix,
+    );
+    shell(copy, &body, "")
+}
+
+pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
+    let notice = error
+        .map(|text| format!(r#"<p class="hint err">{}</p>"#, escape(text)))
+        .unwrap_or_default();
+    let body = format!(
+        r#"<h1>{title}</h1>
+<p class="lead">{lead}</p>
+<div class="card">
+  <form method="post" action="{prefix}/auth/register">
+    <label class="field" for="name">Name</label>
+    <input id="name" name="name" type="text" autocomplete="name" required>
+    <div style="margin-top:12px"><label class="field" for="email">E-Mail</label>
+    <input id="email" name="email" type="email" autocomplete="username" required></div>
+    <div style="margin-top:12px"><label class="field" for="password">Passwort</label>
+    <input id="password" name="password" type="password" minlength="10" autocomplete="new-password" required>
+    <p class="fsize" style="margin:6px 0 0">mindestens 10 Zeichen</p></div>
+    <button class="primary" type="submit">Konto erstellen</button>
+  </form>
+  {notice}
+</div>"#,
+        title = if copy.lang == "de" { "Konto erstellen" } else { "Create account" },
+        lead = if copy.lang == "de" {
+            "Damit sehen Sie Ihre eigenen Transfers und können sie verwalten."
+        } else {
+            "So your transfers belong to you and you can manage them."
+        },
+        notice = notice,
+        prefix = prefix,
+    );
+    shell(copy, &body, "")
 }

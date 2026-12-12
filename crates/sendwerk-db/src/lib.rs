@@ -334,3 +334,126 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 }
+
+// --- users and sessions -----------------------------------------------------
+
+const USERS: TableDefinition<&str, &str> = TableDefinition::new("users");
+const SESSIONS: TableDefinition<&str, &str> = TableDefinition::new("sessions");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    /// None for accounts that only ever sign in through an identity provider.
+    pub password_hash: Option<String>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+}
+
+impl User {
+    pub fn new(email: &str, name: &str, password_hash: Option<String>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            email: email.to_lowercase(),
+            name: name.to_string(),
+            password_hash,
+            created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            issuer: None,
+            subject: None,
+        }
+    }
+}
+
+impl Store {
+    fn ensure_tables(&self) -> Result<(), DbError> {
+        let write = self.database.begin_write()?;
+        {
+            let _ = write.open_table(USERS)?;
+            let _ = write.open_table(SESSIONS)?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn upsert_user(&self, user: &User) -> Result<(), DbError> {
+        self.ensure_tables()?;
+        let json = serde_json::to_string(user)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(USERS)?;
+            table.insert(user.email.as_str(), json.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn user_by_email(&self, email: &str) -> Result<Option<User>, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(USERS)?;
+        let key = email.to_lowercase();
+        let Some(value) = table.get(key.as_str())? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(value.value())?))
+    }
+
+    pub fn create_session(
+        &self,
+        token: &str,
+        user_id: &str,
+        expires_at: i64,
+    ) -> Result<(), DbError> {
+        self.ensure_tables()?;
+        let json = serde_json::json!({ "user_id": user_id, "expires_at": expires_at }).to_string();
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(SESSIONS)?;
+            table.insert(token, json.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn session_user(&self, token: &str) -> Result<Option<(String, i64)>, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(SESSIONS)?;
+        let Some(value) = table.get(token)? else {
+            return Ok(None);
+        };
+        let row: serde_json::Value = serde_json::from_str(value.value())?;
+        let user_id = row.get("user_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let expires_at = row.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0);
+        Ok(Some((user_id, expires_at)))
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<(), DbError> {
+        self.ensure_tables()?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(SESSIONS)?;
+            table.remove(token)?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn user_by_id(&self, id: &str) -> Result<Option<User>, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(USERS)?;
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let user: User = serde_json::from_str(value.value())?;
+            if user.id == id {
+                return Ok(Some(user));
+            }
+        }
+        Ok(None)
+    }
+}

@@ -86,6 +86,15 @@ Ein unterbrochener Upload wird im Browser gemerkt und beim naechsten Besuch
 angeboten. Die Dateien muessen erneut gewaehlt werden, gesendet wird nur was
 laut Server noch fehlt.
 
+## Konten
+
+Es gibt lokale Konten mit Argon2id und Sitzungen als Zufallstoken im HttpOnly-Cookie
+(30 Tage). Anmeldung und Registrierung liegen unter `/login` und `/register`.
+Mit `SENDWERK_AUTH_REQUIRED=1` kommt man nur angemeldet auf die Sendeseite.
+SAML und OIDC sind vorbereitet: die Knoepfe erscheinen, sobald
+`SENDWERK_SAML_IDP_METADATA` beziehungsweise `SENDWERK_OIDC_ISSUER` gesetzt sind.
+Die Flows selbst sind noch nicht implementiert.
+
 ## Naechste Schritte
 
 1. Aufraeum-Task fuer abgelaufene Transfers, dazu die Postgres-Variante des

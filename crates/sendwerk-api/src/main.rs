@@ -19,9 +19,7 @@ async fn main() -> std::io::Result<()> {
     }
 
     let store = filesystem_store().await?;
-    let transfers = Arc::new(
-        Store::open(&database).map_err(|e| std::io::Error::other(e.to_string()))?,
-    );
+    let db = Arc::new(Store::open(&database).map_err(|e| std::io::Error::other(e.to_string()))?);
 
-    serve(store, transfers, &address).await
+    serve(store, db, &address).await
 }

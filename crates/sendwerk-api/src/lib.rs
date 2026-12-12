@@ -15,6 +15,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
+use axum::Form;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -25,13 +26,14 @@ use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, Validity,
     ValidityError,
 };
-use sendwerk_db::{DbError, TransferRepository};
+use sendwerk_db::{DbError, Store, TransferRepository, User};
 use sendwerk_storage::{ChunkStore, FileSystemChunked};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
+mod auth;
 mod mail;
 mod sweep;
 mod ui;
@@ -39,27 +41,36 @@ mod zip;
 
 #[derive(Clone)]
 pub struct AppState {
+    db: Arc<Store>,
     transfers: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
     access_code: Option<String>,
     chunk_size: u64,
     mailer: Option<mail::MailerConfig>,
+    auth_required: bool,
+    oidc: bool,
+    saml: bool,
 }
 
 impl AppState {
     pub fn new(
         store: Arc<dyn ChunkStore>,
-        transfers: Arc<dyn TransferRepository>,
+        db: Arc<Store>,
         access_code: Option<String>,
         chunk_size: u64,
         mailer: Option<mail::MailerConfig>,
+        auth_required: bool,
     ) -> Self {
         Self {
-            transfers,
+            transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
+            db,
             store,
             access_code,
             chunk_size,
             mailer,
+            auth_required,
+            oidc: std::env::var("SENDWERK_OIDC_ISSUER").is_ok(),
+            saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
         }
     }
 
@@ -143,6 +154,9 @@ async fn index(
     let provided = query.get("code").map(String::as_str);
     if !state.is_authorized(&headers, provided) {
         return with_lang_cookie(html(ui::login_page(&copy)), &lang, &headers);
+    }
+    if state.auth_required && auth::current_user(&state.db, &headers).await.is_none() {
+        return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
     }
 
     let page = Html(ui::upload_page(&copy)).into_response();
@@ -287,6 +301,151 @@ fn month_en(month: time::Month) -> &'static str {
     }
 }
 
+async fn login_page(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let lang = lang_of(&headers, &query);
+    let copy = ui::copy_for(&lang);
+    html(ui::sign_in_page(&copy, state.oidc, state.saml, None, &prefix_of(&headers)))
+}
+
+async fn register_page(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let lang = lang_of(&headers, &query);
+    let copy = ui::copy_for(&lang);
+    let _ = state;
+    html(ui::register_page(&copy, None, &prefix_of(&headers)))
+}
+
+#[derive(Debug, Deserialize)]
+struct Credentials {
+    email: String,
+    password: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginForm {
+    email: String,
+    password: String,
+}
+
+async fn login_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let lang = lang_of(&headers, &HashMap::new());
+    let copy = ui::copy_for(&lang);
+
+    let user = match state.db.user_by_email(&form.email) {
+        Ok(Some(user)) => user,
+        _ => {
+            return html(ui::sign_in_page(
+                &copy,
+                state.oidc,
+                state.saml,
+                Some("E-Mail oder Passwort ist falsch."),
+            &prefix_of(&headers),
+            ))
+        }
+    };
+
+    let Some(hash) = user.password_hash.clone() else {
+        return html(ui::sign_in_page(
+            &copy,
+            state.oidc,
+            state.saml,
+            Some("Für dieses Konto gibt es kein Passwort. Bitte über den Identity Provider anmelden."),
+            &prefix_of(&headers),
+        ));
+    };
+
+    if !auth::verify_password(&form.password, &hash) {
+        return html(ui::sign_in_page(
+            &copy,
+            state.oidc,
+            state.saml,
+            Some("E-Mail oder Passwort ist falsch."),
+            &prefix_of(&headers),
+        ));
+    }
+
+    match auth::start_session(&state.db, &user) {
+        Ok(token) => redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token)),
+        Err(_) => html(ui::sign_in_page(
+            &copy,
+            state.oidc,
+            state.saml,
+            Some("Die Anmeldung konnte nicht gespeichert werden."),
+            &prefix_of(&headers),
+        )),
+    }
+}
+
+async fn register_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<Credentials>,
+) -> Response {
+    let lang = lang_of(&headers, &HashMap::new());
+    let copy = ui::copy_for(&lang);
+
+    let email = form.email.trim().to_lowercase();
+    if !email.contains('@') || form.password.chars().count() < 10 {
+        return html(ui::register_page(
+            &copy,
+            Some("Bitte eine gültige Adresse und ein Passwort mit mindestens 10 Zeichen."),
+            &prefix_of(&headers),
+        ));
+    }
+    if matches!(state.db.user_by_email(&email), Ok(Some(_))) {
+        return html(ui::register_page(&copy, Some("Für diese Adresse gibt es schon ein Konto."), &prefix_of(&headers)));
+    }
+
+    let Ok(hash) = auth::hash_password(&form.password) else {
+        return html(ui::register_page(&copy, Some("Das Passwort konnte nicht gesichert werden."), &prefix_of(&headers)));
+    };
+    let name = if form.name.trim().is_empty() { email.clone() } else { form.name.trim().to_string() };
+    let user = User::new(&email, &name, Some(hash));
+    if state.db.upsert_user(&user).is_err() {
+        return html(ui::register_page(&copy, Some("Das Konto konnte nicht angelegt werden."), &prefix_of(&headers)));
+    }
+
+    match auth::start_session(&state.db, &user) {
+        Ok(token) => redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token)),
+        Err(_) => html(ui::register_page(&copy, Some("Die Anmeldung konnte nicht gespeichert werden."), &prefix_of(&headers))),
+    }
+}
+
+async fn logout_submit(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    redirect_with_cookie(&home_url(&state, &headers), &auth::clear_cookie())
+}
+
+fn home_url(state: &AppState, headers: &HeaderMap) -> String {
+    match &state.access_code {
+        Some(code) => format!("{}/?code={}", prefix_of(headers), code),
+        None => format!("{}/", prefix_of(headers)),
+    }
+}
+
+fn redirect_with_cookie(location: &str, cookie: &str) -> Response {
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    if let Ok(value) = location.parse() {
+        response.headers_mut().insert(header::LOCATION, value);
+    }
+    if let Ok(value) = cookie.parse() {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
+}
+
 fn html(body: String) -> Response {
     Html(body).into_response()
 }
@@ -324,6 +483,11 @@ pub fn router(state: AppState) -> Router {
         .route("/t/{id}", get(transfer_redirect))
         .route("/t/{id}/", get(transfer_page))
         .route("/t/{id}/zip", get(zip_download))
+        .route("/login", get(login_page))
+        .route("/register", get(register_page))
+        .route("/auth/login", post(login_submit))
+        .route("/auth/register", post(register_submit))
+        .route("/auth/logout", post(logout_submit))
         .merge(writes)
         .with_state(state)
 }
@@ -332,6 +496,8 @@ pub fn router(state: AppState) -> Router {
 enum ApiError {
     #[error("transfer not found")]
     TransferNotFound,
+    #[error("this instance needs a signed in user")]
+    Unauthorized,
     #[error("file not found")]
     FileNotFound,
     #[error("validity must be between 1 and {0} days")]
@@ -358,6 +524,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
             Self::TransferNotFound => (StatusCode::NOT_FOUND, "transfer_not_found"),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required"),
             Self::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             Self::InvalidValidity(_) => (StatusCode::BAD_REQUEST, "invalid_validity"),
             Self::ChunkLength { .. } => (StatusCode::BAD_REQUEST, "chunk_length_mismatch"),
@@ -476,8 +643,12 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn create_transfer(
     State(state): State<AppState>,
+    user: auth::CurrentUser,
     Json(body): Json<CreateTransfer>,
 ) -> Result<Json<TransferView>, ApiError> {
+    if state.auth_required && user.0.is_none() {
+        return Err(ApiError::Unauthorized);
+    }
     let validity = match body.validity_days {
         Some(days) => Validity::new(days)?,
         None => Validity::default(),
@@ -675,7 +846,7 @@ async fn zip_download(
 
 pub async fn serve(
     store: Arc<dyn ChunkStore>,
-    transfers: Arc<dyn TransferRepository>,
+    db: Arc<Store>,
     address: &str,
 ) -> std::io::Result<()> {
     let access_code = std::env::var("SENDWERK_ACCESS_CODE")
@@ -687,7 +858,7 @@ pub async fn serve(
         .unwrap_or(300);
 
     sweep::spawn(
-        Arc::clone(&transfers),
+        Arc::clone(&db) as Arc<dyn TransferRepository>,
         Arc::clone(&store),
         std::time::Duration::from_secs(sweep_seconds.max(5)),
     );
@@ -702,7 +873,11 @@ pub async fn serve(
     if mailer.is_some() {
         tracing::info!("mail is configured");
     }
-    let app = router(AppState::new(store, transfers, access_code, chunk_size, mailer));
+    let auth_required = std::env::var("SENDWERK_AUTH_REQUIRED")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    let app = router(AppState::new(store, db, access_code, chunk_size, mailer, auth_required));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await
