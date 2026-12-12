@@ -9,7 +9,7 @@
 
 services:
   sendwerk:
-    image: ghcr.io/sebastianhochreiter/sendwerk:0.1.0
+    image: ghcr.io/sebastianhochreiter/sendwerk:v0.1.1
     # build: .   # uncomment to build from this checkout instead of pulling
     restart: unless-stopped
     ports:

@@ -81,6 +81,39 @@ what a browser speaks; nothing in the build needs Node. The one C part of the
 build is `ring`, which `rustls` uses for TLS. It is compiled once while building
 and does not run as a separate process or service.
 
+## Where it runs
+
+Two things decide it: a process that keeps running, and one writable directory
+that survives a restart. Everything else is a port and environment variables.
+
+Works today, no container:
+
+- any Linux VPS with systemd: Hetzner Cloud, DigitalOcean Droplet, AWS EC2,
+  Contabo, Netcup, IONOS, Scaleway, OVH. Copy the static binary, one unit file,
+  done. This is what `DEPLOY.md` walks through.
+
+Works with the container image (`compose.yaml`, one volume):
+
+- PikaPods, Elestio, Fly.io, Railway, Render, Kubernetes, Docker on any host.
+- AWS ECS: EFS for the data directory, or EBS on a standalone task. Fargate's own
+  disk is ephemeral.
+- Elestio and the platforms listed there attach volumes on Lightsail, DigitalOcean,
+  Scaleway, Vultr, Linode, Hetzner and OVH.
+
+Does not work as it stands:
+
+- DigitalOcean App Platform: the local filesystem is ephemeral, and only Spaces
+  and managed databases persist. The redb file would be gone on every deploy. With
+  chunks in Spaces and the database still on disk, it is still not enough.
+- Shared hosting with PHP, and serverless like Lambda or Cloud Functions: this is
+  a long-running server with a background sweep, not a request handler.
+- arm64 hosts (Raspberry Pi, Graviton, Ampere): the published image is x86_64.
+  Build from source there, `cargo build --release --target aarch64-unknown-linux-musl`.
+
+Either way the volume holds one file, the redb database, plus the chunks when
+they are not in a bucket. With `SENDWERK_S3_*` set, the volume only carries the
+database, which is a few megabytes.
+
 ## Install
 
 Ten minutes on a Debian or Ubuntu host, no C toolchain needed for the binary:

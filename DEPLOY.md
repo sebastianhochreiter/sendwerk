@@ -4,6 +4,36 @@ One host, one binary, one directory. This is the path that takes ten minutes,
 written for Debian or Ubuntu. Everything here has been run on a real host, not
 copied from a template.
 
+## 0b. The short way, in a container
+
+If you would rather not touch systemd, the image does the same thing with one
+volume. It runs as user 10001, listens on 8080 and carries nothing but the
+binary.
+
+```bash
+docker run -d --name sendwerk \
+  -p 8080:8080 \
+  -v sendwerk-data:/data \
+  -e SENDWERK_BASE_URL=https://files.example.org \
+  -e SENDWERK_AUTH_REQUIRED=1 \
+  -e SENDWERK_ACCESS_CODE="$(openssl rand -hex 16)" \
+  -e SENDWERK_ADMIN_EMAILS=you@example.org \
+  ghcr.io/sebastianhochreiter/sendwerk:latest
+```
+
+`compose.yaml` in the repository spells out the same settings, including the SMTP
+block. Build it yourself with `docker build -t sendwerk .` if you prefer your own
+copy.
+
+The volume is not optional: it holds `transfers.db`, the redb file with accounts,
+transfers and sessions. Without it every restart starts an empty instance. With
+`SENDWERK_S3_*` set, the chunks go to the bucket and the volume carries only that
+one file.
+
+Behind a reverse proxy, keep the paths as they are and do not strip the prefix;
+`SENDWERK_BASE_URL` must match the address users see, or the links in the mail
+and the newsletter pages point at the wrong place.
+
 ## 1. Build
 
 The binary is statically linked against musl, so the target host needs no C

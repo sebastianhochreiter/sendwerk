@@ -3,6 +3,20 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.1.1
+
+### Added
+
+- `Dockerfile` with a two stage build: Rust 1.89 compiles the static musl binary,
+  the runtime is Alpine with the binary and an empty `/data`, user 10001, a
+  healthcheck on `/status`. 24.6 MB, starts in half a second.
+- `compose.yaml` with the environment a real instance needs and the volume that
+  carries the database.
+- a CI job that builds the image on every push, starts it once and only pushes to
+  ghcr.io for a tag or a manual run
+- `README.md` gained "Where it runs": which platforms work with systemd, which
+  with the image, and which do not work at all (App Platform, serverless, arm64)
+
 ## Unreleased
 
 ### Added
