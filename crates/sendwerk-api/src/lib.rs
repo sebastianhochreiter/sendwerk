@@ -23,26 +23,22 @@ use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, Validity,
     ValidityError,
 };
+use sendwerk_db::{DbError, Store, TransferRepository};
 use sendwerk_storage::{ChunkStore, FileSystemChunked};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
-use tokio::sync::RwLock;
 
 #[derive(Clone)]
 pub struct AppState {
-    transfers: Arc<RwLock<HashMap<TransferId, Transfer>>>,
+    transfers: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
 }
 
 impl AppState {
-    pub fn new(store: Arc<dyn ChunkStore>) -> Self {
-        Self {
-            transfers: Arc::new(RwLock::new(HashMap::new())),
-            store,
-        }
+    pub fn new(store: Arc<dyn ChunkStore>, transfers: Arc<dyn TransferRepository>) -> Self {
+        Self { transfers, store }
     }
 }
 
@@ -77,6 +73,8 @@ enum ApiError {
     Transfer(#[from] TransferError),
     #[error(transparent)]
     Store(#[from] sendwerk_storage::StoreError),
+    #[error(transparent)]
+    Db(#[from] DbError),
 }
 
 impl From<ValidityError> for ApiError {
@@ -119,6 +117,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::BAD_REQUEST, "invalid_chunk_grid")
             }
             Self::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+            Self::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
         };
 
         let body = match &self {
@@ -187,7 +186,7 @@ fn view(transfer: &Transfer) -> TransferView {
 }
 
 async fn status(State(state): State<AppState>) -> impl IntoResponse {
-    let transfers = state.transfers.read().await.len();
+    let transfers = state.transfers.count().unwrap_or(0);
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -208,22 +207,16 @@ async fn create_transfer(
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
     let transfer = Transfer::new(validity, policy);
-    let response = view(&transfer);
-    state
-        .transfers
-        .write()
-        .await
-        .insert(transfer.id(), transfer);
-    Ok(Json(response))
+    state.transfers.insert(&transfer)?;
+    Ok(Json(view(&transfer)))
 }
 
 async fn get_transfer(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
 ) -> Result<Json<TransferView>, ApiError> {
-    let transfers = state.transfers.read().await;
-    let transfer = transfers.get(&id).ok_or(ApiError::TransferNotFound)?;
-    Ok(Json(view(transfer)))
+    let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    Ok(Json(view(&transfer)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,9 +242,9 @@ async fn add_file(
         .chunk_size
         .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
 
-    let mut transfers = state.transfers.write().await;
-    let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
+    let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
+    state.transfers.update(&transfer)?;
     let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
     Ok(Json(AddFileResponse {
         file_id,
@@ -265,14 +258,13 @@ async fn put_chunk(
     Path((id, file_id, index)): Path<(TransferId, FileId, u64)>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let expected = {
-        let transfers = state.transfers.read().await;
-        let transfer = transfers.get(&id).ok_or(ApiError::TransferNotFound)?;
-        let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
-        file.grid()
-            .chunk_len(index)
-            .map_err(|_| ApiError::Transfer(TransferError::ChunkNotInFile { index }))?
-    };
+    let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    let expected = transfer
+        .file(file_id)
+        .ok_or(ApiError::FileNotFound)?
+        .grid()
+        .chunk_len(index)
+        .map_err(|_| ApiError::Transfer(TransferError::ChunkNotInFile { index }))?;
 
     if body.len() as u64 != expected {
         return Err(ApiError::ChunkLength {
@@ -282,12 +274,11 @@ async fn put_chunk(
     }
 
     state.store.put_chunk(id, file_id, index, &body).await?;
-
-    let mut transfers = state.transfers.write().await;
-    let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
-    if let Some(file) = transfer.file_mut(file_id) {
-        file.mark_chunk(index)?;
-    }
+    transfer
+        .file_mut(file_id)
+        .ok_or(ApiError::FileNotFound)?
+        .mark_chunk(index)?;
+    state.transfers.update(&transfer)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -295,11 +286,13 @@ async fn complete(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
 ) -> Result<Json<TransferView>, ApiError> {
-    let mut transfers = state.transfers.write().await;
-    let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
+    let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
 
     match transfer.complete() {
-        Ok(()) => Ok(Json(view(transfer))),
+        Ok(()) => {
+            state.transfers.update(&transfer)?;
+            Ok(Json(view(&transfer)))
+        }
         Err(TransferError::IncompleteFile { .. }) => Err(ApiError::Incomplete {
             pending: transfer.incomplete(),
         }),
@@ -312,12 +305,14 @@ async fn download(
     Path((id, file_id)): Path<(TransferId, FileId)>,
 ) -> Result<Vec<u8>, ApiError> {
     let (chunks, size) = {
-        let mut transfers = state.transfers.write().await;
-        let transfer = transfers.get_mut(&id).ok_or(ApiError::TransferNotFound)?;
-        transfer.expire_if_due(OffsetDateTime::now_utc());
-        transfer.register_download(OffsetDateTime::now_utc())?;
+        let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        let now = OffsetDateTime::now_utc();
+        transfer.expire_if_due(now);
+        transfer.register_download(now)?;
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
-        (file.grid().chunk_count(), file.size())
+        let sizes = (file.grid().chunk_count(), file.size());
+        state.transfers.update(&transfer)?;
+        sizes
     };
 
     let mut out = Vec::with_capacity(size as usize);
@@ -327,8 +322,12 @@ async fn download(
     Ok(out)
 }
 
-pub async fn serve(store: Arc<dyn ChunkStore>, address: &str) -> std::io::Result<()> {
-    let app = router(AppState::new(store));
+pub async fn serve(
+    store: Arc<dyn ChunkStore>,
+    transfers: Arc<dyn TransferRepository>,
+    address: &str,
+) -> std::io::Result<()> {
+    let app = router(AppState::new(store, transfers));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await

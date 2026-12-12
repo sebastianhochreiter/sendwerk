@@ -7,9 +7,9 @@ where a client can already see it, keeps the same defaults (5 MiB chunks, 7 days
 validity, 20 days at most, download limit zero means unlimited), and fixes three
 things on the way that FileSender 3.16 gets wrong or cannot do.
 
-Status: foundation. The domain model, the chunk store and the HTTP surface are
-written and tested. There is no web interface, no database, no authentication
-and no mail yet.
+Status: foundation. The domain model, the chunk store, the transfer table and
+the HTTP surface are written and tested. There is no web interface, no
+authentication and no mail yet.
 
 ## Why
 
@@ -29,16 +29,20 @@ chunks on disk.
 ```
 crates/sendwerk-core      domain: ids, chunk grid, transfer state machine, digests
 crates/sendwerk-storage   ChunkStore trait and a filesystem implementation
+crates/sendwerk-db        TransferRepository trait and an embedded store (redb)
 crates/sendwerk-api       axum router, REST endpoints, binary
 reference/filesender      upstream clone, read only, for behaviour and API shape
 ```
 
-Forty tests cover the chunk arithmetic (last chunk shorter, exact multiples,
+Fourty six tests cover the chunk arithmetic (last chunk shorter, exact multiples,
 empty files, index bounds), the state machine (completion only when every chunk
 arrived, download limits, expiry), the store (round trip, overwrite without
-temporary files left behind, delete) and the HTTP surface end to end (a
-premature complete answers 409 with the pending files and the transfer stays
-uploadable, a wrong chunk length is refused, a download limit holds).
+temporary files left behind, delete), the transfer table (a transfer survives
+a round trip and a reopen of the database file, state changes are persisted)
+and the HTTP surface end to end (a premature complete answers 409 with the
+pending files and the transfer stays uploadable, a wrong chunk length is
+refused, a download limit holds, and a transfer that was completed before a
+restart still downloads afterwards).
 
 ## Three behaviours that differ from 3.16
 
@@ -88,12 +92,22 @@ curl -s -X POST localhost:8080/rest/transfer/$ID/complete
 curl -s localhost:8080/status
 ```
 
+## Persistence
+
+Chunks live on the volume, the transfer table lives in an embedded key value
+store, `redb`, one file next to the chunks. It is pure Rust, so the build needs
+no C compiler and the binary stays a single static file. Every write is a
+transaction, which is what makes "this chunk arrived" and "this transfer is now
+complete" survive a hard stop.
+
+`TransferRepository` is the seam: a Postgres implementation goes there when a
+deployment needs more than one instance.
+
 ## Roadmap
 
-1. **Persistence.** Transfers live in memory, chunks live on disk. A restart
-   loses the transfer table, which is fine for the current stage and wrong for
-   the next one. Next step is a store behind a trait, with a Postgres
-   implementation and an in memory one for tests.
+1. **Sweeping.** Expired transfers are answered with 410 on read, but the chunks
+   stay on the volume until something deletes them. Next step is a task that
+   walks expired transfers and removes their directory.
 2. **Authentication.** Local accounts and SAML, the latter because that is what
    research networks use. A `fake` backend for tests, as FileSender has.
 3. **Web interface.** Upload with progress, download page, the same three steps

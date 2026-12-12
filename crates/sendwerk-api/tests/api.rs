@@ -7,16 +7,23 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use sendwerk_api::{router, AppState};
+use sendwerk_db::Store;
 use sendwerk_storage::FileSystemChunked;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-async fn app() -> (axum::Router, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!("sendwerk-api-{}", uuid::Uuid::new_v4()));
+async fn app_at(database: &std::path::Path) -> (axum::Router, std::path::PathBuf) {
+    let root = database.with_extension("chunks");
     let store = FileSystemChunked::new(&root).await.expect("store");
-    let state = AppState::new(Arc::new(store));
+    let transfers = Store::open(database).expect("db");
+    let state = AppState::new(Arc::new(store), Arc::new(transfers));
     (router(state), root)
+}
+
+async fn app() -> (axum::Router, std::path::PathBuf) {
+    let database = std::env::temp_dir().join(format!("sendwerk-api-{}", uuid::Uuid::new_v4()));
+    app_at(&database).await
 }
 
 async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -207,4 +214,58 @@ async fn status_reports_the_service_as_healthy() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
     tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn a_transfer_survives_a_restart() {
+    let database =
+        std::env::temp_dir().join(format!("sendwerk-restart-{}", uuid::Uuid::new_v4()));
+
+    let (id, file_id) = {
+        let (app, _) = app_at(&database).await;
+        let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+        let id = transfer["id"].as_str().expect("id").to_string();
+        let (_, file) = send(
+            &app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": "a.bin", "size": 4, "chunk_size": 4 }),
+            ),
+        )
+        .await;
+        let file_id = file["file_id"].as_str().expect("file").to_string();
+        send(&app, put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), b"abcd")).await;
+        let (status, _) = send(&app, post_json(&format!("/rest/transfer/{id}/complete"), json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        (id, file_id)
+    };
+
+    // New process, same database file and same storage directory.
+    let (app, root) = app_at(&database).await;
+    let (status, view) = send(
+        &app,
+        Request::get(format!("/rest/transfer/{id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["state"], "available");
+    assert_eq!(view["files"][0]["missing"], json!([]));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/download/{id}/{file_id}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("download");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(&body[..], b"abcd");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+    tokio::fs::remove_file(&database).await.ok();
 }

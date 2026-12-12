@@ -425,6 +425,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "redb"
+version = "2.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d64e07496d293ad8ed401c4d193d5b9f0f97671fbd5bf21d691a0c7d2c53dc8"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -461,6 +470,7 @@ dependencies = [
  "bytes",
  "http-body-util",
  "sendwerk-core",
+ "sendwerk-db",
  "sendwerk-storage",
  "serde",
  "serde_json",
@@ -480,6 +490,19 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "sendwerk-db"
+version = "0.1.0"
+dependencies = [
+ "redb",
+ "sendwerk-core",
+ "serde",
+ "serde_json",
  "thiserror",
  "time",
  "uuid",

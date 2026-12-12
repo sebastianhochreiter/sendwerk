@@ -33,6 +33,16 @@ impl ChunkGrid {
         })
     }
 
+    /// A grid from stored values. Falls back to the default chunk size when the
+    /// stored value is zero, so a corrupt row cannot make a transfer unreadable.
+    #[must_use]
+    pub fn with_chunk_size(chunk_size: u64, total_size: u64) -> Self {
+        Self {
+            chunk_size: if chunk_size == 0 { DEFAULT_CHUNK_SIZE } else { chunk_size },
+            total_size,
+        }
+    }
+
     /// A grid with the default chunk size.
     pub fn with_default_chunk_size(total_size: u64) -> Self {
         Self {

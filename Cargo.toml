@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sendwerk-core",
     "crates/sendwerk-storage",
+    "crates/sendwerk-db",
     "crates/sendwerk-api",
 ]
 

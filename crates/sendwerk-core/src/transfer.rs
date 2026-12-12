@@ -152,6 +152,24 @@ impl FileEntry {
         })
     }
 
+    /// Rebuilds an entry from stored state. The chunk indices are trusted as
+    /// given, so callers must come from the database and not from a request.
+    #[must_use]
+    pub fn restore(
+        id: FileId,
+        name: String,
+        size: u64,
+        chunk_size: u64,
+        received: BTreeSet<u64>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            grid: ChunkGrid::with_chunk_size(chunk_size, size),
+            received,
+        }
+    }
+
     #[must_use]
     pub fn id(&self) -> FileId {
         self.id
@@ -232,6 +250,28 @@ impl Transfer {
             policy,
             downloads: 0,
             created_at: OffsetDateTime::now_utc(),
+        }
+    }
+
+    /// Rebuilds a transfer from persisted state.
+    #[must_use]
+    pub fn restore(
+        id: TransferId,
+        files: Vec<FileEntry>,
+        state: TransferState,
+        validity: Validity,
+        policy: DownloadPolicy,
+        downloads: u32,
+        created_at: OffsetDateTime,
+    ) -> Self {
+        Self {
+            id,
+            files,
+            state,
+            validity,
+            policy,
+            downloads,
+            created_at,
         }
     }
 

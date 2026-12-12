@@ -5,12 +5,14 @@ hier steht, was laeuft, was fehlt und was als naechstes dran ist.
 
 ## Was heute laeuft
 
-`cargo test` laeuft gruen durch, vierzig Tests, verteilt auf drei Crates:
+`cargo test` laeuft gruen durch, sechsundvierzig Tests, verteilt auf vier Crates:
 
 - `sendwerk-core`: Rechnung der Chunk-Grenzen, Zustandsmaschine der Transfers,
   Ablauf, Download-Limits, SHA-256 ueber die gespeicherten Bytes
 - `sendwerk-storage`: Chunks als Dateien, Schreiben ueber temporaere Datei plus
   `rename`, damit nie eine halbe Datei sichtbar wird
+- `sendwerk-db`: die Transfer-Tabelle in einer eingebetteten Datenbank (`redb`),
+  ein File neben den Chunks, jede Schreiboperation eine Transaktion
 - `sendwerk-api`: die HTTP-Oberflaeche mit Tests, die echte Anfragen schicken
 
 Zusaetzlich einmal von Hand gegen den laufenden Prozess geprueft: Transfer
@@ -21,12 +23,20 @@ Dateien, eine je Chunk.
 
 ## Was bewusst noch fehlt
 
-Keine Datenbank. Die Transfers liegen im Speicher, ein Neustart verliert die
-Tabelle, die Chunks bleiben liegen. Fuer den naechsten Schritt ist das der
-erste Punkt.
+Kein Aufraeumen abgelaufener Transfers. Sie werden beim Lesen mit 410
+beantwortet, ihre Chunks bleiben aber auf der Platte. Das ist der naechste
+Punkt, weil sonst die Platte vollaeuft.
 
 Keine Anmeldung, keine Oberflaeche, keine Mail, kein S3. Bewusst in dieser
 Reihenfolge, weil jede Schicht auf der vorigen aufsetzt.
+
+## Neustart-Test von Hand
+
+Prozess gestartet, Transfer mit drei Chunks angelegt, `complete`, Prozess
+beendet, neu gestartet: der Transfer stand danach auf `available`, der
+Download-Zaehler hatte den Wert von vor dem Neustart, und das Limit von zwei
+Downloads griff weiterhin. Die Datenbank ist eine Datei von 1,5 MB fuer einen
+Transfer, die Chunks liegen daneben im Verzeichnis.
 
 ## Umgebung auf diesem Rechner
 
@@ -44,8 +54,8 @@ Auf einem Rechner mit normalem Compiler braucht es das nicht.
 
 ## Naechste Schritte
 
-1. Persistenz hinter einem Trait, Postgres-Implementierung, In-Memory-Variante
-   fuer die Tests
+1. Aufraeum-Task fuer abgelaufene Transfers, dazu die Postgres-Variante des
+   Repository-Traits fuer mehrere Instanzen
 2. Lokale Benutzer und SAML, dazu ein `fake`-Backend wie bei FileSender
 3. Oberflaeche: Upload mit Fortschritt, Download-Seite
 4. Gast-Vouchers, Versand von Links, Quittungen

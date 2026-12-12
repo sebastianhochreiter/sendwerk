@@ -1,0 +1,319 @@
+//! Persistence for transfers.
+//!
+//! Chunks live on the volume, the transfer table lives in an embedded key value
+//! store. One file, no server, no connection pool, and the writes are
+//! transactional, which is what makes "a chunk arrived" and "this transfer is
+//! now complete" survive a hard stop.
+//!
+//! `redb` is used rather than SQLite because it is pure Rust: the build needs no
+//! C compiler and the resulting binary stays a single static file. The trait is
+//! the seam where a Postgres implementation goes when a deployment needs more
+//! than one instance.
+
+use redb::{Database, DatabaseError, ReadableTable, TableDefinition};
+use sendwerk_core::{
+    DownloadPolicy, FileEntry, FileId, Transfer, TransferId, TransferState, Validity,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::Path;
+use time::OffsetDateTime;
+
+const TRANSFERS: TableDefinition<&str, &str> = TableDefinition::new("transfers");
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("store: {0}")]
+    Redb(#[from] DatabaseError),
+    #[error("store: {0}")]
+    Backend(String),
+    #[error("stored value is not valid: {0}")]
+    Invalid(String),
+}
+
+impl From<redb::TransactionError> for DbError {
+    fn from(value: redb::TransactionError) -> Self {
+        Self::Backend(value.to_string())
+    }
+}
+
+impl From<redb::TableError> for DbError {
+    fn from(value: redb::TableError) -> Self {
+        Self::Backend(value.to_string())
+    }
+}
+
+impl From<redb::StorageError> for DbError {
+    fn from(value: redb::StorageError) -> Self {
+        Self::Backend(value.to_string())
+    }
+}
+
+impl From<redb::CommitError> for DbError {
+    fn from(value: redb::CommitError) -> Self {
+        Self::Backend(value.to_string())
+    }
+}
+
+impl From<serde_json::Error> for DbError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Invalid(value.to_string())
+    }
+}
+
+pub trait TransferRepository: Send + Sync {
+    fn insert(&self, transfer: &Transfer) -> Result<(), DbError>;
+    fn update(&self, transfer: &Transfer) -> Result<(), DbError>;
+    fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
+    fn count(&self) -> Result<u64, DbError>;
+}
+
+/// The row as it is written. Kept separate from the domain type so a change in
+/// the model does not silently change the on disk format.
+#[derive(Debug, Serialize, Deserialize)]
+struct Row {
+    id: String,
+    state: String,
+    validity_days: u8,
+    max_downloads: u32,
+    downloads: u32,
+    created_at: i64,
+    files: Vec<FileRow>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct FileRow {
+    id: String,
+    name: String,
+    size: u64,
+    chunk_size: u64,
+    received: Vec<u64>,
+}
+
+impl Row {
+    fn from_transfer(transfer: &Transfer) -> Self {
+        Self {
+            id: transfer.id().to_string(),
+            state: transfer.state().as_str().to_string(),
+            validity_days: transfer.validity().days(),
+            max_downloads: transfer.policy().max_downloads(),
+            downloads: transfer.downloads(),
+            created_at: transfer.created_at().unix_timestamp(),
+            files: transfer
+                .files()
+                .iter()
+                .map(|file| FileRow {
+                    id: file.id().to_string(),
+                    name: file.name().to_string(),
+                    size: file.size(),
+                    chunk_size: file.grid().chunk_size(),
+                    received: file
+                        .grid()
+                        .indices()
+                        .filter(|index| !file.missing().contains(index))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn into_transfer(self) -> Result<Transfer, DbError> {
+        let id: TransferId = self
+            .id
+            .parse()
+            .map_err(|e: uuid::Error| DbError::Invalid(e.to_string()))?;
+        let state = match self.state.as_str() {
+            "uploading" => TransferState::Uploading,
+            "available" => TransferState::Available,
+            "expired" => TransferState::Expired,
+            "closed" => TransferState::Closed,
+            other => return Err(DbError::Invalid(format!("unknown state {other}"))),
+        };
+        let validity = Validity::new(self.validity_days)
+            .map_err(|e| DbError::Invalid(e.to_string()))?;
+
+        let mut files = Vec::with_capacity(self.files.len());
+        for file in self.files {
+            let file_id: FileId = file
+                .id
+                .parse()
+                .map_err(|e: uuid::Error| DbError::Invalid(e.to_string()))?;
+            let received: BTreeSet<u64> = file.received.into_iter().collect();
+            files.push(FileEntry::restore(
+                file_id,
+                file.name,
+                file.size,
+                file.chunk_size,
+                received,
+            ));
+        }
+
+        Ok(Transfer::restore(
+            id,
+            files,
+            state,
+            validity,
+            DownloadPolicy::new(self.max_downloads),
+            self.downloads,
+            OffsetDateTime::from_unix_timestamp(self.created_at)
+                .unwrap_or_else(|_| OffsetDateTime::now_utc()),
+        ))
+    }
+}
+
+pub struct Store {
+    database: Database,
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        let database = Database::create(path)?;
+        let write = database.begin_write()?;
+        {
+            let _table = write.open_table(TRANSFERS)?;
+        }
+        write.commit()?;
+        Ok(Self { database })
+    }
+
+    fn write(&self, transfer: &Transfer) -> Result<(), DbError> {
+        let row = Row::from_transfer(transfer);
+        let json = serde_json::to_string(&row)?;
+        let key = row.id.clone();
+
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(TRANSFERS)?;
+            table.insert(key.as_str(), json.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+}
+
+impl TransferRepository for Store {
+    fn insert(&self, transfer: &Transfer) -> Result<(), DbError> {
+        self.write(transfer)
+    }
+
+    fn update(&self, transfer: &Transfer) -> Result<(), DbError> {
+        self.write(transfer)
+    }
+
+    fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(TRANSFERS)?;
+        let key = id.to_string();
+        let Some(value) = table.get(key.as_str())? else {
+            return Ok(None);
+        };
+        let row: Row = serde_json::from_str(value.value())?;
+        Ok(Some(row.into_transfer()?))
+    }
+
+    fn count(&self) -> Result<u64, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(TRANSFERS)?;
+        let mut count = 0_u64;
+        for entry in table.iter()? {
+            entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Transfer {
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::new(3));
+        let file = transfer.add_file("report.pdf", 10, 4).expect("file");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
+        transfer
+    }
+
+    fn path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sendwerk-db-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn a_transfer_survives_a_round_trip() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let transfer = sample();
+        store.insert(&transfer).expect("insert");
+
+        let loaded = store.get(transfer.id()).expect("get").expect("present");
+        assert_eq!(loaded.id(), transfer.id());
+        assert_eq!(loaded.state(), TransferState::Uploading);
+        assert_eq!(loaded.validity().days(), 7);
+        assert_eq!(loaded.policy().max_downloads(), 3);
+        assert_eq!(loaded.files().len(), 1);
+        assert_eq!(loaded.files()[0].name(), "report.pdf");
+        assert_eq!(loaded.files()[0].missing(), vec![1, 2]);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn state_changes_are_persisted() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut transfer = sample();
+        let file = transfer.files()[0].id();
+        store.insert(&transfer).expect("insert");
+
+        transfer.file_mut(file).expect("file").mark_chunk(1).expect("1");
+        transfer.file_mut(file).expect("file").mark_chunk(2).expect("2");
+        transfer.complete().expect("complete");
+        store.update(&transfer).expect("update");
+
+        let loaded = store.get(transfer.id()).expect("get").expect("present");
+        assert_eq!(loaded.state(), TransferState::Available);
+        assert!(loaded.files()[0].is_complete());
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn an_unknown_transfer_is_none() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        assert!(store.get(TransferId::new()).expect("get").is_none());
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_count_follows_the_rows() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        assert_eq!(store.count().expect("count"), 0);
+        store.insert(&sample()).expect("insert");
+        store.insert(&sample()).expect("insert");
+        assert_eq!(store.count().expect("count"), 2);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn data_survives_reopening_the_file() {
+        let path = path();
+        let transfer = sample();
+        {
+            let store = Store::open(&path).expect("open");
+            store.insert(&transfer).expect("insert");
+        }
+        {
+            let store = Store::open(&path).expect("reopen");
+            let loaded = store.get(transfer.id()).expect("get").expect("present");
+            assert_eq!(loaded.files()[0].name(), "report.pdf");
+            assert_eq!(store.count().expect("count"), 1);
+        }
+        std::fs::remove_file(&path).ok();
+    }
+}
