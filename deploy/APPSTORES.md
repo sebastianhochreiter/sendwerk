@@ -25,10 +25,29 @@ copy of one directory and nothing else.
 
 ## Status
 
-- Easypanel: pull request open, `#1772`
-- Runtipi, Umbrel, CasaOS: prepared and validated as YAML and JSON, not yet run
-  inside those systems
-- Railway: `railway.json` at the repository root sets the healthcheck and restart policy; the template itself is created in their dashboard, which needs the account
+- Easypanel: `#1772` open, preview build green, no review yet
+- Runtipi: `#13175` open. Their automated review asked for two things, both fixed:
+  a `random` field may not be `required`, and `files` is not a category their
+  schema knows (`data` and `utilities` are). Their CI waits for a maintainer to
+  approve the first run from a new contributor.
+- Umbrel: `#6563` open. The lint asked for four things, all fixed: port 8080
+  belongs to `lnd`, `submitter` and `submission` are expected, `releaseNotes`
+  must be empty for a new app, and the bind mount needs its directory committed.
+  What is left is a real gap: their lint requires a multi-platform manifest for
+  linux/amd64 and linux/arm64, and the image is amd64 only.
+- CasaOS: `#1224` open and green. `x-casaos.id` was missing; added
+  `org.icewhale.sendwerk` and checked against their own validator script.
+- Railway: `railway.json` at the repository root sets the healthcheck and restart
+  policy; the template itself is created in their dashboard, which needs the account
+
+## What arm64 would take
+
+Their lint wants one manifest that carries both architectures. That means an
+`aarch64-unknown-linux-musl` build (cross-compiled, `ring` needs a C compiler for
+the target), two images built separately, combined with `docker manifest create`,
+and a Dockerfile that accepts a prebuilt binary instead of compiling inside the
+image. It would also be the honest answer for Raspberry Pi users, which is the
+Umbrel audience.
 
 ## Version bump
 
