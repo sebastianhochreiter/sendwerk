@@ -16,6 +16,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use sendwerk_core::{FileId, FileRequest, RequestRules, Transfer, TransferId, Validity};
 use sendwerk_db::RequestRepository;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -51,6 +52,136 @@ li{margin:2px 0}
 code{background:#f1f3f4;border-radius:5px;padding:1px 5px;word-break:break-all}
 footer{padding:18px 0;color:var(--muted);font-size:13px}
 "#;
+
+/// Wie viel ein Netzbereich an einer öffentlichen Anfrage hochladen darf.
+///
+/// Ein Link ist eine Tür. Ohne Deckel kann jeder, der ihn hat, den Datenträger
+/// füllen, und auf `/r/` sitzt keine Anmeldung, die das bremsen würde. Gezählt
+/// wird je Netzbereich, nicht je Adresse, weil eine Adresse mit wechselnden
+/// IPv6-Endungen sonst nie an eine Grenze stößt.
+const UPLOAD_WINDOW_SECONDS: i64 = 3600;
+const UPLOAD_BEGINS: u32 = 20;
+const UPLOAD_BYTES: u64 = 2 << 30;
+
+#[derive(Debug, Default)]
+pub struct UploadLimiter {
+    seen: std::sync::Mutex<HashMap<String, (i64, u32, u64)>>,
+}
+
+impl UploadLimiter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Meldet eine geplante Ladung an. `Err(seconds)` heißt warten.
+    pub fn reserve(&self, block: &str, bytes: u64, now: i64) -> Result<(), i64> {
+        let mut seen = match self.seen.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if seen.len() > 10_000 {
+            seen.retain(|_, (start, _, _)| now - *start < UPLOAD_WINDOW_SECONDS);
+        }
+        let entry = seen.entry(block.to_string()).or_insert((now, 0, 0));
+        if now - entry.0 >= UPLOAD_WINDOW_SECONDS {
+            *entry = (now, 0, 0);
+        }
+        let retry = (entry.0 + UPLOAD_WINDOW_SECONDS - now).max(1);
+        if entry.1 + 1 > UPLOAD_BEGINS {
+            return Err(retry);
+        }
+        if entry.2.saturating_add(bytes) > UPLOAD_BYTES {
+            return Err(retry);
+        }
+        entry.1 += 1;
+        entry.2 += bytes;
+        Ok(())
+    }
+}
+
+/// Cookie, das ein entsperrtes Passwort traegt. Der Wert ist aus Token und
+/// Hash abgeleitet, also fuer diese eine Anfrage gueltig.
+const REQ_COOKIE: &str = "sendwerk_req";
+
+fn unlock_value(token: &str, hash: &str) -> String {
+    sendwerk_core::sha256_hex(format!("{token}:{hash}").as_bytes())
+}
+
+fn is_unlocked(headers: &HeaderMap, request: &FileRequest) -> bool {
+    if request.rules.password_hash.is_empty() {
+        return true;
+    }
+    let Some(cookies) = headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let wanted = unlock_value(&request.token, &request.rules.password_hash);
+    cookies.split(';').any(|cookie| {
+        cookie
+            .trim()
+            .strip_prefix(REQ_COOKIE)
+            .and_then(|rest| rest.strip_prefix('='))
+            .is_some_and(|value| value == wanted)
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UnlockForm {
+    password: String,
+}
+
+/// POST /r/{token}/unlock: das Passwort vor der Seite.
+pub async fn unlock(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<UnlockForm>,
+) -> Response {
+    let prefix = prefix_of(&headers);
+    let lang = lang_of(&headers, None);
+    let t = Texts::new(lang);
+    let Ok(Some(request)) = state.db.request_by_token(&token) else {
+        return not_found(lang, &t);
+    };
+    if !request.open_at(OffsetDateTime::now_utc().unix_timestamp()) {
+        return not_found(lang, &t);
+    }
+    if !crate::auth::verify_password(&form.password, &request.rules.password_hash) {
+        let body = format!(
+            r#"<div class="card"><h1>{title}</h1><p class="err">{wrong}</p>
+<form method="post" action="{prefix}/r/{token}/unlock">
+  <label>{label}</label><input type="password" name="password" autofocus>
+  <p><button class="btn" type="submit">{open}</button></p>
+</form></div>"#,
+            title = esc(&request.title),
+            wrong = t.wrong_password,
+            prefix = esc(&prefix),
+            token = esc(&token),
+            label = t.password_label,
+            open = t.unlock,
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            page(t.password_title, lang, &body, ""),
+        )
+            .into_response();
+    }
+    let value = unlock_value(&request.token, &request.rules.password_hash);
+    let secure = crate::auth::is_https(&headers);
+    let mut response = Redirect::to(&format!("{prefix}/r/{token}")).into_response();
+    let cookie = format!(
+        "{REQ_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        30 * 24 * 3600,
+        if secure { "; Secure" } else { "" }
+    );
+    if let Ok(header) = cookie.parse() {
+        response.headers_mut().insert(header::SET_COOKIE, header);
+    }
+    response
+}
 
 fn esc(value: &str) -> String {
     value
@@ -119,6 +250,9 @@ pub struct NewRequestForm {
     max_files: Option<u16>,
     min_kb: Option<u64>,
     max_mb: Option<u64>,
+    total_mb: Option<u64>,
+    max_downloads: Option<u32>,
+    password: Option<String>,
     allowed: Option<String>,
     blocked: Option<String>,
     preview: Option<String>,
@@ -171,10 +305,15 @@ pub async fn page_new(headers: HeaderMap, user: crate::auth::CurrentUser) -> Res
   <div class="row">
     <div><label>{f_min}</label><input type="number" name="min_kb" value="0" min="0"></div>
     <div><label>{f_max}</label><input type="number" name="max_mb" value="0" min="0"></div>
+    <div><label>{f_total}</label><input type="number" name="total_mb" value="0" min="0"></div>
   </div>
   <div class="row">
     <div><label>{f_allowed}</label><input type="text" name="allowed" placeholder="pdf, docx, jpg"></div>
     <div><label>{f_blocked}</label><input type="text" name="blocked" placeholder="exe, zip"></div>
+  </div>
+  <div class="row">
+    <div><label>{f_downloads}</label><input type="number" name="max_downloads" value="0" min="0"></div>
+    <div><label>{f_password}</label><input type="text" name="password" placeholder="{f_password_ph}"></div>
   </div>
   <label>{f_invited}</label>
   <textarea name="invited" placeholder="anna@uni-wien.ac.at, benz@example.org"></textarea>
@@ -198,6 +337,10 @@ pub async fn page_new(headers: HeaderMap, user: crate::auth::CurrentUser) -> Res
         f_remind = t.f_remind,
         f_min = t.f_min,
         f_max = t.f_max,
+        f_total = t.f_total,
+        f_downloads = t.f_downloads,
+        f_password = t.f_password,
+        f_password_ph = t.f_password_ph,
         f_allowed = t.f_allowed,
         f_blocked = t.f_blocked,
         f_invited = t.f_invited,
@@ -235,6 +378,15 @@ pub async fn create(
         preview: form.preview.is_some(),
         remind_days_before: form.remind_days.unwrap_or(0),
         notify_on_upload: form.notify.is_some(),
+        total_bytes: form.total_mb.unwrap_or(0) * 1024 * 1024,
+        max_downloads: form.max_downloads.unwrap_or(0),
+        password_hash: match form.password.as_deref().map(str::trim) {
+            Some(password) if !password.is_empty() => match crate::auth::hash_password(password) {
+                Ok(hash) => hash,
+                Err(_) => return error_page_at(lang, &t, t.err_storage, &prefix),
+            },
+            _ => String::new(),
+        },
     }
     .normalised();
     if let Err(error) = rules.validate() {
@@ -257,6 +409,7 @@ pub async fn create(
 
     let mut request = request;
     request.invited = addresses(&form.invited);
+    request.lang = lang.to_string();
     if let Err(error) = state.db.insert_request(&request) {
         tracing::warn!(%error, "could not store the request");
         return error_page_at(lang, &t, t.err_storage, &prefix);
@@ -267,7 +420,7 @@ pub async fn create(
         let base = backend(&state);
         let link = request.link(&base);
         for to in &request.invited {
-            let text = invite_text(&request, &link, lang);
+            let text = invite_text(&request, &link, &request.lang.clone());
             let to = to.clone();
             let mailer = mailer.clone();
             let subject = t.invite_subject.replace("{title}", &request.title);
@@ -325,6 +478,29 @@ pub async fn page_public(
             closed = t.closed,
         );
         return page(&request.title, lang, &body, "").into_response();
+    }
+
+    if !is_unlocked(&headers, &request) {
+        let prefix = prefix_of(&headers);
+        let body = format!(
+            r#"<div class="card"><h1>{title}</h1>
+<p class="muted">{intro}</p>
+<form method="post" action="{prefix}/r/{token}/unlock">
+  <label>{label}</label><input type="password" name="password" autofocus>
+  <p><button class="btn" type="submit">{open}</button></p>
+</form></div>"#,
+            title = esc(&request.title),
+            intro = t.password_intro,
+            prefix = esc(&prefix),
+            token = esc(&request.token),
+            label = t.password_label,
+            open = t.unlock,
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            page(t.password_title, lang, &body, ""),
+        )
+            .into_response();
     }
 
     let rules = request
@@ -497,6 +673,7 @@ pub struct BeginResponse {
 pub async fn begin(
     State(state): State<AppState>,
     Path(token): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<BeginBody>,
 ) -> Result<Json<BeginResponse>, ApiError> {
     let request = state
@@ -507,6 +684,9 @@ pub async fn begin(
     let now = OffsetDateTime::now_utc().unix_timestamp();
     if !request.open_at(now) {
         return Err(ApiError::RequestClosed);
+    }
+    if !is_unlocked(&headers, &request) {
+        return Err(ApiError::Unauthorized);
     }
     if body.files.is_empty() {
         return Err(ApiError::BadRequest("no files"));
@@ -529,9 +709,45 @@ pub async fn begin(
         }
     }
 
+    let declared: u64 = body.files.iter().map(|file| file.size).sum();
+
+    // Gesamtkontingent: was schon da ist, plus das, was jetzt kommt.
+    let cap = if request.rules.total_bytes > 0 {
+        request.rules.total_bytes
+    } else {
+        state.request_cap
+    };
+    if cap > 0 {
+        let mut already = 0u64;
+        for id in &request.submissions {
+            if let Ok(Some(transfer)) = state.transfers.get(id.parse().unwrap_or_default()) {
+                already += transfer
+                    .files()
+                    .iter()
+                    .map(sendwerk_core::FileEntry::size)
+                    .sum::<u64>();
+            }
+        }
+        if already.saturating_add(declared) > cap {
+            return Err(ApiError::RequestTooBig);
+        }
+    }
+
+    // Drossel je Netzbereich, damit ein geteilter Link nicht die Platte fuellt.
+    if let Some(ip) = crate::auth::client_ip(&headers) {
+        let block = crate::auth::net_block(&ip);
+        if let Err(retry) = state.upload_limit.reserve(&block, declared, now) {
+            tracing::warn!(%block, "upload refused by the rate limit");
+            return Err(ApiError::TooManyRequests { retry });
+        }
+    }
+
     let left = request.days_left(now);
     let validity = Validity::new(u8::try_from(left.clamp(1, 20)).unwrap_or(7)).unwrap_or_default();
-    let mut transfer = Transfer::new(validity, sendwerk_core::DownloadPolicy::default());
+    let mut transfer = Transfer::new(
+        validity,
+        sendwerk_core::DownloadPolicy::new(request.rules.max_downloads),
+    );
     transfer.set_owner(request.owner.clone());
     transfer.set_lang("de");
     state.transfers.insert(&transfer)?;
@@ -564,6 +780,7 @@ pub async fn begin(
 pub async fn put_chunk(
     State(state): State<AppState>,
     Path((token, file_id, index)): Path<(String, FileId, u64)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let request = state
@@ -573,6 +790,9 @@ pub async fn put_chunk(
         .ok_or(ApiError::TransferNotFound)?;
     if !request.open_at(OffsetDateTime::now_utc().unix_timestamp()) {
         return Err(ApiError::RequestClosed);
+    }
+    if !is_unlocked(&headers, &request) {
+        return Err(ApiError::Unauthorized);
     }
     // Nur Transfers, die zu dieser Anfrage gehoeren, duerfen hier schreiben.
     let transfer_id = request
@@ -632,6 +852,7 @@ pub struct DoneResponse {
 pub async fn done(
     State(state): State<AppState>,
     Path(token): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<DoneBody>,
 ) -> Result<Json<DoneResponse>, ApiError> {
     let mut request = state
@@ -639,6 +860,9 @@ pub async fn done(
         .request_by_token(&token)
         .map_err(ApiError::Db)?
         .ok_or(ApiError::TransferNotFound)?;
+    if !is_unlocked(&headers, &request) {
+        return Err(ApiError::Unauthorized);
+    }
     if !request.submissions.contains(&body.transfer) {
         return Err(ApiError::TransferNotFound);
     }
@@ -688,13 +912,24 @@ pub async fn done(
         let link = format!("{base}/requests/{}", request.id);
         let to = request.owner_email.clone();
         let title = request.title.clone();
+        let lang = request.lang.clone();
         tokio::spawn(async move {
-            let text = format!(
-                "Guten Tag\n\nfür Ihre Anfrage \"{title}\" sind Dateien eingegangen: {files}\n\n{link}\n"
-            );
-            if let Err(error) =
-                mail::send_notice(&mailer, &to, "Dateien für Ihre Anfrage", &text).await
-            {
+            let (subject, text) = if lang == "en" {
+                (
+                    "Files arrived for your request".to_string(),
+                    format!(
+                        "Hello\n\nfiles arrived for your request \"{title}\": {files}\n\n{link}\n"
+                    ),
+                )
+            } else {
+                (
+                    "Dateien für Ihre Anfrage".to_string(),
+                    format!(
+                        "Guten Tag\n\nfür Ihre Anfrage \"{title}\" sind Dateien eingegangen: {files}\n\n{link}\n"
+                    ),
+                )
+            };
+            if let Err(error) = mail::send_notice(&mailer, &to, &subject, &text).await {
                 tracing::warn!(%error, "upload notice failed");
             }
         });
@@ -854,12 +1089,16 @@ pub async fn close(
 pub async fn view_file(
     State(state): State<AppState>,
     Path((token, file_id)): Path<(String, FileId)>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let request = state
         .db
         .request_by_token(&token)
         .map_err(ApiError::Db)?
         .ok_or(ApiError::TransferNotFound)?;
+    if !is_unlocked(&headers, &request) {
+        return Err(ApiError::Unauthorized);
+    }
     if !request.rules.preview {
         return Err(ApiError::FileNotFound);
     }
@@ -982,6 +1221,15 @@ struct Texts {
     f_remind: &'static str,
     f_min: &'static str,
     f_max: &'static str,
+    f_total: &'static str,
+    f_downloads: &'static str,
+    f_password: &'static str,
+    f_password_ph: &'static str,
+    password_title: &'static str,
+    password_intro: &'static str,
+    password_label: &'static str,
+    unlock: &'static str,
+    wrong_password: &'static str,
     f_allowed: &'static str,
     f_blocked: &'static str,
     f_invited: &'static str,
@@ -1035,6 +1283,15 @@ impl Texts {
                 f_remind: "Remind the recipient this many days before the deadline (0 = never)",
                 f_min: "At least this many KB per file (0 = no limit)",
                 f_max: "At most this many MB per file (0 = no limit)",
+                f_total: "Whole request in MB at most (0 = the instance default)",
+                f_downloads: "How often the files may be downloaded (0 = no limit)",
+                f_password: "Password for the link (optional)",
+                f_password_ph: "empty means the link is enough",
+                password_title: "This request is protected",
+                password_intro: "The link alone is not enough. Ask the person who sent it for the password.",
+                password_label: "Password",
+                unlock: "Open",
+                wrong_password: "That password is not right.",
                 f_allowed: "Only these extensions (comma separated, empty = any)",
                 f_blocked: "Never these extensions",
                 f_invited: "Invite by mail (comma separated, optional)",
@@ -1085,6 +1342,15 @@ impl Texts {
                 f_remind: "So viele Tage vor Ablauf erinnern (0 = nie)",
                 f_min: "Mindestens so viele KB pro Datei (0 = kein Limit)",
                 f_max: "Höchstens so viele MB pro Datei (0 = kein Limit)",
+                f_total: "Ganze Anfrage höchstens in MB (0 = Vorgabe der Instanz)",
+                f_downloads: "Wie oft darf heruntergeladen werden (0 = kein Limit)",
+                f_password: "Passwort für den Link (optional)",
+                f_password_ph: "leer heißt, der Link genügt",
+                password_title: "Diese Anfrage ist geschützt",
+                password_intro: "Der Link allein genügt nicht. Fragen Sie die Person, die ihn geschickt hat, nach dem Passwort.",
+                password_label: "Passwort",
+                unlock: "Öffnen",
+                wrong_password: "Das Passwort stimmt nicht.",
                 f_allowed: "Nur diese Endungen (Komma, leer = alle)",
                 f_blocked: "Nie diese Endungen",
                 f_invited: "Per Mail einladen (Komma, optional)",
@@ -1122,6 +1388,48 @@ impl Texts {
                 closed_short: "geschlossen",
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_network_block_can_only_start_so_many_uploads() {
+        let limiter = UploadLimiter::new();
+        for attempt in 1..=UPLOAD_BEGINS {
+            assert!(
+                limiter.reserve("203.0.113.0/24", 10, 1_000).is_ok(),
+                "attempt {attempt} should pass"
+            );
+        }
+        let retry = limiter
+            .reserve("203.0.113.0/24", 10, 1_000)
+            .expect_err("one too many");
+        assert!(retry > 0 && retry <= UPLOAD_WINDOW_SECONDS, "retry {retry}");
+        assert!(
+            limiter.reserve("198.51.100.0/24", 10, 1_000).is_ok(),
+            "another block is not affected"
+        );
+        // Nach dem Fenster geht es wieder.
+        assert!(
+            limiter
+                .reserve("203.0.113.0/24", 10, 1_000 + UPLOAD_WINDOW_SECONDS)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_bytes_of_a_block_are_capped_too() {
+        let limiter = UploadLimiter::new();
+        let half = UPLOAD_BYTES / 2;
+        assert!(limiter.reserve("203.0.113.0/24", half, 0).is_ok());
+        assert!(limiter.reserve("203.0.113.0/24", half, 0).is_ok());
+        assert!(
+            limiter.reserve("203.0.113.0/24", 1, 0).is_err(),
+            "the byte budget is spent"
+        );
     }
 }
 

@@ -37,6 +37,17 @@ pub struct RequestRules {
     /// Mail to the requester when files arrive. On by default, because a request
     /// nobody notices is a request nobody answers.
     pub notify_on_upload: bool,
+    /// Ceiling over everything this request may take, all files together. Zero
+    /// means the instance default, which is never unlimited: a link is a door.
+    #[serde(default)]
+    pub total_bytes: u64,
+    /// How often what arrived may be downloaded. Zero is unlimited.
+    #[serde(default)]
+    pub max_downloads: u32,
+    /// Argon2 hash, empty when the link alone is enough. With a password the
+    /// link is not enough: a forwarded mail does not hand out the files.
+    #[serde(default)]
+    pub password_hash: String,
 }
 
 impl Default for RequestRules {
@@ -50,6 +61,9 @@ impl Default for RequestRules {
             preview: true,
             remind_days_before: 0,
             notify_on_upload: true,
+            total_bytes: 0,
+            max_downloads: 0,
+            password_hash: String::new(),
         }
     }
 }
@@ -126,6 +140,9 @@ impl RequestRules {
             if self.min_bytes > 0 {
                 lines.push(format!("at least {} per file", bytes(self.min_bytes)));
             }
+            if self.total_bytes > 0 {
+                lines.push(format!("{} in total", bytes(self.total_bytes)));
+            }
             if !self.allowed.is_empty() {
                 lines.push(format!("only: {}", self.allowed.join(", ")));
             }
@@ -142,6 +159,9 @@ impl RequestRules {
             if self.min_bytes > 0 {
                 lines.push(format!("mindestens {} pro Datei", bytes(self.min_bytes)));
             }
+            if self.total_bytes > 0 {
+                lines.push(format!("{} insgesamt", bytes(self.total_bytes)));
+            }
             if !self.allowed.is_empty() {
                 lines.push(format!("nur: {}", self.allowed.join(", ")));
             }
@@ -151,6 +171,10 @@ impl RequestRules {
         }
         lines
     }
+}
+
+fn default_lang() -> String {
+    "de".to_string()
 }
 
 #[must_use]
@@ -180,6 +204,9 @@ pub struct FileRequest {
     pub closed: bool,
     pub rules: RequestRules,
     pub invited: Vec<String>,
+    /// The language of the mails and the page, chosen when the request is made.
+    #[serde(default = "default_lang")]
+    pub lang: String,
     /// Set once the reminder before the deadline went out, so the sweep sends it
     /// once and not every five minutes.
     #[serde(default)]
@@ -226,6 +253,7 @@ impl FileRequest {
             closed: false,
             rules: rules.normalised(),
             invited: Vec::new(),
+            lang: "de".to_string(),
             reminded: false,
             last_notice: None,
             submissions: Vec::new(),

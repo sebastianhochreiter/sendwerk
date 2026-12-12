@@ -61,14 +61,23 @@ What can be set per request:
 - a title and a message that the other person reads first
 - a deadline between 1 and 90 days
 - at most how many files, and the smallest and largest size per file
+- a ceiling over the whole request, so a shared link cannot fill the disk
 - only certain extensions, or everything except certain extensions
 - whether you want to look at a file in the browser before downloading it
+- how often what arrived may be downloaded
+- a password, so the link alone is not enough
 - a reminder to the recipient some days before the deadline
 - a mail to you when files arrive
 
 When the deadline passes, the request closes itself and both sides are told once.
 Uploads are checked against the rules before the first byte is stored, so a wrong
 type is refused with a sentence and not discovered after 200 MB.
+
+Because the page needs no account, the size ceiling matters: a request without one
+falls back to `SENDWERK_REQUEST_MAX_BYTES` (5 GB by default), and every network
+block may start 20 uploads and move 2 GB per hour. Abandoned uploads lose their
+chunks after `SENDWERK_DRAFT_HOURS` (48 by default) instead of sitting there until
+the deadline.
 
 ## Why another one
 

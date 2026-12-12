@@ -178,6 +178,13 @@
     .stats,.cards3,.fgrid,.aud-grid{grid-template-columns:1fr}
     .upload{padding:20px}
   }
+
+  .install{background:#fff;padding:66px 0 74px;border-top:1px solid var(--line,#e6ece9)}
+  .install .sub{color:var(--ink-soft,#556);max-width:62ch;margin:0 0 22px}
+  .install pre{background:#0f2a24;color:#e8f5ef;padding:16px 18px;border-radius:10px;overflow-x:auto;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0 0 22px}
+  .install ol{margin:0 0 18px 20px;padding:0;color:var(--ink-soft,#556);max-width:66ch}
+  .install ol li{margin:0 0 8px}
+  .install .more{font-size:14px}
 </style>
 </head>
 <body>
@@ -220,6 +227,7 @@
       </a>
       <div class="top-actions">
         <a class="lang" href="de/" hreflang="de" lang="de">DE</a>
+        <a class="line" href="#install">Install</a>
         <a class="line" href="#comparison">Comparison</a>
         <a class="solid" href="#newsletter">Newsletter</a>
       </div>
@@ -262,6 +270,21 @@
       <span class="chip">AGPL-3.0, <a href="https://github.com/sebastianhochreiter/sendwerk" style="color:inherit;text-decoration:underline">source on GitHub</a></span>
       <span>File transfer for operators, not for ad networks</span>
     </div>
+  </div>
+</section>
+
+<section class="install" id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p class="sub">A server with Debian or Ubuntu, root, and a hostname if you want TLS. Everything else the script checks or asks for.</p>
+    <pre><code>curl -fsSL https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh | sudo bash</code></pre>
+    <ol>
+      <li>The script looks before it touches anything: Debian or Ubuntu, x86_64, systemd as PID 1, 1 GB free on /var, 256 MB RAM, and whether an installation already exists.</li>
+      <li>It loads the release binary, compares the SHA-256 with the published checksum, and stops when they differ.</li>
+      <li>It creates the user, the data directory, the environment file, the service, nginx with an 8 MB body limit, and a Let's Encrypt certificate when you give a hostname.</li>
+      <li>It prints the address and the access code, which is also in <code>/var/lib/sendwerk/access-code.txt</code>. A second run upgrades, <code>--uninstall</code> keeps the data.</li>
+    </ol>
+    <p class="more"><a href="https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md">The full guide: container, S3, mail, hardening</a></p>
   </div>
 </section>
 

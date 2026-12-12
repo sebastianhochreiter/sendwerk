@@ -133,11 +133,23 @@ pub async fn sweep_requests(db: &Store, mailer: &Option<MailerConfig>, base_url:
             }
             if let Some(mailer) = mailer {
                 let link = request.link(base_url);
-                let subject = format!("Erinnerung: {}", request.title);
-                let text = format!(
-                    "Guten Tag\n\nkurze Erinnerung: \"{}\" ist noch offen, aber nicht mehr lange.\n\n{}\n\n{link}\n",
-                    request.title, request.message
-                );
+                let en = request.lang == "en";
+                let subject = if en {
+                    format!("Reminder: {}", request.title)
+                } else {
+                    format!("Erinnerung: {}", request.title)
+                };
+                let text = if en {
+                    format!(
+                        "Hello\n\njust a reminder: \"{}\" is still open, but not for long.\n\n{}\n\n{link}\n",
+                        request.title, request.message
+                    )
+                } else {
+                    format!(
+                        "Guten Tag\n\nkurze Erinnerung: \"{}\" ist noch offen, aber nicht mehr lange.\n\n{}\n\n{link}\n",
+                        request.title, request.message
+                    )
+                };
                 let recipients: Vec<String> = if request.invited.is_empty() {
                     vec![request.owner_email.clone()]
                 } else {
@@ -170,13 +182,24 @@ pub async fn sweep_requests(db: &Store, mailer: &Option<MailerConfig>, base_url:
                 let title = request.title.clone();
                 let mailer = mailer.clone();
                 let link = format!("{base_url}/requests/{}", request.id);
+                let en = request.lang == "en";
                 tokio::spawn(async move {
-                    let text = format!(
-                        "Guten Tag\n\nIhre Anfrage \"{title}\" ist abgelaufen und geschlossen. Was bis dahin eingegangen ist, bleibt abrufbar:\n\n{link}\n"
-                    );
-                    if let Err(error) =
-                        mail::send_notice(&mailer, &to, "Anfrage abgelaufen", &text).await
-                    {
+                    let (subject, text) = if en {
+                        (
+                            "Request expired".to_string(),
+                            format!(
+                                "Hello\n\nyour request \"{title}\" reached its deadline and is closed. What arrived before that stays available:\n\n{link}\n"
+                            ),
+                        )
+                    } else {
+                        (
+                            "Anfrage abgelaufen".to_string(),
+                            format!(
+                                "Guten Tag\n\nIhre Anfrage \"{title}\" ist abgelaufen und geschlossen. Was bis dahin eingegangen ist, bleibt abrufbar:\n\n{link}\n"
+                            ),
+                        )
+                    };
+                    if let Err(error) = mail::send_notice(&mailer, &to, &subject, &text).await {
                         tracing::warn!(%error, "request closed notice failed");
                     }
                 });
@@ -186,6 +209,40 @@ pub async fn sweep_requests(db: &Store, mailer: &Option<MailerConfig>, base_url:
     changed
 }
 
+/// Raeumt angefangene Uploads weg, die niemand mehr fortsetzt.
+///
+/// Ein Upload, der nicht zu Ende geht, haelt Platz bis zum Ablauf, und der liegt
+/// bei einer Anfrage so weit entfernt wie deren Frist. Nach `hours` Stunden ohne
+/// Abschluss ist die Wahrscheinlichkeit, dass noch jemand weitermacht, klein
+/// genug, um den Platz zurueckzuholen.
+pub async fn sweep_drafts(
+    repository: &dyn TransferRepository,
+    store: &dyn ChunkStore,
+    now: OffsetDateTime,
+    hours: i64,
+) -> Result<usize, String> {
+    if hours <= 0 {
+        return Ok(0);
+    }
+    let mut removed = 0;
+    for mut transfer in repository.list().map_err(|e| e.to_string())? {
+        if transfer.state() != TransferState::Uploading {
+            continue;
+        }
+        if now - transfer.created_at() < time::Duration::hours(hours) {
+            continue;
+        }
+        store
+            .delete_transfer(transfer.id())
+            .await
+            .map_err(|e| e.to_string())?;
+        transfer.close();
+        repository.update(&transfer).map_err(|e| e.to_string())?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 pub fn spawn(
     repository: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
@@ -193,6 +250,7 @@ pub fn spawn(
     db: Arc<Store>,
     mailer: Option<MailerConfig>,
     base_url: String,
+    draft_hours: i64,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -206,6 +264,11 @@ pub fn spawn(
                 }
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "sweep failed"),
+            }
+            match sweep_drafts(repository.as_ref(), store.as_ref(), now, draft_hours).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(drafts = count, "abandoned uploads removed"),
+                Err(error) => tracing::warn!(%error, "sweeping drafts failed"),
             }
             remind_expiring(&db, repository.as_ref(), &mailer).await;
             sweep_requests(&db, &mailer, &base_url).await;
@@ -299,6 +362,54 @@ mod tests {
             .expect("sweep");
         assert_eq!(report, SweepReport::default());
         assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 4);
+
+        std::fs::remove_file(&database).ok();
+        std::fs::remove_dir_all(&chunks).ok();
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_upload_gives_its_space_back() {
+        let (repository, store, database, chunks) = setup().await;
+
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        let file = transfer.add_file("halb.bin", 4, 4).expect("file");
+        store
+            .put_chunk(transfer.id(), file, 0, b"abcd")
+            .await
+            .expect("put");
+        repository.insert(&transfer).expect("insert");
+
+        // Frisch: nichts passiert.
+        let report = sweep_drafts(
+            repository.as_ref(),
+            store.as_ref(),
+            transfer.created_at() + TimeDuration::hours(1),
+            48,
+        )
+        .await
+        .expect("sweep");
+        assert_eq!(report, 0);
+        assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 4);
+
+        // Nach zwei Tagen ohne Abschluss: weg, und der Platz ist zurueck.
+        let report = sweep_drafts(
+            repository.as_ref(),
+            store.as_ref(),
+            transfer.created_at() + TimeDuration::hours(49),
+            48,
+        )
+        .await
+        .expect("sweep");
+        assert_eq!(report, 1);
+        assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 0);
+        assert_eq!(
+            repository
+                .get(transfer.id())
+                .expect("get")
+                .expect("present")
+                .state(),
+            TransferState::Closed
+        );
 
         std::fs::remove_file(&database).ok();
         std::fs::remove_dir_all(&chunks).ok();

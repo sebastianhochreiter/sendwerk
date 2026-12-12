@@ -3,6 +3,30 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.3.0
+
+### Added
+
+- a ceiling over a whole request (`total_mb`), falling back to
+  `SENDWERK_REQUEST_MAX_BYTES` (5 GB) so that a request without limits is not an
+  open door
+- a rate limit for public uploads per network block: 20 uploads and 2 GB per hour,
+  answered with `429` and `Retry-After`
+- a password per request: the link alone is then not enough, the cookie that
+  unlocks it is derived from token and hash and lives 30 days
+- `max_downloads` per request, applied to every transfer that arrives through it
+- `SENDWERK_DRAFT_HOURS` (48): an upload that never finished gives its chunks back
+  instead of holding them until the deadline
+- an `#install` section on both landing pages, with the prerequisites and the four
+  things the script does
+
+### Fixed
+
+- a request that hit its size ceiling said "does not accept more files"; it now
+  says `request_size_limit`
+- the mails of a request (invitation, arrival, reminder, expiry) follow the
+  language the request was made in instead of always German
+
 ## 0.2.1
 
 ### Fixed

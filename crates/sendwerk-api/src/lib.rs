@@ -64,6 +64,9 @@ pub struct AppState {
     /// Sign in attempts per network, in memory and per process. A restart
     /// forgives everyone, which is the right trade for a brute force brake.
     login_limit: Arc<auth::LoginLimiter>,
+    /// Deckel fuer oeffentliche Anfragen: Gesamtkontingent und Drossel je Netzbereich.
+    request_cap: u64,
+    upload_limit: Arc<requests::UploadLimiter>,
 }
 
 impl AppState {
@@ -91,6 +94,11 @@ impl AppState {
                 .trim_end_matches('/')
                 .to_string(),
             login_limit: Arc::new(auth::LoginLimiter::new()),
+            request_cap: std::env::var("SENDWERK_REQUEST_MAX_BYTES")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(5 * 1024 * 1024 * 1024),
+            upload_limit: Arc::new(requests::UploadLimiter::new()),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
                     .ok()
@@ -1330,6 +1338,7 @@ pub fn router(state: AppState) -> Router {
         .route("/requests/{id}", get(requests::page_mine))
         .route("/requests/{id}/close", post(requests::close))
         .route("/r/{token}", get(requests::page_public))
+        .route("/r/{token}/unlock", post(requests::unlock))
         .route("/r/{token}/begin", post(requests::begin))
         .route("/r/{token}/done", post(requests::done))
         .route("/r/{token}/{file_id}/{index}", put(requests::put_chunk))
@@ -1364,10 +1373,14 @@ enum ApiError {
     RequestClosed,
     #[error("this request does not accept more files")]
     RequestFull,
+    #[error("this request has reached its size limit")]
+    RequestTooBig,
     #[error("{0}")]
     RuleRefused(String),
     #[error("{0}")]
     BadRequest(&'static str),
+    #[error("too much in a short time, try again in {retry} seconds")]
+    TooManyRequests { retry: i64 },
     #[error("file not found")]
     FileNotFound,
     #[error("validity must be between 1 and {0} days")]
@@ -1404,8 +1417,10 @@ impl IntoResponse for ApiError {
             Self::Incomplete { .. } => (StatusCode::CONFLICT, "transfer_files_incomplete"),
             Self::RequestClosed => (StatusCode::GONE, "request_closed"),
             Self::RequestFull => (StatusCode::CONFLICT, "request_full"),
+            Self::RequestTooBig => (StatusCode::CONFLICT, "request_size_limit"),
             Self::RuleRefused(_) => (StatusCode::UNPROCESSABLE_ENTITY, "rule_refused"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            Self::TooManyRequests { .. } => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
             Self::Transfer(TransferError::NotUploading) => {
                 (StatusCode::CONFLICT, "transfer_not_uploading")
             }
@@ -1464,9 +1479,20 @@ impl IntoResponse for ApiError {
                      enabled for the zone; the vendor response is in the service log."
                 )
             }),
+            Self::TooManyRequests { retry } => json!({
+                "error": code,
+                "message": format!("too much in a short time, try again in {retry} seconds"),
+                "retry_after": retry,
+            }),
             other => json!({ "error": code, "message": other.to_string() }),
         };
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if let Self::TooManyRequests { retry } = &self
+            && let Ok(value) = retry.to_string().parse()
+        {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        response
     }
 }
 
@@ -2124,6 +2150,10 @@ pub async fn serve(
         Arc::clone(&db),
         mailer.clone(),
         base_url.clone(),
+        std::env::var("SENDWERK_DRAFT_HOURS")
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(48),
     );
 
     let chunk_size = std::env::var("SENDWERK_CHUNK_SIZE")
