@@ -122,6 +122,18 @@ On the next visit the page offers to continue, asks for the same files again
 (the browser does not hand them out after a reload) and sends only the parts
 that are still missing, which the server reports per file.
 
+## Object storage
+
+Set `SENDWERK_S3_BUCKET`, `SENDWERK_S3_ENDPOINT`, `SENDWERK_S3_ACCESS_KEY` and
+`SENDWERK_S3_SECRET_KEY` (optionally `SENDWERK_S3_REGION`, default
+`us-east-1`, and `SENDWERK_S3_PREFIX`) and every chunk goes to the bucket under
+`<transfer>/<file>/chunk-<index>` instead of the disk. Any S3 compatible service
+works: Garage, MinIO, AWS, Hetzner, Bunny, Cloudflare R2. Requests are signed
+with signature version 4, path style addressing, no C dependencies.
+
+`cargo run -p sendwerk-storage --example s3_probe` checks put, read, size, list
+and delete against whatever the environment points at.
+
 ## Housekeeping
 
 `sweep` runs inside the process every `SENDWERK_SWEEP_SECONDS` (default 300). It

@@ -1,4 +1,4 @@
-use sendwerk_api::{filesystem_store, serve};
+use sendwerk_api::{chunk_store, serve};
 use sendwerk_db::Store;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ async fn main() -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
 
-    let store = filesystem_store().await?;
+    let store = chunk_store().await?;
     let db = Arc::new(Store::open(&database).map_err(|e| std::io::Error::other(e.to_string()))?);
 
     serve(store, db, &address).await

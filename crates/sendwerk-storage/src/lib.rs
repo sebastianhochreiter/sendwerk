@@ -5,6 +5,9 @@
 //! FileSender's `StorageFilesystemChunked` and it is what makes a later S3
 //! backend a drop in replacement, because the keys are just paths.
 
+mod s3;
+pub use s3::{S3Chunked, S3Config};
+
 use async_trait::async_trait;
 use sendwerk_core::{FileId, TransferId};
 use std::path::{Path, PathBuf};
@@ -19,6 +22,8 @@ pub enum StoreError {
     },
     #[error("chunk {index} of file {file_id} does not exist")]
     NotFound { file_id: FileId, index: u64 },
+    #[error("object storage answered {status}: {message}")]
+    S3 { status: u16, message: String },
 }
 
 fn io(path: &Path, source: std::io::Error) -> StoreError {

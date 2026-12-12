@@ -27,7 +27,7 @@ use sendwerk_core::{
     ValidityError,
 };
 use sendwerk_db::{DbError, Store, TransferRepository, User};
-use sendwerk_storage::{ChunkStore, FileSystemChunked};
+use sendwerk_storage::{ChunkStore, FileSystemChunked, S3Chunked};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -881,6 +881,15 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await
+}
+
+/// Chunks go to object storage when it is configured, otherwise to the disk.
+pub async fn chunk_store() -> std::io::Result<Arc<dyn ChunkStore>> {
+    if let Some(s3) = S3Chunked::from_env() {
+        tracing::info!("chunks are kept in object storage");
+        return Ok(Arc::new(s3));
+    }
+    filesystem_store().await
 }
 
 pub async fn filesystem_store() -> std::io::Result<Arc<dyn ChunkStore>> {
