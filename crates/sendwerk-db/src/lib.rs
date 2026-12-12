@@ -185,7 +185,9 @@ impl Store {
         let database = Database::create(path)?;
         let write = database.begin_write()?;
         {
-            let _table = write.open_table(TRANSFERS)?;
+            let _transfer = write.open_table(TRANSFERS)?;
+            let _requests = write.open_table(REQUESTS)?;
+            let _tokens = write.open_table(REQUEST_TOKENS)?;
         }
         write.commit()?;
         Ok(Self { database })
@@ -728,5 +730,166 @@ impl Store {
             }
         }
         Ok(count)
+    }
+}
+
+const REQUESTS: TableDefinition<&str, &str> = TableDefinition::new("requests");
+const REQUEST_TOKENS: TableDefinition<&str, &str> = TableDefinition::new("request_tokens");
+
+/// Requests for files, stored beside the transfers they produce.
+pub trait RequestRepository: Send + Sync {
+    fn insert_request(&self, request: &sendwerk_core::FileRequest) -> Result<(), DbError>;
+    fn update_request(&self, request: &sendwerk_core::FileRequest) -> Result<(), DbError>;
+    fn get_request(&self, id: &str) -> Result<Option<sendwerk_core::FileRequest>, DbError>;
+    fn request_by_token(&self, token: &str) -> Result<Option<sendwerk_core::FileRequest>, DbError>;
+    fn requests_owned(&self, owner: &str) -> Result<Vec<sendwerk_core::FileRequest>, DbError>;
+    fn requests_all(&self) -> Result<Vec<sendwerk_core::FileRequest>, DbError>;
+    fn delete_request(&self, id: &str) -> Result<(), DbError>;
+}
+
+impl RequestRepository for Store {
+    fn insert_request(&self, request: &sendwerk_core::FileRequest) -> Result<(), DbError> {
+        let body = serde_json::to_string(request)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(REQUESTS)?;
+            table.insert(request.id.as_str(), body.as_str())?;
+            let mut tokens = write.open_table(REQUEST_TOKENS)?;
+            tokens.insert(request.token.as_str(), request.id.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    fn update_request(&self, request: &sendwerk_core::FileRequest) -> Result<(), DbError> {
+        let body = serde_json::to_string(request)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(REQUESTS)?;
+            table.insert(request.id.as_str(), body.as_str())?;
+            let mut tokens = write.open_table(REQUEST_TOKENS)?;
+            tokens.insert(request.token.as_str(), request.id.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    fn get_request(&self, id: &str) -> Result<Option<sendwerk_core::FileRequest>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(REQUESTS)?;
+        match table.get(id)? {
+            Some(value) => Ok(Some(serde_json::from_str(value.value())?)),
+            None => Ok(None),
+        }
+    }
+
+    fn request_by_token(&self, token: &str) -> Result<Option<sendwerk_core::FileRequest>, DbError> {
+        let id = {
+            let read = self.database.begin_read()?;
+            let table = read.open_table(REQUEST_TOKENS)?;
+            let found: Option<String> = table.get(token)?.map(|value| value.value().to_string());
+            found
+        };
+        match id {
+            Some(id) => RequestRepository::get_request(self, &id),
+            None => Ok(None),
+        }
+    }
+
+    fn requests_owned(&self, owner: &str) -> Result<Vec<sendwerk_core::FileRequest>, DbError> {
+        let mut out: Vec<sendwerk_core::FileRequest> = Vec::new();
+        for request in self.requests_all()? {
+            if request.owner == owner {
+                out.push(request);
+            }
+        }
+        out.sort_by_key(|request| std::cmp::Reverse(request.created_at));
+        Ok(out)
+    }
+
+    fn requests_all(&self) -> Result<Vec<sendwerk_core::FileRequest>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(REQUESTS)?;
+        let mut out: Vec<sendwerk_core::FileRequest> = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry?;
+            out.push(serde_json::from_str(value.value())?);
+        }
+        Ok(out)
+    }
+
+    fn delete_request(&self, id: &str) -> Result<(), DbError> {
+        let token = {
+            let read = self.database.begin_read()?;
+            let table = read.open_table(REQUESTS)?;
+            let found: Option<sendwerk_core::FileRequest> = table
+                .get(id)?
+                .map(|value| serde_json::from_str(value.value()))
+                .transpose()?;
+            found.map(|request| request.token)
+        };
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(REQUESTS)?;
+            table.remove(id)?;
+            if let Some(token) = token {
+                let mut tokens = write.open_table(REQUEST_TOKENS)?;
+                tokens.remove(token.as_str())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+    use sendwerk_core::{FileRequest, RequestRules};
+
+    fn a_request(id: &str, token: &str) -> FileRequest {
+        FileRequest::new(
+            id.to_string(),
+            token.to_string(),
+            "owner".into(),
+            "owner@example.org".into(),
+            "Vertrag".into(),
+            "bitte unterschrieben".into(),
+            7,
+            RequestRules::default(),
+        )
+        .expect("request")
+    }
+
+    #[test]
+    fn a_request_survives_a_restart_and_is_found_by_its_token() {
+        let path =
+            std::env::temp_dir().join(format!("sendwerk-requests-{}.db", std::process::id()));
+        std::fs::remove_file(&path).ok();
+        {
+            let store = Store::open(&path).expect("open");
+            store
+                .insert_request(&a_request("r1", "tok1"))
+                .expect("insert");
+            store
+                .insert_request(&a_request("r2", "tok2"))
+                .expect("insert");
+        }
+        let store = Store::open(&path).expect("reopen");
+
+        let found = store
+            .request_by_token("tok2")
+            .expect("lookup")
+            .expect("present");
+        assert_eq!(found.id, "r2");
+        assert_eq!(found.title, "Vertrag");
+        assert_eq!(store.requests_owned("owner").expect("owned").len(), 2);
+        assert!(store.request_by_token("nope").expect("lookup").is_none());
+
+        store.delete_request("r2").expect("delete");
+        assert!(store.request_by_token("tok2").expect("lookup").is_none());
+        assert_eq!(store.requests_all().expect("all").len(), 1);
+
+        std::fs::remove_file(&path).ok();
     }
 }

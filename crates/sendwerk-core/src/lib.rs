@@ -9,11 +9,13 @@
 pub mod chunk;
 pub mod digest;
 pub mod ids;
+pub mod request;
 pub mod transfer;
 
 pub use chunk::{ChunkError, ChunkGrid};
 pub use digest::sha256_hex;
 pub use ids::{FileId, TransferId};
+pub use request::{FileRequest, MAX_REQUEST_DAYS, RequestError, RequestRules};
 pub use transfer::{
     DEFAULT_DAYS_VALID, DownloadPolicy, FileEntry, MAX_DAYS_VALID, Transfer, TransferError,
     TransferState, Validity, ValidityError,

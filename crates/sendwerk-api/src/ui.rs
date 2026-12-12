@@ -879,7 +879,7 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
     let body = if rows.is_empty() {
         format!(
             r#"<h1>{title}</h1><p class="lead">{lead}</p>
-<div class="card"><p class="meta">{empty}</p><p style="margin-top:14px"><a class="button" href="{prefix}/">{send}</a></p></div>"#,
+<div class="card"><p class="meta">{empty}</p><p style="margin-top:14px"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>"#,
             title = if copy.lang == "de" {
                 "Meine Transfers"
             } else {
@@ -899,6 +899,11 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
                 "Dateien senden"
             } else {
                 "Send files"
+            },
+            ask = if copy.lang == "de" {
+                "Dateien anfordern"
+            } else {
+                "Ask for files"
             },
             prefix = prefix,
         )
@@ -946,7 +951,7 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
         format!(
             r#"<h1>{title}</h1><p class="lead">{lead}</p>
 <div class="card"><ul class="transfers">{items}</ul>
-<p style="margin-top:16px"><a class="button" href="{prefix}/">{send}</a></p></div>
+<p style="margin-top:16px"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>
 <script>
 document.querySelectorAll('.copy').forEach(function (button) {{
   button.addEventListener('click', function () {{
@@ -977,6 +982,11 @@ document.querySelectorAll('.copy').forEach(function (button) {{
                 "Kopiert"
             } else {
                 "Copied"
+            },
+            ask = if copy.lang == "de" {
+                "Dateien anfordern"
+            } else {
+                "Ask for files"
             },
             prefix = prefix,
         )

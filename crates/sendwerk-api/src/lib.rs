@@ -16,7 +16,7 @@
 use axum::Form;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -26,7 +26,7 @@ use sendwerk_core::{
     Validity, ValidityError,
 };
 use sendwerk_db::{DbError, Store, TransferRepository, User};
-use sendwerk_storage::{ChunkStore, FileSystemChunked, S3Chunked};
+use sendwerk_storage::{ChunkStore, FileSystemChunked, S3Chunked, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -35,6 +35,7 @@ use time::OffsetDateTime;
 
 mod auth;
 mod mail;
+mod requests;
 mod sweep;
 mod ui;
 mod zip;
@@ -1321,6 +1322,18 @@ pub fn router(state: AppState) -> Router {
         .route("/admin", get(admin_page))
         .route("/admin/users/{id}/toggle", post(admin_toggle))
         .route("/admin/users/{id}/quota", post(admin_quota))
+        .route("/requests/new", get(requests::page_new))
+        .route(
+            "/requests",
+            post(requests::create).get(requests::page_index),
+        )
+        .route("/requests/{id}", get(requests::page_mine))
+        .route("/requests/{id}/close", post(requests::close))
+        .route("/r/{token}", get(requests::page_public))
+        .route("/r/{token}/begin", post(requests::begin))
+        .route("/r/{token}/done", post(requests::done))
+        .route("/r/{token}/{file_id}/{index}", put(requests::put_chunk))
+        .route("/r/{token}/file/{file_id}/view", get(requests::view_file))
         .route("/rest/transfers", get(list_mine))
         .route("/rest/transfer/{id}", delete(delete_transfer))
         .merge(writes)
@@ -1347,6 +1360,14 @@ enum ApiError {
     QuotaExceeded,
     #[error("the archive would exceed 4 GB, download the files one by one")]
     ArchiveTooLarge,
+    #[error("this request is closed")]
+    RequestClosed,
+    #[error("this request does not accept more files")]
+    RequestFull,
+    #[error("{0}")]
+    RuleRefused(String),
+    #[error("{0}")]
+    BadRequest(&'static str),
     #[error("file not found")]
     FileNotFound,
     #[error("validity must be between 1 and {0} days")]
@@ -1358,7 +1379,7 @@ enum ApiError {
     #[error(transparent)]
     Transfer(#[from] TransferError),
     #[error(transparent)]
-    Store(#[from] sendwerk_storage::StoreError),
+    Store(#[from] StoreError),
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -1381,6 +1402,10 @@ impl IntoResponse for ApiError {
             Self::InvalidValidity(_) => (StatusCode::BAD_REQUEST, "invalid_validity"),
             Self::ChunkLength { .. } => (StatusCode::BAD_REQUEST, "chunk_length_mismatch"),
             Self::Incomplete { .. } => (StatusCode::CONFLICT, "transfer_files_incomplete"),
+            Self::RequestClosed => (StatusCode::GONE, "request_closed"),
+            Self::RequestFull => (StatusCode::CONFLICT, "request_full"),
+            Self::RuleRefused(_) => (StatusCode::UNPROCESSABLE_ENTITY, "rule_refused"),
+            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::Transfer(TransferError::NotUploading) => {
                 (StatusCode::CONFLICT, "transfer_not_uploading")
             }
@@ -1409,8 +1434,13 @@ impl IntoResponse for ApiError {
             Self::Transfer(TransferError::Chunk(_)) => {
                 (StatusCode::BAD_REQUEST, "invalid_chunk_grid")
             }
+            // A bucket that refuses us is not this server's fault and not the
+            // client's either, so it is a 502 and the operator gets a sentence
+            // they can act on instead of the raw XML from the vendor.
+            Self::Store(StoreError::S3 { .. }) => (StatusCode::BAD_GATEWAY, "storage_unavailable"),
+            Self::Store(StoreError::NotFound { .. }) => (StatusCode::GONE, "chunks_gone"),
             Self::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-            Self::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+            Self::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "database_error"),
         };
 
         let body = match &self {
@@ -1418,6 +1448,21 @@ impl IntoResponse for ApiError {
                 "error": code,
                 "message": "not every file has all of its chunks yet",
                 "pending_files": pending,
+            }),
+            // A chunk that is missing while the transfer says it is there means
+            // somebody changed the storage backend, not that the client did
+            // anything wrong. Say that, instead of "chunk 3 does not exist".
+            Self::Store(StoreError::NotFound { .. }) => json!({
+                "error": code,
+                "message": "the chunks of this file are not in the storage this instance is \
+                            configured for. A backend switch does not move existing transfers."
+            }),
+            Self::Store(StoreError::S3 { status, .. }) => json!({
+                "error": code,
+                "message": format!(
+                    "the bucket answered {status}. Check SENDWERK_S3_* and whether the S3 API is \
+                     enabled for the zone; the vendor response is in the service log."
+                )
             }),
             other => json!({ "error": code, "message": other.to_string() }),
         };
@@ -1427,7 +1472,10 @@ impl IntoResponse for ApiError {
 
 #[derive(Debug, Default, Deserialize)]
 struct CreateTransfer {
-    validity_days: Option<u8>,
+    // u32 und nicht u8: serde lehnt 400 schon beim Lesen ab und axum antwortet
+    // dann mit 422, waehrend 0 mit 400 kommt. Dieselbe Regel soll denselben Code
+    // geben, also wird hier breit gelesen und selbst geprueft.
+    validity_days: Option<u32>,
     max_downloads: Option<u32>,
     #[serde(default)]
     recipients: Vec<String>,
@@ -1447,7 +1495,10 @@ struct TransferView {
 
 #[derive(Debug, Serialize)]
 struct FileView {
+    /// The same value as `file_id` below. Kept because clients written against
+    /// 0.1 used it, and the two names cost nothing.
     id: FileId,
+    file_id: FileId,
     name: String,
     size: u64,
     chunk_size: u64,
@@ -1471,6 +1522,7 @@ fn view(transfer: &Transfer) -> TransferView {
             .iter()
             .map(|file| FileView {
                 id: file.id(),
+                file_id: file.id(),
                 name: file.name().to_string(),
                 size: file.size(),
                 chunk_size: file.grid().chunk_size(),
@@ -1502,7 +1554,10 @@ async fn create_transfer(
         return Err(ApiError::Unauthorized);
     }
     let validity = match body.validity_days {
-        Some(days) => Validity::new(days)?,
+        Some(days) => match u8::try_from(days) {
+            Ok(days) => Validity::new(days)?,
+            Err(_) => return Err(ApiError::InvalidValidity(u8::MAX)),
+        },
         None => Validity::default(),
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
@@ -1644,39 +1699,198 @@ async fn complete(
     }
 }
 
+/// How many chunks are read ahead while one is being written out. Four hides the
+/// round trip to a bucket without holding much: four chunks of 5 MB is 20 MB, and
+/// the read slots still cap the total. With one chunk at a time a download from
+/// S3 ran at 12 MB/s, because every chunk cost a request and nothing overlapped.
+const DOWNLOAD_PREFETCH: usize = 4;
+
+/// One byte range, inclusive on both ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ByteRange {
+    start: u64,
+    end: u64,
+}
+
+impl ByteRange {
+    fn len(self) -> u64 {
+        self.end - self.start + 1
+    }
+}
+
+/// `Range: bytes=...`. A single range is honoured, a multi range request gets the
+/// whole file, which is a legal answer and saves the multipart encoding. `Err`
+/// means the range cannot be satisfied and the caller answers 416.
+fn parse_range(headers: &HeaderMap, size: u64) -> Result<Option<ByteRange>, ()> {
+    let Some(raw) = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return Ok(None);
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    if size == 0 || spec.contains(',') {
+        return Ok(None);
+    }
+    let (from, to) = spec.split_once('-').ok_or(())?;
+    let (from, to) = (from.trim(), to.trim());
+    if from.is_empty() {
+        // "bytes=-500": the last 500 bytes.
+        let wanted: u64 = to.parse().map_err(|_| ())?;
+        if wanted == 0 {
+            return Err(());
+        }
+        let len = wanted.min(size);
+        return Ok(Some(ByteRange {
+            start: size - len,
+            end: size - 1,
+        }));
+    }
+    let start: u64 = from.parse().map_err(|_| ())?;
+    if start >= size {
+        return Err(());
+    }
+    let end = if to.is_empty() {
+        size - 1
+    } else {
+        to.parse::<u64>().map_err(|_| ())?.min(size - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok(Some(ByteRange { start, end }))
+}
+
+/// Cuts the part of one chunk that falls inside the requested range.
+fn slice_chunk(bytes: Vec<u8>, chunk_start: u64, start: u64, end: u64) -> Option<Vec<u8>> {
+    let from = start.saturating_sub(chunk_start) as usize;
+    let to = (end + 1)
+        .saturating_sub(chunk_start)
+        .min(bytes.len() as u64) as usize;
+    (from < to).then(|| bytes[from..to].to_vec())
+}
+
+/// One chunk on its way, index and task.
+type PendingChunk = (u64, tokio::task::JoinHandle<Result<Vec<u8>, String>>);
+
+fn spawn_chunk(
+    store: Arc<dyn ChunkStore>,
+    slots: Arc<tokio::sync::Semaphore>,
+    id: TransferId,
+    file_id: FileId,
+    index: u64,
+) -> tokio::task::JoinHandle<Result<Vec<u8>, String>> {
+    tokio::spawn(async move {
+        let permit = slots.acquire_owned().await.map_err(|e| e.to_string())?;
+        let out = store
+            .get_chunk(id, file_id, index)
+            .await
+            .map_err(|error| error.to_string());
+        drop(permit);
+        out
+    })
+}
+
 async fn download(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(TransferId, FileId)>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (chunks, size, name) = {
+    let (size, name, chunk_size) = {
+        let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        transfer.expire_if_due(OffsetDateTime::now_utc());
+        let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
+        (
+            file.size(),
+            file.name().to_string(),
+            file.grid().chunk_size(),
+        )
+    };
+
+    let range = match parse_range(&headers, size) {
+        Ok(range) => range,
+        Err(()) => {
+            let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(value) = format!("bytes */{size}").parse() {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            return Ok(response);
+        }
+    };
+    let (start, end) = range.map_or((0, size.saturating_sub(1)), |r| (r.start, r.end));
+    let first_index = start / chunk_size;
+    let last_index = end / chunk_size;
+
+    // The first chunk is read before the response exists. If it is gone, the
+    // client gets a 410 with a sentence instead of a stream that dies halfway,
+    // and the transfer is not counted as downloaded.
+    let first = {
+        let permit = state
+            .read_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|error| {
+                ApiError::Store(StoreError::Io {
+                    path: std::path::PathBuf::from("read slots"),
+                    source: std::io::Error::other(error.to_string()),
+                })
+            })?;
+        let bytes = state.store.get_chunk(id, file_id, first_index).await?;
+        drop(permit);
+        bytes
+    };
+
+    {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);
         transfer.register_download(now)?;
-        let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
-        let values = (
-            file.grid().chunk_count(),
-            file.size(),
-            file.name().to_string(),
-        );
         state.transfers.update(&transfer)?;
-        values
-    };
+    }
 
     let store = Arc::clone(&state.store);
     let slots = Arc::clone(&state.read_slots);
     let body = async_stream::stream! {
-        for index in 0..chunks {
-            let permit = slots.clone().acquire_owned().await;
-            let chunk = store.get_chunk(id, file_id, index).await;
-            drop(permit);
-            match chunk {
-                Ok(bytes) => yield Ok::<Vec<u8>, std::io::Error>(bytes),
-                Err(error) => {
+        if let Some(part) = slice_chunk(first, first_index * chunk_size, start, end) {
+            yield Ok::<Vec<u8>, std::io::Error>(part);
+        }
+        let mut queued = first_index + 1;
+        let mut pending: std::collections::VecDeque<PendingChunk> =
+            std::collections::VecDeque::new();
+        while queued <= last_index && pending.len() < DOWNLOAD_PREFETCH {
+            pending.push_back((
+                queued,
+                spawn_chunk(Arc::clone(&store), Arc::clone(&slots), id, file_id, queued),
+            ));
+            queued += 1;
+        }
+        while let Some((index, handle)) = pending.pop_front() {
+            match handle.await {
+                Ok(Ok(bytes)) => {
+                    if let Some(part) = slice_chunk(bytes, index * chunk_size, start, end) {
+                        yield Ok(part);
+                    }
+                }
+                Ok(Err(error)) => {
                     tracing::warn!(%error, "reading a chunk failed mid download");
+                    yield Err(std::io::Error::other(error));
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "chunk task failed");
                     yield Err(std::io::Error::other(error.to_string()));
                     break;
                 }
+            }
+            if queued <= last_index {
+                pending.push_back((
+                    queued,
+                    spawn_chunk(Arc::clone(&store), Arc::clone(&slots), id, file_id, queued),
+                ));
+                queued += 1;
             }
         }
     };
@@ -1703,12 +1917,38 @@ async fn download(
         }
     }
 
-    Ok(attachment_stream(
+    let length = range.map_or(size, ByteRange::len);
+    Ok(attachment_with_range(
         axum::body::Body::from_stream(body),
         &name,
         "application/octet-stream",
+        length,
+        range,
         size,
     ))
+}
+
+/// The response for a file, whole or as one range. `Accept-Ranges` is what tells
+/// a client that it may ask for a part and resume where it stopped.
+fn attachment_with_range(
+    body: axum::body::Body,
+    name: &str,
+    content_type: &str,
+    length: u64,
+    range: Option<ByteRange>,
+    total: u64,
+) -> Response {
+    let mut response = attachment_stream(body, name, content_type, length);
+    response
+        .headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(range) = range {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        if let Ok(value) = format!("bytes {}-{}/{total}", range.start, range.end).parse() {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+    }
+    response
 }
 
 fn attachment_stream(
@@ -1867,6 +2107,10 @@ pub async fn serve(
     if mailer.is_some() {
         tracing::info!("mail is configured");
     }
+    let base_url = std::env::var("SENDWERK_BASE_URL")
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_string();
 
     let sweep_seconds = std::env::var("SENDWERK_SWEEP_SECONDS")
         .ok()
@@ -1879,6 +2123,7 @@ pub async fn serve(
         std::time::Duration::from_secs(sweep_seconds.max(5)),
         Arc::clone(&db),
         mailer.clone(),
+        base_url.clone(),
     );
 
     let chunk_size = std::env::var("SENDWERK_CHUNK_SIZE")
@@ -1990,7 +2235,7 @@ fn first_run_access_code(auth_required: bool, db_path: &std::path::Path) -> Opti
     Some(code)
 }
 
-fn random_code() -> String {
+pub(crate) fn random_code() -> String {
     // 96 bits from the OS, hex, which is what an operator can copy without
     // mistyping it.
     use std::fmt::Write as _;

@@ -12,7 +12,7 @@
 
 use crate::mail::{self, MailerConfig};
 use sendwerk_core::TransferState;
-use sendwerk_db::{Store, TransferRepository};
+use sendwerk_db::{RequestRepository, Store, TransferRepository};
 use sendwerk_storage::ChunkStore;
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,12 +104,95 @@ async fn remind_expiring(
     }
 }
 
+/// Schliesst abgelaufene Anfragen und erinnert einmal vor dem Ablauf.
+///
+/// Eine Anfrage ist ein Versprechen mit Datum. Läuft sie ab, sagt der Dienst das
+/// beiden Seiten: dem Besitzer, dass nichts mehr kommt, und den Eingeladenen
+/// vorher, dass die Zeit knapp wird.
+pub async fn sweep_requests(db: &Store, mailer: &Option<MailerConfig>, base_url: &str) -> usize {
+    let Ok(requests) = db.requests_all() else {
+        return 0;
+    };
+    let now = OffsetDateTime::now_utc();
+    let stamp = now.unix_timestamp();
+    let mut changed = 0;
+
+    for mut request in requests {
+        if request.closed {
+            continue;
+        }
+
+        // Noch offen: nur die Erinnerung vor dem Ablauf, genau einmal.
+        if stamp < request.expires_at {
+            if request.reminded || request.rules.remind_days_before == 0 {
+                continue;
+            }
+            let window = i64::from(request.rules.remind_days_before) * 86_400;
+            if stamp < request.expires_at - window {
+                continue;
+            }
+            if let Some(mailer) = mailer {
+                let link = request.link(base_url);
+                let subject = format!("Erinnerung: {}", request.title);
+                let text = format!(
+                    "Guten Tag\n\nkurze Erinnerung: \"{}\" ist noch offen, aber nicht mehr lange.\n\n{}\n\n{link}\n",
+                    request.title, request.message
+                );
+                let recipients: Vec<String> = if request.invited.is_empty() {
+                    vec![request.owner_email.clone()]
+                } else {
+                    request.invited.clone()
+                };
+                for to in recipients {
+                    let subject = subject.clone();
+                    let text = text.clone();
+                    let mailer = mailer.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = mail::send_notice(&mailer, &to, &subject, &text).await {
+                            tracing::warn!(%error, "request reminder failed");
+                        }
+                    });
+                }
+            }
+            request.reminded = true;
+            if db.update_request(&request).is_ok() {
+                changed += 1;
+            }
+            continue;
+        }
+
+        // Abgelaufen: schliessen und dem Besitzer sagen.
+        request.closed = true;
+        if db.update_request(&request).is_ok() {
+            changed += 1;
+            if let Some(mailer) = mailer {
+                let to = request.owner_email.clone();
+                let title = request.title.clone();
+                let mailer = mailer.clone();
+                let link = format!("{base_url}/requests/{}", request.id);
+                tokio::spawn(async move {
+                    let text = format!(
+                        "Guten Tag\n\nIhre Anfrage \"{title}\" ist abgelaufen und geschlossen. Was bis dahin eingegangen ist, bleibt abrufbar:\n\n{link}\n"
+                    );
+                    if let Err(error) =
+                        mail::send_notice(&mailer, &to, "Anfrage abgelaufen", &text).await
+                    {
+                        tracing::warn!(%error, "request closed notice failed");
+                    }
+                });
+            }
+        }
+    }
+    changed
+}
+
 pub fn spawn(
     repository: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
     interval: Duration,
     db: Arc<Store>,
     mailer: Option<MailerConfig>,
+    base_url: String,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -125,6 +208,7 @@ pub fn spawn(
                 Err(error) => tracing::warn!(%error, "sweep failed"),
             }
             remind_expiring(&db, repository.as_ref(), &mailer).await;
+            sweep_requests(&db, &mailer, &base_url).await;
             match db.purge_expired_sessions(now.unix_timestamp()) {
                 Ok(0) => {}
                 Ok(count) => tracing::info!(sessions = count, "expired sessions removed"),
@@ -215,6 +299,56 @@ mod tests {
             .expect("sweep");
         assert_eq!(report, SweepReport::default());
         assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 4);
+
+        std::fs::remove_file(&database).ok();
+        std::fs::remove_dir_all(&chunks).ok();
+    }
+
+    #[tokio::test]
+    async fn a_request_reminds_once_and_closes_after_the_deadline() {
+        let (repository, _store, database, chunks) = setup().await;
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let make = |id: &str, expires_in: i64| {
+            let mut request = sendwerk_core::FileRequest::new(
+                id.to_string(),
+                format!("token-{id}"),
+                "owner".into(),
+                "owner@example.org".into(),
+                "Vertrag".into(),
+                "bitte".into(),
+                1,
+                sendwerk_core::RequestRules {
+                    remind_days_before: 1,
+                    ..sendwerk_core::RequestRules::default()
+                },
+            )
+            .expect("request");
+            request.expires_at = now + expires_in;
+            request
+        };
+
+        // Fuenf Stunden vor Schluss: die Erinnerung geht raus, genau einmal.
+        let soon = make("soon", 5 * 3600);
+        repository.insert_request(&soon).expect("insert");
+        assert_eq!(sweep_requests(repository.as_ref(), &None, "").await, 1);
+        let loaded = repository
+            .get_request("soon")
+            .expect("get")
+            .expect("present");
+        assert!(loaded.reminded, "reminder is marked");
+        assert!(!loaded.closed, "still open");
+        assert_eq!(sweep_requests(repository.as_ref(), &None, "").await, 0);
+
+        // Nach dem Ablauf: zu, und der Besitzer wird einmal informiert.
+        let late = make("late", -10);
+        repository.insert_request(&late).expect("insert");
+        assert_eq!(sweep_requests(repository.as_ref(), &None, "").await, 1);
+        let loaded = repository
+            .get_request("late")
+            .expect("get")
+            .expect("present");
+        assert!(loaded.closed, "closed after the deadline");
+        assert_eq!(sweep_requests(repository.as_ref(), &None, "").await, 0);
 
         std::fs::remove_file(&database).ok();
         std::fs::remove_dir_all(&chunks).ok();

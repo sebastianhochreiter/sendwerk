@@ -700,3 +700,221 @@ async fn transfers_belong_to_one_account() {
     tokio::fs::remove_dir_all(&root).await.ok();
     tokio::fs::remove_file(&database).await.ok();
 }
+
+/// Hilft beim Aufbau eines fertigen Transfers mit einem File.
+async fn a_file(app: &axum::Router, payload: &[u8], chunk_size: u64) -> (String, String) {
+    let (_, transfer) = send(app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "teil.bin", "size": payload.len(), "chunk_size": chunk_size }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    assert!(
+        file["file_id"].is_string(),
+        "the add response carries file_id"
+    );
+    for (index, start) in (0..payload.len()).step_by(chunk_size as usize).enumerate() {
+        let end = (start + chunk_size as usize).min(payload.len());
+        let (status, _) = send(
+            app,
+            put_bytes(
+                &format!("/rest/transfer/{id}/file/{file_id}/chunk/{index}"),
+                &payload[start..end],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let (status, _) = send(
+        app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    (id, file_id)
+}
+
+async fn raw(
+    app: &axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes()
+        .to_vec();
+    (status, headers, body)
+}
+
+#[tokio::test]
+async fn a_range_request_returns_only_that_part() {
+    let (app, root) = app().await;
+    let payload: Vec<u8> = (0..20u8).collect();
+    let (id, file_id) = a_file(&app, &payload, 4).await;
+
+    let (status, headers, body) = raw(
+        &app,
+        Request::get(format!("/download/{id}/{file_id}"))
+            .header("range", "bytes=2-5")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, payload[2..=5].to_vec());
+    assert_eq!(headers["content-range"], "bytes 2-5/20");
+    assert_eq!(headers["content-length"], "4");
+    assert_eq!(headers["accept-ranges"], "bytes");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn a_suffix_range_returns_the_tail() {
+    let (app, root) = app().await;
+    let payload: Vec<u8> = (0..20u8).collect();
+    let (id, file_id) = a_file(&app, &payload, 4).await;
+
+    let (status, headers, body) = raw(
+        &app,
+        Request::get(format!("/download/{id}/{file_id}"))
+            .header("range", "bytes=-3")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, payload[17..].to_vec());
+    assert_eq!(headers["content-range"], "bytes 17-19/20");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn an_unsatisfiable_range_answers_416() {
+    let (app, root) = app().await;
+    let payload: Vec<u8> = (0..20u8).collect();
+    let (id, file_id) = a_file(&app, &payload, 4).await;
+
+    let (status, headers, _) = raw(
+        &app,
+        Request::get(format!("/download/{id}/{file_id}"))
+            .header("range", "bytes=99-")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(headers["content-range"], "bytes */20");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn a_whole_download_still_works_and_offers_ranges() {
+    let (app, root) = app().await;
+    let payload: Vec<u8> = (0..20u8).collect();
+    let (id, file_id) = a_file(&app, &payload, 4).await;
+
+    let (status, headers, body) = raw(
+        &app,
+        Request::get(format!("/download/{id}/{file_id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, payload);
+    assert_eq!(headers["accept-ranges"], "bytes");
+    assert!(headers.get("content-range").is_none());
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn a_chunk_that_is_gone_answers_410_not_a_broken_stream() {
+    let (app, root) = app().await;
+    let payload: Vec<u8> = (0..20u8).collect();
+    let (id, file_id) = a_file(&app, &payload, 4).await;
+
+    // Den Speicher unter dem Dienst wegziehen, wie es ein Wechsel des Backends tut.
+    let chunks = root.join(id.as_str()).join(file_id.as_str());
+    tokio::fs::remove_dir_all(&chunks)
+        .await
+        .expect("remove chunks");
+
+    let (status, _, body) = raw(
+        &app,
+        Request::get(format!("/download/{id}/{file_id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::GONE);
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("configured for"),
+        "the message has to say what happened: {text}"
+    );
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn a_validity_beyond_the_limit_answers_400_with_a_message() {
+    let (app, root) = app().await;
+
+    for days in [0, 21, 400, 100_000] {
+        let (status, body) = send(
+            &app,
+            post_json("/rest/transfer", json!({ "validity_days": days })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "validity {days}");
+        assert_eq!(body["error"], "invalid_validity", "validity {days}");
+    }
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn the_file_view_carries_the_same_id_twice() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "x.bin", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    let (_, view) = send(
+        &app,
+        Request::get(format!("/rest/transfer/{id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+
+    assert_eq!(view["files"][0]["id"], file["file_id"]);
+    assert_eq!(view["files"][0]["file_id"], file["file_id"]);
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}

@@ -46,6 +46,30 @@ Not there yet, and not pretending to be:
 - client side encryption, guest vouchers, multi tenancy
 - packages. No Debian package, no container image yet: build the binary.
 
+## Asking for files
+
+Sending is one direction. The other is asking: you need a signed contract, three
+photos, a CSV export, and you need them until Friday.
+
+`/requests/new` creates such a request. You get a link, and you can have it sent
+to one or more addresses. Whoever opens it sees who is asking, what is wanted and
+until when, and uploads without an account. Everything that arrives is a normal
+transfer in your account, with the same expiry, download counter and ZIP.
+
+What can be set per request:
+
+- a title and a message that the other person reads first
+- a deadline between 1 and 90 days
+- at most how many files, and the smallest and largest size per file
+- only certain extensions, or everything except certain extensions
+- whether you want to look at a file in the browser before downloading it
+- a reminder to the recipient some days before the deadline
+- a mail to you when files arrive
+
+When the deadline passes, the request closes itself and both sides are told once.
+Uploads are checked against the rules before the first byte is stored, so a wrong
+type is refused with a sentence and not discovered after 200 MB.
+
 ## Why another one
 
 The three things it does differently from FileSender 3.16, which is the project

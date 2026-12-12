@@ -3,6 +3,29 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.2.0
+
+### Added
+
+- file requests: `/requests/new` asks one or more people for specific files. The
+  recipient gets a link or a mail, uploads without an account, and everything
+  that arrives lands in the requester's account as a normal transfer
+- per request: title and message, a deadline of 1 to 90 days, at most how many
+  files, smallest and largest size per file, an allow list and a deny list of
+  extensions, an optional browser view of what arrived, a reminder to the
+  recipient before the deadline, and a mail to the requester when files arrive
+- a request closes itself when the deadline passes, and both sides are told once
+- the rules are checked at `begin`, before the first byte is stored
+- `GET /r/{token}` is the public page, `POST /r/{token}/begin`, `PUT
+  /r/{token}/{file_id}/{index}` and `POST /r/{token}/done` are its API
+- `/requests` lists what you asked for, `/requests/{id}` shows what arrived with
+  download links and a "look at it" link for images, text and PDF
+
+### Fixed
+
+- request links and forms respect `X-Forwarded-Prefix`, so an instance under
+  `/sendwerk` produces correct links
+
 ## 0.1.3
 
 ### Added
