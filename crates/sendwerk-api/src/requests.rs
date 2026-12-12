@@ -405,7 +405,7 @@ send.onclick = async () => {{
   msg.className = 'muted';
   msg.textContent = {sending_json};
   try {{
-    const begin = await fetch(`/r/${{token}}/begin`, {{
+    const begin = await fetch(`${{pre}}/r/${{token}}/begin`, {{
       method: 'POST', headers: {{'Content-Type': 'application/json'}},
       body: JSON.stringify({{files: chosen.map(f => ({{name: f.name, size: f.size}}))}})
     }});
@@ -417,7 +417,7 @@ send.onclick = async () => {{
       let part = 0;
       for (let start = 0; start < file.size || (file.size === 0 && part === 0); start += slot.chunk_size) {{
         const blob = file.slice(start, start + slot.chunk_size);
-        const put = await fetch(`/r/${{token}}/${{slot.file_id}}/${{part}}`, {{method: 'PUT', body: blob}});
+        const put = await fetch(`${{pre}}/r/${{token}}/${{slot.file_id}}/${{part}}`, {{method: 'PUT', body: blob}});
         if (!put.ok) {{
           const detail = await put.text();
           throw new Error(detail || `chunk ${{part}} failed`);
@@ -426,7 +426,7 @@ send.onclick = async () => {{
         msg.textContent = `${{escape(file.name)}}: ${{Math.min(part * slot.chunk_size, file.size)}} / ${{file.size}}`;
       }}
     }}
-    const done = await fetch(`/r/${{token}}/done`, {{
+    const done = await fetch(`${{pre}}/r/${{token}}/done`, {{
       method: 'POST', headers: {{'Content-Type': 'application/json'}},
       body: JSON.stringify({{transfer: plan.transfer}})
     }});

@@ -3,6 +3,15 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.2.1
+
+### Fixed
+
+- the upload script on the public request page ignored the path prefix, so behind
+  `/sendwerk` its three calls went to the site root and the browser tried to read
+  an HTML error page as JSON ("Unexpected token '<'"). All three now carry the
+  prefix, checked against a live instance under nginx
+
 ## 0.2.0
 
 ### Added
