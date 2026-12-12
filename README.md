@@ -193,4 +193,14 @@ proxy allows more, the 5 MiB default is the right value.
 
 ## Licence
 
-BSD-3-Clause, the same as FileSender, so code can move in either direction.
+AGPL-3.0-or-later. You can run Sendwerk, change it and pass it on. If you offer
+it to other people over a network, section 13 asks you to offer them the source
+of the version you run, including your changes. That keeps a hosted fork open
+instead of turning it into a closed product.
+
+Running Sendwerk for yourself, for a university or for a club is free and needs
+nothing from us. If you want to build a commercial service on it without the
+AGPL obligations, a commercial licence is available on request.
+
+Contributions need a signed CLA, because dual licensing only works while one
+party holds the rights to the whole code base. See `CLA.md`.

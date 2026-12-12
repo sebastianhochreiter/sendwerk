@@ -44,5 +44,8 @@ the pattern.
 
 ## Licensing
 
-By sending a pull request you agree that your contribution is licensed under the
-BSD-3-Clause licence of this repository.
+Sendwerk is licensed under AGPL-3.0-or-later. Before a change is merged you sign
+`CLA.md`, which lets the maintainer keep offering commercial licences next to the
+AGPL. Without that, the project could never be dual licensed again once your code
+is in it. The CLA does not take your copyright away, and you can still use your
+own contribution anywhere.
