@@ -1,0 +1,13 @@
+target
+.git
+.github
+reference
+notes
+docs
+data
+*.md
+!README.md
+.env
+.env.*
+.gitignore
+deny.toml

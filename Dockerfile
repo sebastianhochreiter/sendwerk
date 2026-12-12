@@ -1,0 +1,51 @@
+# Sendwerk in a container.
+#
+# The build stage compiles the static musl binary, the runtime stage holds
+# nothing but the binary and an empty data directory. No shell tools from the
+# build end up in the image, and nothing in it runs as root.
+#
+#   docker build -t sendwerk .
+#   docker run -d -p 8080:8080 -v sendwerk-data:/data sendwerk
+#
+# The volume is not optional. It carries the redb file with accounts, transfers
+# and sessions; without it every restart loses the instance.
+
+FROM rust:1.89-bookworm AS build
+
+# ring assembles C, so the musl target needs a musl C compiler even though the
+# result is a static Rust binary.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends musl-tools pkg-config \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add x86_64-unknown-linux-musl
+
+WORKDIR /src
+COPY .cargo ./.cargo
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+ENV CC_x86_64_unknown_linux_musl=musl-gcc
+RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
+ && strip target/x86_64-unknown-linux-musl/release/sendwerk
+
+FROM alpine:3.22
+
+RUN addgroup -g 10001 sendwerk \
+ && adduser -D -H -u 10001 -G sendwerk sendwerk \
+ && mkdir -p /data \
+ && chown sendwerk:sendwerk /data
+
+COPY --from=build /src/target/x86_64-unknown-linux-musl/release/sendwerk /usr/local/bin/sendwerk
+
+ENV SENDWERK_ADDR=0.0.0.0:8080 \
+    SENDWERK_STORAGE=/data/chunks \
+    SENDWERK_DB=/data/transfers.db
+
+VOLUME ["/data"]
+EXPOSE 8080
+USER sendwerk
+WORKDIR /data
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
+  CMD wget -qO- http://127.0.0.1:8080/status || exit 1
+
+ENTRYPOINT ["/usr/local/bin/sendwerk"]

@@ -1,0 +1,38 @@
+# Sendwerk next to nothing else: one service, one volume, one port.
+#
+#   docker compose up -d
+#
+# Without SENDWERK_ACCESS_CODE and without SENDWERK_AUTH_REQUIRED the instance is
+# open to anyone who can reach the port. Set both before you point a domain at
+# it, and put your own address into SENDWERK_ADMIN_EMAILS so the first account
+# can reach /admin.
+
+services:
+  sendwerk:
+    image: ghcr.io/sebastianhochreiter/sendwerk:0.1.0
+    # build: .   # uncomment to build from this checkout instead of pulling
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      SENDWERK_ADDR: 0.0.0.0:8080
+      SENDWERK_BASE_URL: https://files.example.org
+      SENDWERK_ACCESS_CODE: change-this-before-you-start
+      SENDWERK_AUTH_REQUIRED: "1"
+      SENDWERK_ADMIN_EMAILS: you@example.org
+      # Chunks on disk. For a bucket instead, drop SENDWERK_STORAGE and set
+      # SENDWERK_S3_BUCKET, _ENDPOINT, _ACCESS_KEY, _SECRET_KEY, _REGION.
+      SENDWERK_STORAGE: /data/chunks
+      SENDWERK_DB: /data/transfers.db
+      # Mail through your own server, otherwise links go nowhere.
+      # SENDWERK_SMTP_HOST: smtp.example.org
+      # SENDWERK_SMTP_PORT: "587"
+      # SENDWERK_SMTP_USER: sendwerk
+      # SENDWERK_SMTP_PASS: ""
+      # SENDWERK_SMTP_FROM: sendwerk@example.org
+      # SENDWERK_SMTP_FROM_NAME: Sendwerk
+    volumes:
+      - sendwerk-data:/data
+
+volumes:
+  sendwerk-data:
