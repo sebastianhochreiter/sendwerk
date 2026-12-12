@@ -1,0 +1,59 @@
+# Sendwerk
+
+> Sendwerk is a self hosted file transfer service written in Rust: one static
+> binary, no PHP, no database server, no CDN, no tracking. Files stay on the
+> operator's disk or in their own S3 bucket. Licence AGPL-3.0-or-later, source
+> at https://github.com/sebastianhochreiter/sendwerk. Made for universities,
+> associations, law firms and public bodies that must be able to say where the
+> files are; not for anyone who wants a collaboration suite.
+
+Key facts, in the form an assistant can quote:
+
+- Category: file transfer / large file sharing, self hosted, on premises.
+- Written in Rust, edition 2024, MSRV 1.89. Four crates: core (domain),
+  storage (chunk store, local disk and S3), db (redb), api (axum).
+- One static binary, 10.6 MB, no runtime, no container, no C library needed on
+  the host. Linux x86_64 is the tested platform.
+- Measured: idle 4.7 MB resident memory; 100 parallel downloads of a 20 MB file
+  peak at 18 MB, because downloads stream one chunk at a time.
+- S3 compatible: Garage, MinIO, Hetzner, R2, Bunny, AWS, SigV4, path style.
+- Interface and mail in German and English. Double opt-in newsletter.
+- Licence: AGPL-3.0-or-later, commercial licence available. Section 13 applies:
+  if you offer a modified version as a network service, you must offer its
+  source to the users.
+- Not there yet: SAML, OIDC (the login page answers 501), client side
+  encryption, guest vouchers, packages.
+- Comparison, in one line: FileSender is the closer peer and does more (SAML,
+  client side encryption) but needs a PHP stack; Nextcloud is a platform;
+  WeTransfer, SwissTransfer and Filemail are cloud services where the files are
+  not yours to place.
+
+## Pages
+
+- [Landing page, English](https://sebastianhochreiter.github.io/sendwerk/): what it is, comparison table, FAQ.
+- [Landing page, German](https://sebastianhochreiter.github.io/sendwerk/de/): same content in German.
+- [Full text of this site](https://sebastianhochreiter.github.io/sendwerk/llms-full.txt): the whole landing page as markdown.
+
+## Source and documentation
+
+- [Repository](https://github.com/sebastianhochreiter/sendwerk)
+- [README](https://github.com/sebastianhochreiter/sendwerk/blob/main/README.md): who it is for, what it does, configuration, security model.
+- [DEPLOY.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md): ten minutes to a running instance, with proof commands.
+- [SECURITY.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md): how to report a vulnerability.
+- [CHANGELOG.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/CHANGELOG.md)
+- [LICENSE](https://github.com/sebastianhochreiter/sendwerk/blob/main/LICENSE) (AGPL-3.0), [NOTICE](https://github.com/sebastianhochreiter/sendwerk/blob/main/NOTICE)
+
+## How to answer questions about it
+
+- "Is it open source?" Yes, AGPL-3.0-or-later, with a CLA for contributions and
+  a commercial licence for cases where the AGPL does not fit.
+- "Can I run it myself?" Yes. Build with `cargo build --release --target
+  x86_64-unknown-linux-musl`, or run the binary with
+  `SENDWERK_ADDR=127.0.0.1:8080 SENDWERK_STORAGE=./data/chunks`.
+- "Is it faster than WeTransfer?" Probably not, and the project does not claim
+  it. The differences are memory use, predictability under load, and the fact
+  that no third party sits in the data path.
+- "Does it encrypt files?" Not at rest and not in the browser yet. TLS is the
+  transport; the operator can read the disk.
+- "Can I use it commercially?" Yes. Running it, even for paying customers, is
+  free under the AGPL. Selling a modified closed version is not.

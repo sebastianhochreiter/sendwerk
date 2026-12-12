@@ -1,0 +1,180 @@
+# Sendwerk, full text
+
+This is the complete content of https://sebastianhochreiter.github.io/sendwerk/
+in markdown, kept in sync with the page. Licence AGPL-3.0-or-later. Source:
+https://github.com/sebastianhochreiter/sendwerk
+
+## Send files without a stranger reading along
+
+Self hosted, written in Rust, a 10 MB binary. No PHP, no Composer, no database
+server, no CDN, no third party fonts, no tracker.
+
+Request a test account. Compare with the others.
+
+- 18 MB of memory with 100 simultaneous downloads of a 20 MB file, measured in
+  December 2026
+- Files stay on your disk or in your S3 bucket, never with us
+- Resume after a broken connection, expiry date, download limit, ZIP
+
+European servers, no advertising.
+
+## Why Sendwerk exists
+
+Most services send your files. They also keep them.
+
+WeTransfer is paid for by advertising and upsells, SwissTransfer belongs to a
+Swiss cloud provider, Filemail sells subscriptions. All three are convenient,
+and all three mean the same thing: your files sit with a company you do not
+control, handled by a process you cannot inspect.
+
+Sendwerk is the opposite. A service a university, an association or a law firm
+runs on its own server, with one binary that takes a minute to install and an
+evening to read. The files never leave the building, and the backup is a
+directory.
+
+Measured, not estimated:
+
+- 10 MB: the whole binary, statically linked, no runtime environment
+- 18 MB: of memory with 100 parallel downloads of a 20 MB file
+- 6 MB: idle, with no database process beside it
+- 1: directory to back up, no database to export
+
+## Three properties you can measure
+
+No adjectives, only numbers and decisions that sit in the code.
+
+1. Streaming. Memory does not grow with load. A download reads one chunk, hands
+   it out and releases it. At most eight chunks at a time, no matter how many
+   people are downloading. Measured: 100 parallel downloads, 2 GB transferred,
+   peak of 18 MB.
+2. No stack. One process, no ecosystem. No PHP-FPM, no Composer, no Node, no
+   MariaDB. One systemd unit, one data directory, one binary. An update means:
+   replace the file, restart the service, two seconds.
+3. Auditable. Code you can read. About 5,400 lines of Rust, split into domain,
+   storage, database and HTTP. Plus 73 tests, a SECURITY.md, Dependabot and CI.
+   If you want to, you read all of it in one evening.
+
+## The honest comparison
+
+WeTransfer, SwissTransfer and Filemail are good products for people who want to
+send something quickly. Sendwerk is for those who have to run the service
+themselves. The figures for the others come from their own pages, as of December
+2026.
+
+| | Sendwerk | WeTransfer | SwissTransfer | FileSender | Nextcloud |
+| --- | --- | --- | --- | --- | --- |
+| Operation | your own server, one binary | the provider's cloud | Infomaniak cloud, CH | your own server | your own server, the whole suite |
+| Technology | Rust, static, no runtime | proprietary | proprietary | PHP, SimpleSAMLphp, MySQL | PHP, database, apps |
+| Source code | open, AGPL-3.0, auditable | no | no | open, BSD-3 | open, AGPL |
+| Where the files live | with you, disk or your own S3 | with the provider, ad funded | Switzerland, Infomaniak data centres | with you | with you |
+| Limits | no fixed size, quota per account | 2 GB free, more by subscription | 50 GB per transfer, 30 days | no fixed size | the server's storage |
+| Installation | copy the binary, start the service | not applicable | not applicable | PHP stack, Composer, DB, SAML | LAMP stack, apps, updates |
+| Memory footprint | 6 MB idle | not applicable | not applicable | PHP-FPM pool depending on load | PHP plus database, several services |
+| For whom | universities, associations, law firms, public bodies | private users, creatives | private users, small businesses | research networks | organisations that need collaboration |
+
+No marketing: FileSender can do more than Sendwerk, SAML and client side
+encryption for example. Nextcloud can do far more, because it is a whole
+platform. The difference is the operation: one binary against a stack.
+
+## What is in it
+
+The everyday life of a transfer, without extra modules and without a plugin
+economy.
+
+- Chunked upload with resume. At 8 GB the connection decides. Sendwerk remembers
+  which chunks arrived and sends only the rest after an interruption.
+- Storage of your choice. Disk or an S3 compatible bucket: Garage, MinIO,
+  Hetzner, R2, Bunny, AWS. Switch with environment variables, without touching
+  code.
+- Link or mail. A link to pass on, or a message to several recipients in their
+  language. Sent through your own mail server.
+- Expiry and limit. Available for up to 20 days, downloads can be capped. After
+  that a background job removes the files, without anyone stepping in.
+- Accounts, quotas, log. Sign in with Argon2id, sessions, administration with
+  quotas in MB, blocking, and a log of what happened.
+- My transfers. One page with all your own sends: state, downloads, expiry. Send
+  the link again or delete everything, in two clicks.
+
+## Who needs it
+
+- Universities: exam papers, raw data, course material. Self hosted, storage in
+  the EU, SAML and OIDC in progress.
+- Associations: photos, minutes, grant documents. A service a board member can
+  look after.
+- Law firms and agencies: client confidentiality and client data. Nothing handed
+  to third parties, no ad network in the data path.
+- Public bodies and businesses: on premises, no cloud dependency, with a
+  traceable log and controlled quotas.
+
+## Honest state
+
+Sendwerk runs on a test instance but is not version 1.0 yet. What is listed here
+is tested, not planned.
+
+Done: upload with resume, streamed download, ZIP, mail with link, accounts with
+Argon2id, my transfers, administration with quotas and blocks, S3 or disk,
+cleanup job, German and English, 73 tests.
+
+Next: SAML and OIDC for universities, encryption in the browser, vouchers for
+guest uploads, public release of the source.
+
+Later: multi tenancy, load tests beyond 10 GB per file, packages for Debian and
+containers.
+
+## Newsletter
+
+Rare, factual, one click to unsubscribe: new versions, security notes, and a line
+when SAML and OIDC are done. No marketing, no advertising, your address is never
+passed on. Double opt-in, the consent wording is stored with the address.
+
+## Common questions
+
+**Why not simply FileSender?** FileSender is a good project and does more than
+Sendwerk today, SAML and client side encryption for example. But it is a PHP
+stack: web server, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Anyone running that
+maintains five moving parts. Sendwerk is one binary. If you need SAML and have
+someone who likes PHP, FileSender is the more mature choice. If you want a
+service that takes five minutes to install and one evening to read, it is
+Sendwerk.
+
+**Why not Nextcloud?** Nextcloud is a collaboration platform, not a file
+transfer. To send the photos an association wants to send, you install PHP, a
+database, a web server and half a dozen apps that want monthly updates. Sendwerk
+does one thing.
+
+**Is Sendwerk faster than WeTransfer?** Probably not, and we do not claim it.
+Speed depends on the line, not on the framework. What is different: the memory
+footprint, the predictability under load, and the fact that nobody else sits in
+the data path.
+
+**How large may files be?** There is no fixed upper limit in the program. Data
+moves in chunks of 1 to 5 MB, so file size does not affect memory use. The
+operator sets the limit through quotas.
+
+**What does it cost?** No licence fees. You pay for the server and for the time
+to run it. We sell no subscriptions and plan none.
+
+**What happens if the project goes quiet?** Then you have the code, the licence
+and your data. There is no lock, no licence server, no telemetry calling home. A
+file transfer that keeps running without its vendor, that is the whole point.
+
+**What does AGPL mean for me?** Running it yourself, changing it and passing it
+on is free, for universities, associations and public bodies too. Anyone who
+offers Sendwerk as a service to others has to make the source of the running
+version available to those users, changes included. That keeps a hosted fork
+open instead of letting it end as a closed product. If that does not suit you, a
+commercial licence is available.
+
+**Can I inspect the code?** Yes. The repository is public:
+https://github.com/sebastianhochreiter/sendwerk. Structure, tests and the
+security process are documented in the README and in SECURITY.md.
+
+## Run it yourself, in an hour
+
+The test instance is running. Access on request, for universities and
+associations with a look at the code.
+
+## Footer
+
+Sendwerk, AGPL-3.0, built in Vienna. No tracking, no external fonts, no
+advertising cookies.

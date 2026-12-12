@@ -1,13 +1,29 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sendwerk · Dateitransfer zum Selbstbetrieb, ein Binary, kein PHP</title>
-<meta name="description" content="Sendwerk ist ein Dateitransfer in Rust: ein statisches Binary, gestreamte Downloads, Speicher auf eigener Platte oder in S3, Quellcode auditierbar. Für Hochschulen, Vereine und Betriebe, die ihre Dateien nicht aus der Hand geben wollen.">
-<link rel="alternate" hreflang="de" href="https://sebastianhochreiter.github.io/sendwerk/">
-<link rel="alternate" hreflang="en" href="https://sebastianhochreiter.github.io/sendwerk/en/">
+<title>Sendwerk · File transfer you run yourself, one binary, no PHP</title>
+<meta name="description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
+<link rel="canonical" href="https://sebastianhochreiter.github.io/sendwerk/">
+<link rel="alternate" hreflang="en" href="https://sebastianhochreiter.github.io/sendwerk/">
+<link rel="alternate" hreflang="de" href="https://sebastianhochreiter.github.io/sendwerk/de/">
 <link rel="alternate" hreflang="x-default" href="https://sebastianhochreiter.github.io/sendwerk/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sendwerk">
+<meta property="og:locale" content="en_GB">
+<meta property="og:url" content="https://sebastianhochreiter.github.io/sendwerk/">
+<meta property="og:title" content="Sendwerk · File transfer you run yourself, one binary, no PHP">
+<meta property="og:description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
+<meta property="og:image" content="https://sebastianhochreiter.github.io/sendwerk/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Sendwerk, file transfer you run yourself">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Sendwerk · File transfer you run yourself, one binary, no PHP">
+<meta name="twitter:description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
+<meta name="twitter:image" content="https://sebastianhochreiter.github.io/sendwerk/og.png">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sendwerk","applicationCategory":"FileTransferApplication","applicationSubCategory":"Self hosted file transfer","operatingSystem":"Linux","softwareVersion":"0.1.0","programmingLanguage":"Rust","license":"https://www.gnu.org/licenses/agpl-3.0.html","isAccessibleForFree":true,"codeRepository":"https://github.com/sebastianhochreiter/sendwerk","url":"https://sebastianhochreiter.github.io/sendwerk/","image":"https://sebastianhochreiter.github.io/sendwerk/og.png","author":{"@type":"Person","name":"Sebastian K. Hochreiter"},"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"description":"Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else."}</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4a3a'/%3E%3Cpath d='M9 11h14l-5 5 5 5H9z' fill='white'/%3E%3C/svg%3E">
 <style>
   :root{
@@ -203,8 +219,8 @@
         Sendwerk
       </a>
       <div class="top-actions">
-        <a class="lang" href="en/" hreflang="en" lang="en">EN</a>
-        <a class="line" href="#vergleich">Vergleich</a>
+        <a class="lang" href="de/" hreflang="de" lang="de">DE</a>
+        <a class="line" href="#comparison">Comparison</a>
         <a class="solid" href="#newsletter">Newsletter</a>
       </div>
     </div>
@@ -216,35 +232,35 @@
             <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16l-6 5 6 5H4z"/></svg></span>
             Sendwerk
           </span>
-          <span class="badge">Quellcode auditierbar</span>
+          <span class="badge">Source you can audit</span>
         </div>
 
         <div class="lead-card">
-          <h1>Dateien senden, ohne dass ein Fremder mitliest.</h1>
-          <p>Selbst betrieben, in Rust, ein 10-MB-Binary. Kein PHP, kein Composer, kein Datenbankserver, kein CDN, keine Fremdschriften, kein Tracker.</p>
+          <h1>Send files without a stranger reading along.</h1>
+          <p>Self hosted, written in Rust, a 10 MB binary. No PHP, no Composer, no database server, no CDN, no third party fonts, no tracker.</p>
         </div>
 
         <div class="cta-row">
-          <a class="btn" href="#newsletter">Testzugang anfragen</a>
-          <a class="btn line" href="#vergleich">Mit anderen vergleichen</a>
+          <a class="btn" href="#newsletter">Request a test account</a>
+          <a class="btn line" href="#comparison">Compare with the others</a>
         </div>
 
         <ul class="checks">
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>18 MB Speicher</strong> bei 100 gleichzeitigen Downloads einer 20-MB-Datei, gemessen im Dezember 2026</span></li>
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dateien bleiben auf Ihrer Platte oder in Ihrem S3-Bucket, nie bei uns</span></li>
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Wiederaufnahme nach Abbruch, Ablaufdatum, Download-Limit, ZIP</span></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>18 MB of memory</strong> with 100 simultaneous downloads of a 20 MB file, measured in December 2026</span></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Files stay on your disk or in your S3 bucket, never with us</span></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Resume after a broken connection, expiry date, download limit, ZIP</span></li>
         </ul>
 
         <div class="upload-foot">
-          <span>Europäische Server, keine Werbung</span>
-          <a href="#faq">Häufige Fragen</a>
+          <span>European servers, no advertising</span>
+          <a href="#faq">Common questions</a>
         </div>
       </div>
     </div>
 
     <div class="hero-foot">
-      <span class="chip">AGPL-3.0, Code auf Anfrage einsehbar</span>
-      <span>Dateitransfer für Betreiber, nicht für Werbenetzwerke</span>
+      <span class="chip">AGPL-3.0, <a href="https://github.com/sebastianhochreiter/sendwerk" style="color:inherit;text-decoration:underline">source on GitHub</a></span>
+      <span>File transfer for operators, not for ad networks</span>
     </div>
   </div>
 </section>
@@ -252,16 +268,16 @@
 <section class="intro" id="warum">
   <div class="wrap intro-grid">
     <div>
-      <span class="pill">Warum es Sendwerk gibt</span>
-      <h2>Die meisten Dienste senden Ihre Dateien, aber sie behalten sie auch.</h2>
-      <p>WeTransfer finanziert sich über Werbung und Upsells, SwissTransfer gehört einem Schweizer Cloud-Anbieter, Filemail verkauft Abos. Alle drei sind bequem, alle drei bedeuten: Ihre Dateien liegen bei einem Unternehmen, das Sie nicht kontrollieren, in einem Verfahren, das Sie nicht prüfen können.</p>
-      <p>Sendwerk ist die Gegenposition. Ein Dienst, den eine Hochschule, ein Verein oder eine Kanzlei auf dem eigenen Server betreibt, mit einem Binary, das man in einer Minute installiert und in einem Abend prüft. Die Dateien verlassen das Haus nicht, das Backup ist ein Verzeichnis.</p>
+      <span class="pill">Why Sendwerk exists</span>
+      <h2>Most services send your files. They also keep them.</h2>
+      <p>WeTransfer is paid for by advertising and upsells, SwissTransfer belongs to a Swiss cloud provider, Filemail sells subscriptions. All three are convenient, and all three mean the same thing: your files sit with a company you do not control, handled by a process you cannot inspect.</p>
+      <p>Sendwerk is the opposite. A service a university, an association or a law firm runs on its own server, with one binary that takes a minute to install and an evening to read. The files never leave the building, and the backup is a directory.</p>
     </div>
     <div class="stats">
-      <div class="stat"><strong>10 MB</strong><span>das ganze Binary, statisch gelinkt, ohne Laufzeitumgebung</span></div>
-      <div class="stat"><strong>18 MB</strong><span>Speicher bei 100 parallelen Downloads einer 20-MB-Datei</span></div>
-      <div class="stat"><strong>6 MB</strong><span>Verbrauch im Leerlauf, ohne Datenbankprozess daneben</span></div>
-      <div class="stat"><strong>1</strong><span>Verzeichnis zu sichern, keine Datenbank zu exportieren</span></div>
+      <div class="stat"><strong>10 MB</strong><span>the whole binary, statically linked, no runtime environment</span></div>
+      <div class="stat"><strong>18 MB</strong><span>of memory with 100 parallel downloads of a 20 MB file</span></div>
+      <div class="stat"><strong>6 MB</strong><span>idle, with no database process beside it</span></div>
+      <div class="stat"><strong>1</strong><span>directory to back up, no database to export</span></div>
     </div>
   </div>
 </section>
@@ -269,33 +285,33 @@
 <section class="deep">
   <div class="wrap">
     <div class="center">
-      <h2>Drei Eigenschaften, die man messen kann</h2>
-      <p>Keine Adjektive, sondern Zahlen und Entscheidungen, die im Code stehen.</p>
+      <h2>Three properties you can measure</h2>
+      <p>No adjectives, only numbers and decisions that sit in the code.</p>
     </div>
     <div class="cards3">
       <div class="gcard">
         <p class="num">01 · Streaming</p>
-        <h3>Der Speicher wächst nicht mit der Last</h3>
-        <p>Ein Download liest ein Stück, liefert es aus und gibt es frei. Höchstens acht Stücke gleichzeitig, unabhängig davon, wie viele Menschen laden. Gemessen: 100 parallele Downloads, 2 GB übertragen, Spitze 18 MB.</p>
+        <h3>Memory does not grow with load</h3>
+        <p>A download reads one chunk, hands it out and releases it. At most eight chunks at a time, no matter how many people are downloading. Measured: 100 parallel downloads, 2 GB transferred, peak of 18 MB.</p>
       </div>
       <div class="gcard">
-        <p class="num">02 · Kein Stack</p>
-        <h3>Ein Prozess, kein Ökosystem</h3>
-        <p>Kein PHP-FPM, kein Composer, kein Node, keine MariaDB. Eine systemd-Unit, ein Datenverzeichnis, ein Binary. Update heißt: Datei ersetzen, Dienst neu starten, zwei Sekunden.</p>
+        <p class="num">02 · No stack</p>
+        <h3>One process, no ecosystem</h3>
+        <p>No PHP-FPM, no Composer, no Node, no MariaDB. One systemd unit, one data directory, one binary. An update means: replace the file, restart the service, two seconds.</p>
       </div>
       <div class="gcard">
-        <p class="num">03 · Auditierbar</p>
-        <h3>Code, den man lesen kann</h3>
-        <p>Gut 5.400 Zeilen Rust, geteilt in Domäne, Speicher, Datenbank und HTTP. Dazu 73 Tests, eine SECURITY.md, Dependabot und CI. Wer will, liest alles an einem Abend.</p>
+        <p class="num">03 · Auditable</p>
+        <h3>Code you can read</h3>
+        <p>About 5,400 lines of Rust, split into domain, storage, database and HTTP. Plus 73 tests, a SECURITY.md, Dependabot and CI. If you want to, you read all of it in one evening.</p>
       </div>
     </div>
   </div>
 </section>
 
-<section class="compare" id="vergleich">
+<section class="compare" id="comparison">
   <div class="wrap">
-    <h2>Der ehrliche Vergleich</h2>
-    <p class="sub">WeTransfer, SwissTransfer und Filemail sind gute Produkte für Menschen, die schnell etwas verschicken wollen. Sendwerk ist für die, die den Dienst selbst betreiben müssen. Die Angaben der anderen stammen von ihren eigenen Seiten, Stand Dezember 2026.</p>
+    <h2>The honest comparison</h2>
+    <p class="sub">WeTransfer, SwissTransfer and Filemail are good products for people who want to send something quickly. Sendwerk is for those who have to run the service themselves. The figures for the others come from their own pages, as of December 2026.</p>
     <div class="tablewrap">
       <table>
         <thead>
@@ -309,56 +325,56 @@
           </tr>
         </thead>
         <tbody>
-          <tr><th scope="row">Betrieb</th><td class="ours">eigener Server, ein Binary</td><td>Cloud des Anbieters</td><td>Cloud von Infomaniak, CH</td><td>eigener Server</td><td>eigener Server, ganze Suite</td></tr>
-          <tr><th scope="row">Technik</th><td class="ours">Rust, statisch, keine Laufzeit</td><td>proprietär</td><td>proprietär</td><td>PHP, SimpleSAMLphp, MySQL</td><td>PHP, Datenbank, Apps</td></tr>
-          <tr><th scope="row">Quellcode</th><td class="ours">offen, AGPL-3.0, auditierbar</td><td>nein</td><td>nein</td><td>offen, BSD-3</td><td>offen, AGPL</td></tr>
-          <tr><th scope="row">Wo liegen die Dateien</th><td class="ours">bei Ihnen, Platte oder eigenes S3</td><td>beim Anbieter, werbefinanziert</td><td>Schweiz, Rechenzentren von Infomaniak</td><td>bei Ihnen</td><td>bei Ihnen</td></tr>
-          <tr><th scope="row">Grenzen</th><td class="ours">keine feste Größe, Kontingent pro Konto</td><td>2 GB gratis, mehr gegen Abo</td><td>50 GB pro Transfer, 30 Tage</td><td>keine feste Größe</td><td>Speicher des Servers</td></tr>
-          <tr><th scope="row">Installation</th><td class="ours">Binary kopieren, Dienst starten</td><td>entfällt</td><td>entfällt</td><td>PHP-Stack, Composer, DB, SAML</td><td>LAMP-Stack, Apps, Updates</td></tr>
-          <tr><th scope="row">Speicherbedarf</th><td class="ours">6 MB im Leerlauf</td><td>entfällt</td><td>entfällt</td><td>PHP-FPM-Pool je nach Last</td><td>PHP plus Datenbank, mehrere Dienste</td></tr>
-          <tr><th scope="row">Für wen</th><td class="ours">Hochschulen, Vereine, Kanzleien, Behörden</td><td>Privatnutzer, Kreative</td><td>Privatnutzer, KMU</td><td>Forschungsnetze</td><td>Organisationen mit Collaboration-Bedarf</td></tr>
+          <tr><th scope="row">Operation</th><td class="ours">your own server, one binary</td><td>the provider's cloud</td><td>Infomaniak cloud, CH</td><td>your own server</td><td>your own server, the whole suite</td></tr>
+          <tr><th scope="row">Technology</th><td class="ours">Rust, static, no runtime</td><td>proprietary</td><td>proprietary</td><td>PHP, SimpleSAMLphp, MySQL</td><td>PHP, database, apps</td></tr>
+          <tr><th scope="row">Source code</th><td class="ours">open, AGPL-3.0, auditable</td><td>no</td><td>no</td><td>open, BSD-3</td><td>open, AGPL</td></tr>
+          <tr><th scope="row">Where the files live</th><td class="ours">with you, disk or your own S3</td><td>with the provider, ad funded</td><td>Switzerland, Infomaniak data centres</td><td>with you</td><td>with you</td></tr>
+          <tr><th scope="row">Limits</th><td class="ours">no fixed size, quota per account</td><td>2 GB free, more by subscription</td><td>50 GB per transfer, 30 days</td><td>no fixed size</td><td>the server's storage</td></tr>
+          <tr><th scope="row">Installation</th><td class="ours">copy the binary, start the service</td><td>not applicable</td><td>not applicable</td><td>PHP stack, Composer, DB, SAML</td><td>LAMP stack, apps, updates</td></tr>
+          <tr><th scope="row">Memory footprint</th><td class="ours">6 MB idle</td><td>not applicable</td><td>not applicable</td><td>PHP-FPM pool depending on load</td><td>PHP plus database, several services</td></tr>
+          <tr><th scope="row">For whom</th><td class="ours">universities, associations, law firms, public bodies</td><td>private users, creatives</td><td>private users, small businesses</td><td>research networks</td><td>organisations that need collaboration</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note">Kein Marketing: FileSender kann mehr als Sendwerk, zum Beispiel SAML und clientseitige Verschlüsselung. Nextcloud kann viel mehr, weil es eine ganze Plattform ist. Der Unterschied ist der Betrieb: ein Binary gegen einen Stack.</p>
+    <p class="note">No marketing: FileSender can do more than Sendwerk, SAML and client side encryption for example. Nextcloud can do far more, because it is a whole platform. The difference is the operation: one binary against a stack.</p>
   </div>
 </section>
 
 <section class="features" id="funktionen">
   <div class="wrap">
-    <h2>Was drin ist</h2>
-    <p class="sub">Der Alltag eines Transfers, ohne Zusatzmodule und ohne Plugin-Ökonomie.</p>
+    <h2>What is in it</h2>
+    <p class="sub">The everyday life of a transfer, without extra modules and without a plugin economy.</p>
     <div class="fgrid">
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></div><h3>Stückweiser Upload mit Wiederaufnahme</h3><p>Bei 8 GB entscheidet die Verbindung. Sendwerk merkt sich, welche Stücke angekommen sind, und schickt nach einem Abbruch nur den Rest.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0114-5M20 12a8 8 0 01-14 5"/><path d="M4 4v4h4M20 20v-4h-4"/></svg></div><h3>Speicher nach Wahl</h3><p>Platte oder S3-kompatibler Bucket: Garage, MinIO, Hetzner, R2, Bunny, AWS. Umschalten über Umgebungsvariablen, ohne Codeänderung.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></div><h3>Link oder Mail</h3><p>Ein Link zum Weitergeben oder eine Nachricht an mehrere Empfänger, in deren Sprache. Versand über den eigenen Mailserver.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>Ablauf und Limit</h3><p>Verfügbarkeit bis 20 Tage, Downloads begrenzbar. Danach räumt ein Hintergrundjob die Dateien weg, ohne dass jemand nachhilft.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Konten, Quoten, Protokoll</h3><p>Anmeldung mit Argon2id, Sitzungen, Verwaltung mit Kontingent in MB, Sperren und einem Protokoll der Vorgänge.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 7h16v11a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><path d="M8 7V5a1 1 0 011-1h6a1 1 0 011 1v2"/></svg></div><h3>Meine Transfers</h3><p>Eine Seite mit allen eigenen Sendungen: Zustand, Downloads, Ablauf. Link erneut senden oder alles löschen, mit zwei Klicks.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></div><h3>Chunked upload with resume</h3><p>At 8 GB the connection decides. Sendwerk remembers which chunks arrived and sends only the rest after an interruption.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0114-5M20 12a8 8 0 01-14 5"/><path d="M4 4v4h4M20 20v-4h-4"/></svg></div><h3>Storage of your choice</h3><p>Disk or an S3 compatible bucket: Garage, MinIO, Hetzner, R2, Bunny, AWS. Switch with environment variables, without touching code.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></div><h3>Link or mail</h3><p>A link to pass on, or a message to several recipients in their language. Sent through your own mail server.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>Expiry and limit</h3><p>Available for up to 20 days, downloads can be capped. After that a background job removes the files, without anyone stepping in.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Accounts, quotas, log</h3><p>Sign in with Argon2id, sessions, administration with quotas in MB, blocking, and a log of what happened.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 7h16v11a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><path d="M8 7V5a1 1 0 011-1h6a1 1 0 011 1v2"/></svg></div><h3>My transfers</h3><p>One page with all your own sends: state, downloads, expiry. Send the link again or delete everything, in two clicks.</p></div>
     </div>
   </div>
 </section>
 
 <section class="audience">
   <div class="wrap">
-    <h2>Wer es braucht</h2>
+    <h2>Who needs it</h2>
     <div class="aud-grid">
-      <div class="aud"><h3>Hochschulen</h3><p>Prüfungsarbeiten, Rohdaten, Studienunterlagen. Eigenbetrieb, EU-Speicher, SAML und OIDC in Arbeit.</p></div>
-      <div class="aud"><h3>Vereine</h3><p>Fotos, Protokolle, Förderunterlagen. Ein Dienst, den ein Vorstandsmitglied warten kann.</p></div>
-      <div class="aud"><h3>Kanzleien und Agenturen</h3><p>Mandantengeheimnis und Kundendaten. Keine Weitergabe an Dritte, kein Werbenetzwerk im Datenpfad.</p></div>
-      <div class="aud"><h3>Behörden und Betriebe</h3><p>On-Premises, ohne Cloud-Abhängigkeit, mit nachvollziehbarem Protokoll und kontrollierten Kontingenten.</p></div>
+      <div class="aud"><h3>Universities</h3><p>Exam papers, raw data, course material. Self hosted, storage in the EU, SAML and OIDC in progress.</p></div>
+      <div class="aud"><h3>Associations</h3><p>Photos, minutes, grant documents. A service a board member can look after.</p></div>
+      <div class="aud"><h3>Law firms and agencies</h3><p>Client confidentiality and client data. Nothing handed to third parties, no ad network in the data path.</p></div>
+      <div class="aud"><h3>Public bodies and businesses</h3><p>On premises, no cloud dependency, with a traceable log and controlled quotas.</p></div>
     </div>
   </div>
 </section>
 
 <section class="status" id="status">
   <div class="wrap">
-    <h2>Ehrlicher Stand</h2>
-    <p class="sub">Sendwerk läuft auf einer Testinstanz, ist aber noch nicht Version 1.0. Was hier steht, ist getestet, nicht geplant.</p>
+    <h2>Honest state</h2>
+    <p class="sub">Sendwerk runs on a test instance but is not version 1.0 yet. What is listed here is tested, not planned.</p>
     <div class="panel">
-      <div class="row"><span class="tag done">fertig</span><p style="margin:0">Upload mit Wiederaufnahme, Download gestreamt, ZIP, Mail mit Link, Konten mit Argon2id, Meine Transfers, Verwaltung mit Kontingenten und Sperren, S3 oder Platte, Aufräumjob, Deutsch und Englisch, 73 Tests.</p></div>
-      <div class="row"><span class="tag next">als Nächstes</span><p style="margin:0">SAML und OIDC für Hochschulen, Verschlüsselung im Browser, Gutscheine für Gast-Uploads, öffentliche Code-Veröffentlichung.</p></div>
-      <div class="row"><span class="tag next">später</span><p style="margin:0">Mandantenfähigkeit, Lasttests jenseits von 10 GB pro Datei, Pakete für Debian und Container.</p></div>
+      <div class="row"><span class="tag done">done</span><p style="margin:0">Upload with resume, streamed download, ZIP, mail with link, accounts with Argon2id, My transfers, administration with quotas and blocks, S3 or disk, cleanup job, German and English, 73 tests.</p></div>
+      <div class="row"><span class="tag next">next</span><p style="margin:0">SAML and OIDC for universities, encryption in the browser, vouchers for guest uploads.</p></div>
+      <div class="row"><span class="tag next">later</span><p style="margin:0">Multi tenancy, load tests beyond 10 GB per file, packages for Debian and containers.</p></div>
     </div>
   </div>
 </section>
@@ -366,17 +382,17 @@
 <section class="news" id="newsletter">
   <div class="wrap">
     <div>
-      <h2>Sendwerk-Newsletter</h2>
-      <p>Selten, sachlich, abmeldbar mit einem Klick: neue Versionen, Sicherheitshinweise, und wenn SAML und OIDC fertig sind. Kein Marketing, keine Werbung, keine Weitergabe der Adresse.</p>
+      <h2>Sendwerk newsletter</h2>
+      <p>Rare, factual, one click to unsubscribe: new versions, security notes, and a line when SAML and OIDC are done. No marketing, no advertising, your address is never passed on.</p>
     </div>
     <form class="newsletter" id="news-form" novalidate>
-      <label for="news-email" class="hp">E-Mail</label>
-      <input id="news-email" name="email" type="email" placeholder="ihre@adresse.at" autocomplete="email" required>
+      <label for="news-email" class="hp">Email</label>
+      <input id="news-email" name="email" type="email" placeholder="you@example.org" autocomplete="email" required>
       <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button type="submit" id="news-btn">Anmelden</button>
+      <button type="submit" id="news-btn">Subscribe</button>
       <label class="consent" for="news-consent">
         <input id="news-consent" name="consent" type="checkbox" required>
-        <span>Ich möchte den Sendwerk-Newsletter erhalten und bin mit der Verarbeitung meiner Adresse zum Versand einverstanden. Abmeldung jederzeit über den Link in jeder Mail.</span>
+        <span>I want to receive the Sendwerk newsletter and agree to my address being processed for sending it. I can unsubscribe at any time through the link in every mail.</span>
       </label>
       <p class="news-msg" id="news-msg" role="status" aria-live="polite"></p>
     </form>
@@ -385,38 +401,38 @@
 
 <section class="faq" id="faq">
   <div class="wrap">
-    <h2>Häufige Fragen</h2>
+    <h2>Common questions</h2>
     <details>
-      <summary>Warum nicht einfach FileSender?</summary>
-      <p>FileSender ist ein gutes Projekt und kann heute mehr als Sendwerk, zum Beispiel SAML und clientseitige Verschlüsselung. Es ist aber ein PHP-Stack: Webserver, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Wer das betreibt, pflegt fünf bewegliche Teile. Sendwerk ist ein Binary. Wenn Sie SAML brauchen und jemanden haben, der PHP mag, ist FileSender die reifere Wahl. Wenn Sie einen Dienst wollen, den man in fünf Minuten installiert und an einem Abend liest, ist es Sendwerk.</p>
+      <summary>Why not simply FileSender?</summary>
+      <p>FileSender is a good project and does more than Sendwerk today, SAML and client side encryption for example. But it is a PHP stack: web server, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Anyone running that maintains five moving parts. Sendwerk is one binary. If you need SAML and have someone who likes PHP, FileSender is the more mature choice. If you want a service that takes five minutes to install and one evening to read, it is Sendwerk.</p>
     </details>
     <details>
-      <summary>Warum nicht Nextcloud?</summary>
-      <p>Nextcloud ist eine Plattform für Zusammenarbeit, kein Dateitransfer. Für Fotos, die ein Verein verschicken will, installieren Sie dafür PHP, eine Datenbank, einen Webserver und ein halbes Dutzend Apps, die monatlich aktualisiert werden wollen. Sendwerk macht eine Sache.</p>
+      <summary>Why not Nextcloud?</summary>
+      <p>Nextcloud is a collaboration platform, not a file transfer. To send the photos an association wants to send, you install PHP, a database, a web server and half a dozen apps that want monthly updates. Sendwerk does one thing.</p>
     </details>
     <details>
-      <summary>Ist Sendwerk schneller als WeTransfer?</summary>
-      <p>Wahrscheinlich nicht, und das behaupten wir auch nicht. Die Geschwindigkeit hängt an der Leitung, nicht am Framework. Was anders ist: der Speicherbedarf, die Vorhersagbarkeit unter Last und die Tatsache, dass niemand anderes im Datenpfad sitzt.</p>
+      <summary>Is Sendwerk faster than WeTransfer?</summary>
+      <p>Probably not, and we do not claim it. Speed depends on the line, not on the framework. What is different: the memory footprint, the predictability under load, and the fact that nobody else sits in the data path.</p>
     </details>
     <details>
-      <summary>Wie groß dürfen Dateien sein?</summary>
-      <p>Im Programm gibt es keine feste Obergrenze. Übertragen wird in Stücken von 1 bis 5 MB, deshalb spielt die Dateigröße für den Speicherbedarf keine Rolle. Die Grenze setzt der Betreiber über Kontingente.</p>
+      <summary>How large may files be?</summary>
+      <p>There is no fixed upper limit in the program. Data moves in chunks of 1 to 5 MB, so file size does not affect memory use. The operator sets the limit through quotas.</p>
     </details>
     <details>
-      <summary>Was kostet es?</summary>
-      <p>Keine Lizenzkosten. Sie zahlen den Server und die Zeit für den Betrieb. Wir verkaufen keine Abos und planen keine.</p>
+      <summary>What does it cost?</summary>
+      <p>No licence fees. You pay for the server and for the time to run it. We sell no subscriptions and plan none.</p>
     </details>
     <details>
-      <summary>Was passiert, wenn das Projekt einschläft?</summary>
-      <p>Dann haben Sie den Code, die Lizenz und Ihre Daten. Es gibt keine Sperre, keinen Lizenzserver, keine Telemetrie, die nach Hause telefoniert. Ein Dateitransfer, der ohne den Hersteller weiterläuft, ist der ganze Punkt.</p>
+      <summary>What happens if the project goes quiet?</summary>
+      <p>Then you have the code, the licence and your data. There is no lock, no licence server, no telemetry calling home. A file transfer that keeps running without its vendor, that is the whole point.</p>
     </details>
     <details>
-      <summary>Was heißt AGPL für mich?</summary>
-      <p>Selbst betreiben, ändern und weitergeben ist frei, auch für Hochschulen, Vereine und Behörden. Wer Sendwerk als Dienst für andere anbietet, muss diesen Nutzern den Quellcode der laufenden Version zugänglich machen, Änderungen eingeschlossen. Damit bleibt ein gehosteter Fork offen, statt als geschlossenes Produkt zu enden. Wer das nicht will, kann eine kommerzielle Lizenz bekommen.</p>
+      <summary>What does AGPL mean for me?</summary>
+      <p>Running it yourself, changing it and passing it on is free, for universities, associations and public bodies too. Anyone who offers Sendwerk as a service to others has to make the source of the running version available to those users, changes included. That keeps a hosted fork open instead of letting it end as a closed product. If that does not suit you, a commercial licence is available.</p>
     </details>
     <details>
-      <summary>Kann ich den Code prüfen?</summary>
-      <p>Ja, derzeit auf Anfrage, weil das Repository noch nicht öffentlich ist. Aufbau, Tests und Sicherheitsprozess sind dokumentiert, und wer möchte, bekommt Zugang zum Repository.</p>
+      <summary>Can I inspect the code?</summary>
+      <p>Yes. The repository is public: <a href="https://github.com/sebastianhochreiter/sendwerk">github.com/sebastianhochreiter/sendwerk</a>. Structure, tests and the security process are documented in the README and in SECURITY.md.</p>
     </details>
   </div>
 </section>
@@ -424,18 +440,18 @@
 <section class="cta">
   <div class="wrap">
     <div>
-      <h2>Selbst betreiben, in einer Stunde</h2>
-      <p>Die Testinstanz läuft. Zugang auf Anfrage, für Hochschulen und Vereine mit Blick in den Code.</p>
+      <h2>Run it yourself, in an hour</h2>
+      <p>The test instance is running. Access on request, for universities and associations with a look at the code.</p>
     </div>
-    <a class="btn" href="mailto:info@sebastianhochreiter.eu?subject=Sendwerk%20Testzugang">Testzugang anfragen</a>
+    <a class="btn" href="mailto:info@sebastianhochreiter.eu?subject=Sendwerk%20test%20account">Request a test account</a>
   </div>
 </section>
 
 <footer>
   <div class="wrap">
-    <span>Sendwerk · AGPL-3.0 · gebaut in Wien</span>
-    <span>Kein Tracking, keine externen Schriften, keine Werbe-Cookies</span>
-    <span><a href="en/" hreflang="en" lang="en">English</a></span>
+    <span>Sendwerk · AGPL-3.0 · built in Vienna</span>
+    <span>No tracking, no external fonts, no advertising cookies</span>
+    <span><a href="de/" hreflang="de" lang="de">DE</a></span>
   </div>
 </footer>
 
@@ -455,38 +471,51 @@
       event.preventDefault();
       var email = document.getElementById('news-email').value.trim();
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-        say('Bitte geben Sie eine gültige E-Mail-Adresse an.', false);
+        say('Please enter a valid email address.', false);
         return;
       }
       if (!consent.checked) {
-        say('Bitte bestätigen Sie den Hinweis zum Versand.', false);
+        say('Please confirm the sending notice.', false);
         return;
       }
 
       button.disabled = true;
-      say('Wird gesendet …', true);
+      say('Sending ...', true);
 
-      fetch('https://files.sebastianhochreiter.at/sendwerk/news/subscribe', {
+      fetch('https://files.sebastianhochreiter.at/sendwerk/news/subscribe?lang=en', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           email: email,
-          consent_text: 'Ich möchte den Sendwerk-Newsletter erhalten und bin mit der Verarbeitung meiner Adresse zum Versand einverstanden.',
-          source: 'sendwerk landing',
+          consent_text: 'I want to receive the Sendwerk newsletter and agree to my address being processed for sending it.',
+          source: 'sendwerk landing en',
           website: form.website.value
         })
       })
-        .then(function (response) { return response.json().then(function (body) { return { ok: response.ok, body: body }; }); })
+        .then(function (response) { return response.json().catch(function () { return {}; }).then(function (body) { return { ok: response.ok, status: response.status, body: body }; }); })
         .then(function (result) {
+          // The form asks for ?lang=en, so the server answers in English. The
+          // fallbacks only matter if that answer ever goes missing.
+          var answer = result.body && result.body.message;
           if (result.ok) {
-            say(result.body.message || 'Bitte bestätigen Sie die Mail in Ihrem Postfach.', true);
+            say(answer || 'Please confirm the mail in your inbox.', true);
             form.reset();
+            return;
+          }
+          if (answer) {
+            say(answer, false);
+          } else if (result.status === 400) {
+            say('Please enter a valid email address.', false);
+          } else if (result.status === 429) {
+            say('Too many requests. Please try again later.', false);
+          } else if (result.status === 503) {
+            say('Sending is not set up right now. Please try again later.', false);
           } else {
-            say(result.body.message || 'Das hat nicht geklappt. Bitte später erneut.', false);
+            say('That did not work. Please try again later.', false);
           }
         })
         .catch(function () {
-          say('Keine Verbindung. Bitte später erneut versuchen.', false);
+          say('No connection. Please try again later.', false);
         })
         .finally(function () { button.disabled = false; });
     });
