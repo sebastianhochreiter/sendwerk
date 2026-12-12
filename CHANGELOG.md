@@ -3,6 +3,22 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.1.3
+
+### Added
+
+- `install.sh`: one line on a fresh Debian or Ubuntu does what `DEPLOY.md` does by
+  hand, checks the machine first, verifies the release checksum, sets up nginx and
+  a certificate when given a hostname, and prints the address and access code.
+  `--check` prints the plan, a second run upgrades, `--uninstall` keeps the data.
+- the release job attaches the static binary and its `.sha256` to every tag, and a
+  shellcheck job guards the script
+
+### Changed
+
+- measured on a bare Ubuntu 24.04: three seconds from the line to an instance
+  that answers, so the page says minutes where it said an hour
+
 ## 0.1.2
 
 ### Added

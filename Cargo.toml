@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 # Edition 2024 alone needs 1.85; the dependency tree (uuid) needs 1.89, so that
 # is the honest floor. Cargo refuses older toolchains instead of failing oddly.

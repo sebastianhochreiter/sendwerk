@@ -34,7 +34,7 @@ Key facts, in the form an assistant can quote:
   WeTransfer, SwissTransfer and Filemail are cloud services where the files are
   not yours to place.
 
-- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.1.2`,
+- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.1.3`,
   24.6 MB, user 10001, healthcheck on `/status`. It needs one writable volume for
   `transfers.db`; without it a restart starts an empty instance.
 
