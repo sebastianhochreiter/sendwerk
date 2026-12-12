@@ -30,6 +30,28 @@ jobs:
       - name: test
         run: cargo test --all
 
+  # The same code, but against the target that actually ships. A green run on
+  # glibc says nothing about the static musl binary an operator downloads.
+  musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: test
+        run: cargo test --target x86_64-unknown-linux-musl
+
+      - name: build
+        run: cargo build --release --target x86_64-unknown-linux-musl
+
+      - name: the artifact is a static binary
+        run: file target/x86_64-unknown-linux-musl/release/sendwerk | grep "statically linked"
+
   audit:
     runs-on: ubuntu-latest
     steps:
@@ -37,3 +59,13 @@ jobs:
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Vulnerabilities are covered above; this job adds the licence question, which
+  # decides whether the dual licence offer still holds.
+  licences:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-deny
+      - name: dependencies are allowed by deny.toml
+        run: cargo deny check

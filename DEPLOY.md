@@ -1,0 +1,129 @@
+# Deploying Sendwerk
+
+One host, one binary, one directory. This is the path that takes ten minutes,
+written for Debian or Ubuntu. Everything here has been run on a real host, not
+copied from a template.
+
+## 1. Build
+
+The binary is statically linked against musl, so the target host needs no C
+library and no Rust:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
+ls -l target/x86_64-unknown-linux-musl/release/sendwerk   # about 10.6 MB
+```
+
+On a host without a C toolchain, `zig cc` as the linker works the same way. A
+plain `cargo build` also works but produces a dynamic binary.
+
+## 2. User and directory
+
+```bash
+useradd --system --home /var/lib/sendwerk --shell /usr/sbin/nologin sendwerk
+install -d -o sendwerk -g sendwerk -m 750 /var/lib/sendwerk
+install -d -o sendwerk -g sendwerk -m 750 /var/lib/sendwerk/chunks
+install -d -m 755 /opt/sendwerk
+install -m 755 sendwerk /opt/sendwerk/sendwerk
+```
+
+## 3. Configuration
+
+```bash
+install -d -m 700 /etc/sendwerk
+install -m 600 .env.example /etc/sendwerk/sendwerk.env
+$EDITOR /etc/sendwerk/sendwerk.env
+```
+
+Set at least `SENDWERK_AUTH_REQUIRED=1`, a long `SENDWERK_ACCESS_CODE`, the SMTP
+credentials and `SENDWERK_BASE_URL` with the path prefix you will serve under.
+Without the first two, anyone who reaches the port can fill the disk.
+
+Every secret belongs in this file. Do not put an access code or a password into
+the unit file: `systemctl cat` prints it, and so does any backup of `/etc`.
+
+## 4. Service
+
+```bash
+install -m 644 deploy/sendwerk.service /etc/systemd/system/sendwerk.service
+systemctl daemon-reload
+systemctl enable --now sendwerk
+systemctl status sendwerk
+curl -s http://127.0.0.1:8080/status
+```
+
+The unit hardens the process (`ProtectSystem=strict`, `ProtectHome`,
+`PrivateDevices`, `RestrictAddressFamilies`, `SystemCallFilter=@system-service`,
+`MemoryDenyWriteExecute`) and allows writing to `/var/lib/sendwerk` only. If the
+service refuses to start after an edit, `journalctl -u sendwerk -n 50` names the
+call or the path that was denied.
+
+## 5. Reverse proxy
+
+Copy the location block from `deploy/nginx-sendwerk.conf` into the `server {}`
+that holds your certificate, adjust the prefix and the port, then:
+
+```bash
+nginx -t && systemctl restart nginx
+```
+
+`restart`, not `reload`: a reload keeps the old workers serving the old
+configuration, and you end up debugging the wrong thing.
+
+The prefix has to be passed on. Sendwerk builds every link from
+`X-Forwarded-Prefix`, and without it the page's own form targets and redirects
+point at the host root.
+
+## 6. Prove it works
+
+Do not trust a green `systemctl status`. These are the checks that found real
+problems on the first deployment:
+
+```bash
+B=https://files.example.org/sendwerk
+
+# the write path is closed without credentials
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'content-type: application/json' -d '{}' $B/rest/transfer   # 401
+curl -s -o /dev/null -w '%{http_code}\n' $B/my                                                                  # 303 to login
+
+# headers really arrive at the client
+curl -s -D- -o /dev/null $B/ | grep -iE 'strict-transport|x-frame|content-security|x-content-type'
+
+# the throttle answers instead of the password check
+for i in $(seq 1 12); do
+  curl -s -o /dev/null -w '%{http_code} ' -X POST -d "email=nobody@example.org&password=x$i" $B/auth/login
+done; echo    # ten 200, then 429
+
+# a real transfer, end to end
+ID=$(curl -s -X POST $B/rest/transfer -H 'content-type: application/json' -d '{}' | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+```
+
+Then upload a file through the browser page and download the ZIP of the
+transfer: a broken archive looks fine in `curl` and fails in the unzip step, so
+open it once.
+
+## 7. Backup
+
+Two things hold state: the redb file and the chunk directory.
+
+```bash
+tar czf /var/backups/sendwerk-$(date +%F).tar.gz /var/lib/sendwerk
+```
+
+A backup is only a backup once it has been restored somewhere. Restoring means:
+stop the service, put the directory back, start it, download a transfer that
+existed before the backup.
+
+## 8. Going live checklist
+
+- [ ] `SENDWERK_AUTH_REQUIRED=1` or a long `SENDWERK_ACCESS_CODE`
+- [ ] every secret in `/etc/sendwerk/sendwerk.env`, mode 600, none in the unit
+- [ ] TLS with a valid certificate, `Secure` cookies arrive (check the cookie)
+- [ ] HSTS, `X-Frame-Options`, CSP present in the response
+- [ ] SPF and DKIM for the sending domain, one test mail per provider you care
+      about (Gmail, Outlook, a university mailbox), delivered to the inbox
+- [ ] throttle measured with twelve attempts, ten 200 then 429
+- [ ] a 1 GB transfer uploaded and downloaded, ZIP opened once
+- [ ] restore from the backup tried once
+- [ ] disk space and the sweep interval known, `/status` reachable

@@ -1,0 +1,45 @@
+[Unit]
+Description=Sendwerk file transfer
+Documentation=https://github.com/sebastianhochreiter/sendwerk
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sendwerk
+Group=sendwerk
+
+# Everything instance specific, including every secret, lives here. Mode 600,
+# owned by root, read by the service user only through systemd.
+EnvironmentFile=/etc/sendwerk/sendwerk.env
+ExecStart=/opt/sendwerk/sendwerk
+
+Restart=always
+RestartSec=2
+UMask=0027
+
+# The process writes one directory and nothing else. These are the switches that
+# survive an honest review: no new privileges, no home, read only system, no
+# devices, no kernel knobs, no namespace games, one address family per socket.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ReadWritePaths=/var/lib/sendwerk
+
+# One file descriptor per parallel download, plus the database and the sockets.
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

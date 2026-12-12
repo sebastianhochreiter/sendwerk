@@ -26,9 +26,15 @@ Keep it that way. A feature that needs SQL in `core` belongs in `api` or `db`.
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all
+cargo test --target x86_64-unknown-linux-musl   # the target that ships
+cargo deny check                                 # vulnerabilities and licences
 ```
 
-All three run in CI. A pull request with a red check is not reviewed.
+All of them run in CI. A pull request with a red check is not reviewed.
+
+The musl target matters: that is the binary an operator runs, and a test that
+passes on glibc proves nothing about it. `deny.toml` lists the licences we can
+ship under; a dependency outside that list fails on purpose.
 
 ## Commits
 

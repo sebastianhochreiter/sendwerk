@@ -1,0 +1,38 @@
+# What CI enforces about dependencies: known vulnerabilities, a licence list we
+# can actually ship under AGPL-3.0-or-later, and no wildcard version pinning.
+# Run with: cargo deny check
+
+[graph]
+targets = [{ triple = "x86_64-unknown-linux-musl" }]
+
+[advisories]
+version = 2
+yanked = "warn"
+
+[licenses]
+version = 2
+# Every entry here is permissive and compatible with AGPL-3.0-or-later. A new
+# dependency with a different licence fails the build, which is the point: the
+# dual licence offer only holds while the whole tree can be relicensed.
+allow = [
+  "0BSD",
+  # the project itself
+  "AGPL-3.0-or-later",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The crates of this workspace reference each other by path and must not repeat
+# a version number that only drifts.
+allow-wildcard-paths = true
