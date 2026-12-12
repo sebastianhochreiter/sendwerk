@@ -188,7 +188,14 @@ jobs:
       - name: attach to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl sendwerk-x86_64-unknown-linux-musl.sha256 --clobber
+        # A tag can exist without a release object, and then gh upload says
+        # "release not found" and the installer has nothing to download. Create
+        # it first, notes generated from the commits since the last tag.
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
+            || gh release create "${GITHUB_REF_NAME}" \
+                 --title "Sendwerk ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl sendwerk-x86_64-unknown-linux-musl.sha256 --clobber
 
   # The installer is the first thing most people run. A broken one is worse than
   # no installer.
