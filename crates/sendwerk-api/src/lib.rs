@@ -32,6 +32,7 @@ use serde_json::json;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
+mod mail;
 mod sweep;
 mod ui;
 mod zip;
@@ -42,6 +43,7 @@ pub struct AppState {
     store: Arc<dyn ChunkStore>,
     access_code: Option<String>,
     chunk_size: u64,
+    mailer: Option<mail::MailerConfig>,
 }
 
 impl AppState {
@@ -50,12 +52,14 @@ impl AppState {
         transfers: Arc<dyn TransferRepository>,
         access_code: Option<String>,
         chunk_size: u64,
+        mailer: Option<mail::MailerConfig>,
     ) -> Self {
         Self {
             transfers,
             store,
             access_code,
             chunk_size,
+            mailer,
         }
     }
 
@@ -374,6 +378,9 @@ impl IntoResponse for ApiError {
             Self::Transfer(TransferError::DuplicateFileName) => {
                 (StatusCode::CONFLICT, "duplicate_file_name")
             }
+            Self::Transfer(TransferError::InvalidRecipient(_)) => {
+                (StatusCode::BAD_REQUEST, "invalid_recipient")
+            }
             Self::Transfer(TransferError::IncompleteFile { .. }) => {
                 (StatusCode::CONFLICT, "transfer_files_incomplete")
             }
@@ -403,6 +410,9 @@ impl IntoResponse for ApiError {
 struct CreateTransfer {
     validity_days: Option<u8>,
     max_downloads: Option<u32>,
+    #[serde(default)]
+    recipients: Vec<String>,
+    lang: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -473,7 +483,8 @@ async fn create_transfer(
         None => Validity::default(),
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
-    let transfer = Transfer::new(validity, policy);
+    let mut transfer = Transfer::new(validity, policy);
+    transfer.set_recipients(body.recipients)?;
     state.transfers.insert(&transfer)?;
     Ok(Json(view(&transfer)))
 }
@@ -556,6 +567,19 @@ async fn complete(
     match transfer.complete() {
         Ok(()) => {
             state.transfers.update(&transfer)?;
+
+            if let Some(mailer) = state.mailer.clone() {
+                let snapshot = transfer.clone();
+                let lang = mail::Lang::De;
+                tokio::spawn(async move {
+                    match mail::send_links(&mailer, &snapshot, lang).await {
+                        Ok(0) => {}
+                        Ok(count) => tracing::info!(count, "link mails sent"),
+                        Err(error) => tracing::warn!(%error, "sending link mails failed"),
+                    }
+                });
+            }
+
             Ok(Json(view(&transfer)))
         }
         Err(TransferError::IncompleteFile { .. }) => Err(ApiError::Incomplete {
@@ -674,7 +698,11 @@ pub async fn serve(
         .filter(|value| *value > 0)
         .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
 
-    let app = router(AppState::new(store, transfers, access_code, chunk_size));
+    let mailer = mail::MailerConfig::from_env();
+    if mailer.is_some() {
+        tracing::info!("mail is configured");
+    }
+    let app = router(AppState::new(store, transfers, access_code, chunk_size, mailer));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await

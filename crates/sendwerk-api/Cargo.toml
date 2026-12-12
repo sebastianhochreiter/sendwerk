@@ -15,6 +15,7 @@ bytes = { workspace = true }
 sendwerk-core = { path = "../sendwerk-core" }
 sendwerk-db = { path = "../sendwerk-db" }
 sendwerk-storage = { path = "../sendwerk-storage" }
+lettre = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -26,4 +27,5 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
+lettre = { workspace = true }
 tower = { workspace = true }

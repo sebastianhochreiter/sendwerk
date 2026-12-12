@@ -79,6 +79,8 @@ struct Row {
     max_downloads: u32,
     downloads: u32,
     created_at: i64,
+    #[serde(default)]
+    recipients: Vec<String>,
     files: Vec<FileRow>,
 }
 
@@ -100,6 +102,7 @@ impl Row {
             max_downloads: transfer.policy().max_downloads(),
             downloads: transfer.downloads(),
             created_at: transfer.created_at().unix_timestamp(),
+            recipients: transfer.recipients().to_vec(),
             files: transfer
                 .files()
                 .iter()
@@ -158,6 +161,7 @@ impl Row {
             self.downloads,
             OffsetDateTime::from_unix_timestamp(self.created_at)
                 .unwrap_or_else(|_| OffsetDateTime::now_utc()),
+            self.recipients,
         ))
     }
 }

@@ -120,9 +120,12 @@ go.addEventListener("click", async () => {
   let sent = 0;
 
   try {
+    const recipients = ($("#recipients").value || "").split(",").map((s) => s.trim()).filter(Boolean);
     const transfer = await post("rest/transfer", {
       validity_days: Number($("#days").value),
       max_downloads: Number($("#limit").value),
+      recipients: recipients,
+      lang: document.documentElement.lang,
     });
 
     const entries = [];
@@ -229,6 +232,8 @@ pub struct Copy {
     pub access_button: &'static str,
     pub download: &'static str,
     pub link_label: &'static str,
+    pub recipients: &'static str,
+    pub recipients_hint: &'static str,
 }
 
 pub fn copy_for(lang: &str) -> Copy {
@@ -264,6 +269,8 @@ pub fn copy_for(lang: &str) -> Copy {
             access_button: "Continue",
             download: "Download",
             link_label: "Link for the recipients",
+            recipients: "Send the link by mail to",
+            recipients_hint: "one address, or several separated by commas, optional",
         }
     } else {
         Copy {
@@ -297,6 +304,8 @@ pub fn copy_for(lang: &str) -> Copy {
             access_button: "Weiter",
             download: "Herunterladen",
             link_label: "Link für die Empfänger",
+            recipients: "Link per Mail an",
+            recipients_hint: "eine Adresse, oder mehrere durch Komma getrennt, optional",
         }
     }
 }
@@ -367,6 +376,10 @@ pub fn upload_page(copy: &Copy) -> String {
     <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
     <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
   </div>
+  <div style="margin-top:14px"><label class="field" for="recipients">{recipients_label}</label>
+    <input id="recipients" type="text" placeholder="name@example.org" autocomplete="off">
+    <p class="fsize" style="margin:6px 0 0">{recipients_hint}</p>
+  </div>
   <button class="primary" id="go" type="button" disabled>{send}</button>
   <div class="progress" id="progress" hidden><i id="bar"></i></div>
   <p class="hint" id="hint"></p>
@@ -388,6 +401,8 @@ pub fn upload_page(copy: &Copy) -> String {
         day_options = day_options,
         limit_label = copy.limit,
         limit_options = limit_options,
+        recipients_label = copy.recipients,
+        recipients_hint = copy.recipients_hint,
         send = copy.send,
         link_label = copy.link_label,
         copy_label = copy.copy,

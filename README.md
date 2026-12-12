@@ -103,6 +103,17 @@ complete" survive a hard stop.
 `TransferRepository` is the seam: a Postgres implementation goes there when a
 deployment needs more than one instance.
 
+## Mail
+
+`SENDWERK_SMTP_HOST`, `_PORT`, `_USER`, `_PASS`, `_FROM`, `_FROM_NAME` and
+`SENDWERK_BASE_URL` point at an authenticated SMTP endpoint. When a transfer is
+completed and it has recipients, one message per recipient goes out with the
+link, in plain text and HTML, in the language the sender used. Without the
+variables the feature is off and nothing is sent.
+
+The test instance uses the werkmail relay with its own credential (label
+`sendwerk`), sender `sendwerk@werkmail-news.sebastianhochreiter.at`.
+
 ## Housekeeping
 
 `sweep` runs inside the process every `SENDWERK_SWEEP_SECONDS` (default 300). It

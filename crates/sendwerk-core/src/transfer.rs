@@ -110,7 +110,7 @@ impl TransferState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TransferError {
     #[error("transfer is not uploading")]
     NotUploading,
@@ -130,6 +130,8 @@ pub enum TransferError {
     ChunkNotInFile { index: u64 },
     #[error("a file with that name already exists in this transfer")]
     DuplicateFileName,
+    #[error("not a usable email address: {0}")]
+    InvalidRecipient(String),
     #[error(transparent)]
     Chunk(#[from] ChunkError),
 }
@@ -237,6 +239,7 @@ pub struct Transfer {
     policy: DownloadPolicy,
     downloads: u32,
     created_at: OffsetDateTime,
+    recipients: Vec<String>,
 }
 
 impl Transfer {
@@ -250,6 +253,7 @@ impl Transfer {
             policy,
             downloads: 0,
             created_at: OffsetDateTime::now_utc(),
+            recipients: Vec::new(),
         }
     }
 
@@ -263,6 +267,7 @@ impl Transfer {
         policy: DownloadPolicy,
         downloads: u32,
         created_at: OffsetDateTime,
+        recipients: Vec<String>,
     ) -> Self {
         Self {
             id,
@@ -272,6 +277,7 @@ impl Transfer {
             policy,
             downloads,
             created_at,
+            recipients,
         }
     }
 
@@ -308,6 +314,36 @@ impl Transfer {
     #[must_use]
     pub fn created_at(&self) -> OffsetDateTime {
         self.created_at
+    }
+
+    #[must_use]
+    pub fn recipients(&self) -> &[String] {
+        &self.recipients
+    }
+
+    /// Addresses the link goes to once the transfer is available. Deliberately
+    /// narrow: one `@`, no spaces, no line breaks, which is what keeps a header
+    /// injection out of the mail path.
+    pub fn set_recipients(&mut self, recipients: Vec<String>) -> Result<(), TransferError> {
+        let mut clean = Vec::new();
+        for raw in recipients {
+            let value = raw.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let valid = value.len() <= 254
+                && !value.contains(|c: char| c.is_whitespace() || c.is_control())
+                && value.matches('@').count() == 1
+                && !value.starts_with('@')
+                && !value.ends_with('@')
+                && value.split('@').nth(1).is_some_and(|domain| domain.contains('.'));
+            if !valid {
+                return Err(TransferError::InvalidRecipient(value.to_string()));
+            }
+            clean.push(value.to_string());
+        }
+        self.recipients = clean;
+        Ok(())
     }
 
     #[must_use]
