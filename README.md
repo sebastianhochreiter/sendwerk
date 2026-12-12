@@ -30,7 +30,7 @@ chunks on disk.
 crates/sendwerk-core      domain: ids, chunk grid, transfer state machine, digests
 crates/sendwerk-storage   ChunkStore trait and a filesystem implementation
 crates/sendwerk-db        TransferRepository trait and an embedded store (redb)
-crates/sendwerk-api       axum router, REST endpoints, binary
+crates/sendwerk-api       axum router, REST endpoints, sweep task, one page, binary
 reference/filesender      upstream clone, read only, for behaviour and API shape
 ```
 
@@ -103,18 +103,43 @@ complete" survive a hard stop.
 `TransferRepository` is the seam: a Postgres implementation goes there when a
 deployment needs more than one instance.
 
+## Housekeeping
+
+`sweep` runs inside the process every `SENDWERK_SWEEP_SECONDS` (default 300). It
+marks transfers that ran out and deletes their chunks. Deleting is idempotent,
+so an interrupted pass finishes on the next one.
+
+## The page
+
+`GET /` serves one page: pick a file, watch it upload in chunks, get a link. The
+chunking happens in the browser, so the path that matters is exercised rather
+than a form post. If `SENDWERK_ACCESS_CODE` is set, the page asks for it and the
+write endpoints answer 401 without the cookie it sets.
+
 ## Roadmap
 
-1. **Sweeping.** Expired transfers are answered with 410 on read, but the chunks
-   stay on the volume until something deletes them. Next step is a task that
-   walks expired transfers and removes their directory.
-2. **Authentication.** Local accounts and SAML, the latter because that is what
+1. **Authentication.** Local accounts and SAML, the latter because that is what
    research networks use. A `fake` backend for tests, as FileSender has.
 3. **Web interface.** Upload with progress, download page, the same three steps
    as the current client.
 4. **Guest vouchers and download receipts**, then mail.
 5. **S3 backend** behind the same `ChunkStore` trait. The keys are paths, so the
    mapping is direct.
+
+## Configuration
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `SENDWERK_ADDR` | `127.0.0.1:8080` | listen address |
+| `SENDWERK_STORAGE` | `data/chunks` | chunk directory |
+| `SENDWERK_DB` | `data/transfers.db` | transfer table file |
+| `SENDWERK_CHUNK_SIZE` | `5242880` | default chunk size in bytes |
+| `SENDWERK_SWEEP_SECONDS` | `300` | interval of the housekeeping pass |
+| `SENDWERK_ACCESS_CODE` | unset | gate for the page and the write endpoints |
+
+The test instance on our server runs with a chunk size of 1 MiB, because the
+reverse proxy in front of it refuses bodies above about 2 MB. On a host where the
+proxy allows more, the 5 MiB default is the right value.
 
 ## Licence
 

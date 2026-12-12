@@ -52,6 +52,20 @@ cargo build --release --target x86_64-unknown-linux-musl
 `~/bin/cc` ist ein Einzeiler auf `/data/cache/scratch/zig-x86_64-linux-0.14.1/zig`.
 Auf einem Rechner mit normalem Compiler braucht es das nicht.
 
+## Betrieb
+
+Der Dienst laeuft auf aim-node-02 als `sendwerk.service` unter dem Benutzer
+`www-data`, gebunden an 127.0.0.1:8093, Daten unter `/var/lib/sendwerk`.
+
+Erreichbar ist er unter `https://files.sebastianhochreiter.at/sendwerk/`, ueber
+dieselbe nginx-Instanz wie die Landingpage, mit `proxy_pass` auf 8093. Der
+Zugangscode steht in `/etc/systemd/system/sendwerk.service` und in
+`/data/cache/scratch/sendwerk-code.txt`.
+
+Die Stueckelgroesse ist dort auf 1 MiB gesetzt, weil das vorgeordnete
+Proxy-Paar alles ueber etwa 2 MB mit 413 abweist; 2 MB gingen noch durch, 3 MB
+nicht. Auf einem Host ohne diese Grenze bleibt der Standard von 5 MiB richtig.
+
 ## Naechste Schritte
 
 1. Aufraeum-Task fuer abgelaufene Transfers, dazu die Postgres-Variante des

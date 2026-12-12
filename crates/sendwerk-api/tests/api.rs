@@ -17,7 +17,7 @@ async fn app_at(database: &std::path::Path) -> (axum::Router, std::path::PathBuf
     let root = database.with_extension("chunks");
     let store = FileSystemChunked::new(&root).await.expect("store");
     let transfers = Store::open(database).expect("db");
-    let state = AppState::new(Arc::new(store), Arc::new(transfers));
+    let state = AppState::new(Arc::new(store), Arc::new(transfers), None, sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
     (router(state), root)
 }
 

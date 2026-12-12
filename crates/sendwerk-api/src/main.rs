@@ -13,7 +13,7 @@ async fn main() -> std::io::Result<()> {
         .init();
 
     let address = std::env::var("SENDWERK_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
-    let database = std::env::var("SENDWERK_DB").unwrap_or_else(|_| "data/sendwerk.sqlite".to_string());
+    let database = std::env::var("SENDWERK_DB").unwrap_or_else(|_| "data/transfers.db".to_string());
     if let Some(parent) = Path::new(&database).parent() {
         std::fs::create_dir_all(parent)?;
     }

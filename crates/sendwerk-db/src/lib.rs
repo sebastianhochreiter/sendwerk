@@ -65,6 +65,7 @@ pub trait TransferRepository: Send + Sync {
     fn insert(&self, transfer: &Transfer) -> Result<(), DbError>;
     fn update(&self, transfer: &Transfer) -> Result<(), DbError>;
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
+    fn list(&self) -> Result<Vec<Transfer>, DbError>;
     fn count(&self) -> Result<u64, DbError>;
 }
 
@@ -209,6 +210,18 @@ impl TransferRepository for Store {
         };
         let row: Row = serde_json::from_str(value.value())?;
         Ok(Some(row.into_transfer()?))
+    }
+
+    fn list(&self) -> Result<Vec<Transfer>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(TRANSFERS)?;
+        let mut out = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let row: Row = serde_json::from_str(value.value())?;
+            out.push(row.into_transfer()?);
+        }
+        Ok(out)
     }
 
     fn count(&self) -> Result<u64, DbError> {

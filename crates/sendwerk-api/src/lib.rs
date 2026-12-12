@@ -14,11 +14,13 @@
 //!   downloaded even if nothing has swept the table
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use std::collections::HashMap;
 use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, Validity,
     ValidityError,
@@ -30,30 +32,110 @@ use serde_json::json;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
+mod sweep;
+mod ui;
+
 #[derive(Clone)]
 pub struct AppState {
     transfers: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
+    access_code: Option<String>,
+    chunk_size: u64,
 }
 
 impl AppState {
-    pub fn new(store: Arc<dyn ChunkStore>, transfers: Arc<dyn TransferRepository>) -> Self {
-        Self { transfers, store }
+    pub fn new(
+        store: Arc<dyn ChunkStore>,
+        transfers: Arc<dyn TransferRepository>,
+        access_code: Option<String>,
+        chunk_size: u64,
+    ) -> Self {
+        Self {
+            transfers,
+            store,
+            access_code,
+            chunk_size,
+        }
+    }
+
+    /// Without a configured code every request is allowed, which is what a test
+    /// instance behind a private network wants. With a code, writes need either
+    /// the cookie or the `code` query parameter.
+    fn is_authorized(&self, headers: &HeaderMap, query: Option<&str>) -> bool {
+        let Some(expected) = self.access_code.as_deref() else {
+            return true;
+        };
+        if let Some(cookies) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+            for cookie in cookies.split(';') {
+                let cookie = cookie.trim();
+                if let Some(value) = cookie.strip_prefix("sendwerk_access=") {
+                    if value == expected {
+                        return true;
+                    }
+                }
+            }
+        }
+        query.is_some_and(|value| value == expected)
+    }
+}
+
+async fn require_access(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let from_query = request
+        .uri()
+        .query()
+        .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")));
+    if state.is_authorized(request.headers(), from_query) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "access_code_required", "message": "this instance needs an access code" })),
+        )
+            .into_response()
+    }
+}
+
+async fn index(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let provided = query.get("code").map(String::as_str);
+    if !state.is_authorized(&headers, provided) {
+        return ui::login().into_response();
+    }
+    match (&state.access_code, query.get("code")) {
+        (Some(expected), Some(entered)) if entered == expected => {
+            let cookie = format!(
+                "sendwerk_access={expected}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+            );
+            let mut response = ui::index().into_response();
+            if let Ok(value) = cookie.parse() {
+                response.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            response
+        }
+        _ => ui::index().into_response(),
     }
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
-        .route("/status", get(status))
+    let writes = Router::new()
         .route("/rest/transfer", post(create_transfer))
-        .route("/rest/transfer/{id}", get(get_transfer))
         .route("/rest/transfer/{id}/file", post(add_file))
         .route(
             "/rest/transfer/{id}/file/{file_id}/chunk/{index}",
             put(put_chunk),
         )
         .route("/rest/transfer/{id}/complete", post(complete))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_access));
+
+    Router::new()
+        .route("/", get(index))
+        .route("/status", get(status))
+        .route("/rest/transfer/{id}", get(get_transfer))
         .route("/download/{id}/{file_id}", get(download))
+        .merge(writes)
         .with_state(state)
 }
 
@@ -238,9 +320,7 @@ async fn add_file(
     Path(id): Path<TransferId>,
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
-    let chunk_size = body
-        .chunk_size
-        .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
+    let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
 
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
@@ -327,7 +407,27 @@ pub async fn serve(
     transfers: Arc<dyn TransferRepository>,
     address: &str,
 ) -> std::io::Result<()> {
-    let app = router(AppState::new(store, transfers));
+    let access_code = std::env::var("SENDWERK_ACCESS_CODE")
+        .ok()
+        .filter(|code| !code.trim().is_empty());
+    let sweep_seconds = std::env::var("SENDWERK_SWEEP_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(300);
+
+    sweep::spawn(
+        Arc::clone(&transfers),
+        Arc::clone(&store),
+        std::time::Duration::from_secs(sweep_seconds.max(5)),
+    );
+
+    let chunk_size = std::env::var("SENDWERK_CHUNK_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
+
+    let app = router(AppState::new(store, transfers, access_code, chunk_size));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await
