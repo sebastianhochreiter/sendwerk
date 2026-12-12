@@ -574,3 +574,92 @@ impl Store {
 }
 
 const MARKS: TableDefinition<&str, &str> = TableDefinition::new("marks");
+const NEWS: TableDefinition<&str, &str> = TableDefinition::new("news");
+
+/// One newsletter address and where its consent stands.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Subscriber {
+    pub email: String,
+    pub token: String,
+    /// "pending", "confirmed" or "out".
+    pub state: String,
+    pub at: i64,
+}
+
+impl Store {
+    /// Stores a pending address and returns the token that proves consent.
+    pub fn news_pending(&self, email: &str, token: &str, at: i64) -> Result<(), DbError> {
+        self.ensure_tables()?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(NEWS)?;
+            let existing = table
+                .get(email)?
+                .map(|value| serde_json::from_str::<Subscriber>(value.value()))
+                .transpose()?;
+            let state = match existing.as_ref().map(|entry| entry.state.as_str()) {
+                Some("confirmed") => "confirmed",
+                _ => "pending",
+            };
+            let record = Subscriber {
+                email: email.to_string(),
+                token: token.to_string(),
+                state: state.to_string(),
+                at,
+            };
+            table.insert(email, serde_json::to_string(&record)?.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Returns the address that belongs to a confirmation link.
+    pub fn news_by_token(&self, token: &str) -> Result<Option<Subscriber>, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(NEWS)?;
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let record: Subscriber = serde_json::from_str(value.value())?;
+            if record.token == token {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Moves an address to "confirmed" or "out".
+    pub fn news_set_state(&self, email: &str, state: &str) -> Result<(), DbError> {
+        self.ensure_tables()?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(NEWS)?;
+            let existing = table
+                .get(email)?
+                .map(|value| serde_json::from_str::<Subscriber>(value.value()))
+                .transpose()?;
+            if let Some(mut record) = existing {
+                record.state = state.to_string();
+                table.insert(email, serde_json::to_string(&record)?.as_str())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    /// How many addresses confirmed, for the admin page.
+    pub fn news_confirmed_count(&self) -> Result<usize, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(NEWS)?;
+        let mut count = 0;
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let record: Subscriber = serde_json::from_str(value.value())?;
+            if record.state == "confirmed" {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+}

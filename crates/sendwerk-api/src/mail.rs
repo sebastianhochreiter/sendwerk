@@ -58,6 +58,17 @@ impl MailerConfig {
         }
     }
 
+    /// The confirmation link for a newsletter signup.
+    #[must_use]
+    pub fn news_link(&self, token: &str, action: &str) -> String {
+        format!(
+            "{}/news/{}?t={}",
+            self.base_url.trim_end_matches('/'),
+            action,
+            token
+        )
+    }
+
     #[must_use]
     pub fn link(&self, transfer: &Transfer) -> String {
         format!(
@@ -253,4 +264,48 @@ pub async fn send_notice(
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Sends the double opt-in mail. Nothing is stored as confirmed before the
+/// recipient opens the link, which is what the consent wording promises.
+pub async fn send_news_confirmation(
+    config: &MailerConfig,
+    to: &str,
+    token: &str,
+) -> Result<(), String> {
+    let confirm = config.news_link(token, "confirm");
+    let stop = config.news_link(token, "unsubscribe");
+    let body = format!(
+        "Hallo,\n\n\
+         bitte bestätigen Sie, dass Sie den Sendwerk-Newsletter erhalten möchten:\n\n\
+         {confirm}\n\n\
+         Ohne Klick auf diesen Link tragen wir nichts ein, und die Adresse wird nicht verwendet.\n\n\
+         Abmelden können Sie sich jederzeit hier:\n{stop}\n\n\
+         Sendwerk\n"
+    );
+    deliver(config, to, "Bitte bestätigen: Sendwerk-Newsletter", body).await
+}
+
+/// Tells an address that it is off the list.
+pub async fn send_news_farewell(config: &MailerConfig, to: &str) -> Result<(), String> {
+    deliver(
+        config,
+        to,
+        "Ausgetragen: Sendwerk-Newsletter",
+        "Sie wurden aus dem Sendwerk-Newsletter ausgetragen. Es kommt nichts mehr.\n\nSendwerk\n".to_string(),
+    )
+    .await
+}
+
+async fn deliver(config: &MailerConfig, to: &str, subject: &str, body: String) -> Result<(), String> {
+    let from = config.from.parse().map_err(|e: lettre::address::AddressError| e.to_string())?;
+    let to = to.parse().map_err(|e: lettre::address::AddressError| e.to_string())?;
+    let message = Message::builder()
+        .from(from)
+        .to(to)
+        .subject(subject)
+        .header(lettre::message::header::ContentType::TEXT_PLAIN)
+        .body(body)
+        .map_err(|e| e.to_string())?;
+    config.transport().send(message).await.map(|_| ()).map_err(|e| e.to_string())
 }

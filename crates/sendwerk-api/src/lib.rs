@@ -54,6 +54,8 @@ pub struct AppState {
     /// this, one download per connection would each hold a chunk and a burst
     /// of downloads would multiply straight into memory use.
     read_slots: Arc<tokio::sync::Semaphore>,
+    /// Addresses that asked for the newsletter, with the minute they did.
+    news_seen: Arc<std::sync::Mutex<std::collections::HashMap<String, (u32, i64)>>>,
 }
 
 impl AppState {
@@ -75,6 +77,7 @@ impl AppState {
             auth_required,
             oidc: std::env::var("SENDWERK_OIDC_ISSUER").is_ok(),
             saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
+            news_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
                     .ok()
@@ -83,6 +86,22 @@ impl AppState {
                     .unwrap_or(8),
             )),
         }
+    }
+
+    /// Three subscription attempts per address per hour, counted in memory.
+    fn note_subscribe(&self, email: &str) -> bool {
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let mut seen = match self.news_seen.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let entry = seen.entry(email.to_string()).or_insert((0, now));
+        if now - entry.1 > 3600 {
+            *entry = (1, now);
+            return true;
+        }
+        entry.0 += 1;
+        entry.0 <= 3
     }
 
     /// Without a configured code every request is allowed, which is what a test
@@ -869,6 +888,171 @@ async fn admin_quota(
     redirect_with_cookie(&format!("{prefix}/admin"), "")
 }
 
+
+// --- newsletter -------------------------------------------------------------
+//
+// The landing page is static and lives on GitHub Pages, so the form cannot post
+// to werkmail directly: that endpoint sends no CORS headers. This route is a
+// thin, rate limited proxy that forwards one address and the consent wording.
+
+#[derive(Debug, Deserialize)]
+struct SubscribeForm {
+    email: String,
+    #[serde(default)]
+    consent_text: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    website: Option<String>,
+}
+
+fn allowed_origin(headers: &HeaderMap) -> Option<String> {
+    let origin = headers.get(header::ORIGIN)?.to_str().ok()?;
+    let allowed = std::env::var("SENDWERK_NEWS_ORIGINS").unwrap_or_else(|_| {
+        "https://sebastianhochreiter.github.io,http://127.0.0.1:8899,http://localhost:8899".into()
+    });
+    allowed
+        .split(',')
+        .map(str::trim)
+        .find(|entry| *entry == origin)
+        .map(str::to_string)
+}
+
+fn with_cors(mut response: Response, headers: &HeaderMap) -> Response {
+    if let Some(origin) = allowed_origin(headers) {
+        if let Ok(value) = origin.parse() {
+            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            if let Ok(value) = "content-type".parse() {
+                response
+                    .headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, value);
+            }
+            if let Ok(value) = "POST, OPTIONS".parse() {
+                response
+                    .headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_METHODS, value);
+            }
+        }
+    }
+    response
+}
+
+async fn news_preflight(headers: HeaderMap) -> Response {
+    with_cors(StatusCode::NO_CONTENT.into_response(), &headers)
+}
+
+async fn news_subscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SubscribeForm>,
+) -> Response {
+    let answer = |status: StatusCode, message: &str| {
+        with_cors((status, Json(json!({ "message": message }))).into_response(), &headers)
+    };
+
+    // A hidden field only a script fills. Silent success, so a bot learns nothing.
+    if body.website.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+        return answer(StatusCode::OK, "Bitte bestätigen Sie die Mail in Ihrem Postfach.");
+    }
+
+    let email = body.email.trim().to_lowercase();
+    let plausible = email.len() >= 6
+        && email.matches('@').count() == 1
+        && !email.contains(char::is_whitespace)
+        && email.split('@').nth(1).is_some_and(|domain| domain.contains('.'));
+    if !plausible {
+        return answer(StatusCode::BAD_REQUEST, "Bitte geben Sie eine gültige E-Mail-Adresse an.");
+    }
+
+    if !state.note_subscribe(email.as_str()) {
+        return answer(StatusCode::TOO_MANY_REQUESTS, "Zu viele Anfragen. Bitte später erneut.");
+    }
+
+    let Some(mailer) = state.mailer.clone() else {
+        return answer(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Der Versand ist gerade nicht eingerichtet. Bitte später erneut.",
+        );
+    };
+
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    if let Err(error) = state.db.news_pending(&email, &token, now) {
+        tracing::warn!(%error, "newsletter could not be stored");
+        return answer(StatusCode::INTERNAL_SERVER_ERROR, "Das hat nicht geklappt. Bitte später erneut.");
+    }
+
+    match mail::send_news_confirmation(&mailer, &email, &token).await {
+        Ok(()) => {
+            let _ = state.db.record_event("news.requested", "landing", &email);
+            answer(StatusCode::OK, "Bitte bestätigen Sie die Mail in Ihrem Postfach.")
+        }
+        Err(error) => {
+            tracing::warn!(%error, "newsletter confirmation mail failed");
+            answer(StatusCode::BAD_GATEWAY, "Das hat nicht geklappt. Bitte später erneut.")
+        }
+    }
+}
+
+/// The consent page behind the link in the confirmation mail.
+async fn news_confirm(State(state): State<AppState>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let Some(token) = query.get("t").map(String::as_str) else {
+        return news_page("Unbekannter Link", "Diesem Link fehlt die Kennung. Bitte fordern Sie die Mail erneut an.");
+    };
+
+    match state.db.news_by_token(token) {
+        Ok(Some(record)) => {
+            if state.db.news_set_state(&record.email, "confirmed").is_err() {
+                return news_page("Fehler", "Der Eintrag konnte nicht gespeichert werden. Bitte später erneut.");
+            }
+            let _ = state.db.record_event("news.confirmed", "landing", &record.email);
+            news_page(
+                "Eingetragen",
+                "Danke, Ihre Anmeldung ist bestätigt. Sie hören von uns, wenn es etwas zu berichten gibt, und sonst nicht.",
+            )
+        }
+        Ok(None) => news_page("Unbekannter Link", "Dieser Link ist nicht mehr gültig. Bitte melden Sie sich erneut an."),
+        Err(_) => news_page("Fehler", "Der Eintrag konnte nicht gelesen werden. Bitte später erneut."),
+    }
+}
+
+/// One click out, no questions asked.
+async fn news_unsubscribe(State(state): State<AppState>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let Some(token) = query.get("t").map(String::as_str) else {
+        return news_page("Unbekannter Link", "Diesem Link fehlt die Kennung.");
+    };
+
+    match state.db.news_by_token(token) {
+        Ok(Some(record)) => {
+            let _ = state.db.news_set_state(&record.email, "out");
+            let _ = state.db.record_event("news.unsubscribed", "landing", &record.email);
+            if let Some(mailer) = state.mailer.clone() {
+                let address = record.email.clone();
+                tokio::spawn(async move {
+                    let _ = mail::send_news_farewell(&mailer, &address).await;
+                });
+            }
+            news_page("Ausgetragen", "Ihre Adresse ist entfernt. Es kommt nichts mehr.")
+        }
+        Ok(None) => news_page("Unbekannter Link", "Dieser Link ist nicht mehr gültig."),
+        Err(_) => news_page("Fehler", "Der Eintrag konnte nicht gelesen werden."),
+    }
+}
+
+fn news_page(title: &str, message: &str) -> Response {
+    html(format!(
+        r#"<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Sendwerk</title>
+<style>
+body{{margin:0;background:#f5f6f8;color:#151a1f;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
+main{{max-width:560px;margin:12vh auto;padding:36px;background:#fff;border:1px solid #e2e6eb;border-radius:16px}}
+h1{{font-size:24px;margin:0 0 12px}}p{{margin:0 0 18px;color:#5c6673}}
+a{{display:inline-block;padding:11px 16px;border-radius:10px;background:#0e4a3a;color:#fff;text-decoration:none;font-weight:600}}
+</style></head><body><main><h1>{title}</h1><p>{message}</p><a href="/">Zur Startseite</a></main></body></html>"#
+    ))
+}
+
 fn html(body: String) -> Response {
     Html(body).into_response()
 }
@@ -914,6 +1098,9 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", post(login_submit))
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))
+        .route("/news/subscribe", post(news_subscribe).options(news_preflight))
+        .route("/news/confirm", get(news_confirm))
+        .route("/news/unsubscribe", get(news_unsubscribe))
         .route("/my", get(my_page))
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))
