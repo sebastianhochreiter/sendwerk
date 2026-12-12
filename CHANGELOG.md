@@ -17,6 +17,17 @@ state, because there were no releases before it.
 - `README.md` gained "Where it runs": which platforms work with systemd, which
   with the image, and which do not work at all (App Platform, serverless, arm64)
 
+### Fixed
+
+- uploads over 2 MB failed with 413. axum refuses bodies larger than 2 MB unless
+  the limit is raised, and a chunk is 5 MB by default, so the browser and the
+  REST client both lost every chunk past the second megabyte while the API kept
+  handing out 5 MB chunks. The limit now follows the configured chunk size. A
+  test uploads a full size chunk so this cannot come back.
+- SIGTERM dropped every open connection at once. A stop during a download began
+  the file again from zero. The server now finishes what is in flight, and leaves
+  after `SENDWERK_SHUTDOWN_GRACE` seconds (20 by default) no matter what.
+
 ## Unreleased
 
 ### Added

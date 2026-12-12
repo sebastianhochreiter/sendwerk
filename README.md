@@ -185,6 +185,7 @@ which is fine for a test on 127.0.0.1 and wrong for the internet.
 | `SENDWERK_CHUNK_SIZE` | `5242880` | chunk size in bytes, must fit the proxy body limit |
 | `SENDWERK_SWEEP_SECONDS` | `300` | interval of the housekeeping pass |
 | `SENDWERK_READ_SLOTS` | `8` | chunks held in memory at once across all downloads |
+| `SENDWERK_SHUTDOWN_GRACE` | `20` | seconds a stop may take to finish open connections before the process leaves |
 | `SENDWERK_BASE_URL` | unset | public address with prefix, used for links in mail and on the newsletter pages |
 | `SENDWERK_AUTH_REQUIRED` | unset | sign in mandatory for uploads |
 | `SENDWERK_ACCESS_CODE` | unset | shared code instead of, or before, an account |

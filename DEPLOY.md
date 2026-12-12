@@ -30,6 +30,11 @@ transfers and sessions. Without it every restart starts an empty instance. With
 `SENDWERK_S3_*` set, the chunks go to the bucket and the volume carries only that
 one file.
 
+On a stop, `docker stop` sends SIGTERM and the process finishes the downloads that
+are still running, up to `SENDWERK_SHUTDOWN_GRACE` seconds (20 by default). Give
+the container a `stop_grace_period` above that value, as `compose.yaml` does, or
+docker kills it mid transfer.
+
 Behind a reverse proxy, keep the paths as they are and do not strip the prefix;
 `SENDWERK_BASE_URL` must match the address users see, or the links in the mail
 and the newsletter pages point at the wrong place.

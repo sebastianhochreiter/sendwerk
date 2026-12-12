@@ -269,6 +269,85 @@ async fn a_premature_complete_answers_409_and_keeps_the_transfer_uploadable() {
 }
 
 #[tokio::test]
+async fn a_chunk_of_the_default_size_gets_through_the_body_limit() {
+    // axum refuses bodies over 2 MB unless the limit is raised, and the default
+    // chunk size is 5 MB. The grid and the body limit have to agree, otherwise
+    // every upload past two megabytes dies as 413 while the API still hands out
+    // five megabyte chunks.
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "big.bin", "size": 2 * sendwerk_core::chunk::DEFAULT_CHUNK_SIZE }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    assert_eq!(
+        file["chunk_size"],
+        json!(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE)
+    );
+
+    let chunk = vec![7u8; sendwerk_core::chunk::DEFAULT_CHUNK_SIZE as usize];
+    let (status, _) = send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            &chunk,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "a full chunk is accepted");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+// Regression: axum refuses bodies over 2 MB unless the limit is raised, and a
+// chunk is 5 MB by default. Every upload past the second megabyte died as 413
+// while the API kept handing out 5 MB chunks.
+#[tokio::test]
+async fn a_chunk_of_the_default_size_is_accepted() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let chunk = sendwerk_core::chunk::DEFAULT_CHUNK_SIZE;
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "big.bin", "size": chunk * 2 }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        file["chunk_size"].as_u64(),
+        Some(chunk),
+        "server hands out its default"
+    );
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+
+    let payload = vec![7u8; chunk as usize];
+    let (status, _) = send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            &payload,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "a full size chunk must fit the body limit"
+    );
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
 async fn a_chunk_of_the_wrong_length_is_refused() {
     let (app, root) = app().await;
     let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;

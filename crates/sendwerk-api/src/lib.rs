@@ -15,7 +15,7 @@
 
 use axum::Form;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -1324,6 +1324,14 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/transfers", get(list_mine))
         .route("/rest/transfer/{id}", delete(delete_transfer))
         .merge(writes)
+        // axum refuses any body over 2 MB by default, and a chunk is 5 MB unless
+        // the operator changed it. Without this every upload past the second
+        // megabyte died as 413 in the browser and in the REST client alike, while
+        // the API kept handing out 5 MB chunks. The limit follows the chunk size
+        // plus a megabyte of slack for the small forms.
+        .layer(DefaultBodyLimit::max(
+            state.chunk_size.saturating_add(1024 * 1024) as usize,
+        ))
         .with_state(state)
 }
 
@@ -1875,7 +1883,58 @@ pub async fn serve(
     ));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
-    axum::serve(listener, app).await
+
+    // systemd and `docker stop` both send SIGTERM and then wait. Without this the
+    // process drops every open connection at once: a download starts again from
+    // the beginning and an upload loses the chunk it was in the middle of.
+    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+    let grace = std::env::var("SENDWERK_SHUTDOWN_GRACE")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(20);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+        // A streamed download can hold its connection for minutes. After the
+        // deadline the process leaves anyway; the client resumes, which is
+        // cheaper than a unit that never stops.
+        tokio::time::sleep(std::time::Duration::from_secs(grace)).await;
+        tracing::warn!("shutdown deadline of {grace}s reached, leaving now");
+        std::process::exit(0);
+    });
+
+    let mut finished = stop_rx.clone();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            if *finished.borrow() {
+                return;
+            }
+            let _ = finished.changed().await;
+        })
+        .await
+}
+
+/// SIGTERM from systemd or a container runtime, SIGINT from a terminal.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => tracing::info!("SIGTERM, finishing what is in flight"),
+                    _ = tokio::signal::ctrl_c() => tracing::info!("interrupt, finishing what is in flight"),
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Chunks go to object storage when it is configured, otherwise to the disk.

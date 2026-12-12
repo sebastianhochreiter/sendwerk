@@ -12,6 +12,9 @@ services:
     image: ghcr.io/sebastianhochreiter/sendwerk:v0.1.1
     # build: .   # uncomment to build from this checkout instead of pulling
     restart: unless-stopped
+    # Longer than SENDWERK_SHUTDOWN_GRACE, or docker kills the process before it
+    # has finished the downloads that are still running.
+    stop_grace_period: 30s
     ports:
       - "8080:8080"
     environment:
