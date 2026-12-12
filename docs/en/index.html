@@ -476,13 +476,22 @@
           website: form.website.value
         })
       })
-        .then(function (response) { return response.json().then(function (body) { return { ok: response.ok, body: body }; }); })
+        .then(function (response) { return response.json().catch(function () { return {}; }).then(function (body) { return { ok: response.ok, status: response.status, body: body }; }); })
         .then(function (result) {
+          // The API answers in German; this page speaks by status code instead.
           if (result.ok) {
-            say(result.body.message || 'Please confirm the mail in your inbox.', true);
+            say('Please confirm the mail in your inbox.', true);
             form.reset();
+            return;
+          }
+          if (result.status === 400) {
+            say('Please enter a valid email address.', false);
+          } else if (result.status === 429) {
+            say('Too many requests. Please try again later.', false);
+          } else if (result.status === 503) {
+            say('Sending is not set up right now. Please try again later.', false);
           } else {
-            say(result.body.message || 'That did not work. Please try again later.', false);
+            say('That did not work. Please try again later.', false);
           }
         })
         .catch(function () {
