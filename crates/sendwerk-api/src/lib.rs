@@ -198,26 +198,44 @@ async fn index(
     if !state.is_authorized(&headers, provided) {
         return with_lang_cookie(html(ui::login_page(&copy)), &lang, &headers);
     }
-    if state.auth_required && auth::current_user(&state.db, &headers).await.is_none() {
-        return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
-    }
-
-    let page = Html(ui::upload_page(&copy)).into_response();
-    let page = with_lang_cookie(page, &lang, &headers);
-
-    match (&state.access_code, query.get("code")) {
+    // The cookie for a correct code has to be set before the redirect to the
+    // login page, otherwise the code is forgotten the moment a sign in is
+    // required and the visitor has to type it twice.
+    let granted = match (&state.access_code, query.get("code")) {
         (Some(expected), Some(entered)) if entered == expected => {
-            let cookie = format!(
-                "sendwerk_access={expected}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
-            );
-            let mut page = page;
-            if let Ok(value) = cookie.parse() {
-                page.headers_mut().append(header::SET_COOKIE, value);
-            }
-            page
+            let secure = if auth::is_https(&headers) {
+                "; Secure"
+            } else {
+                ""
+            };
+            Some(format!(
+                "sendwerk_access={expected}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}"
+            ))
         }
-        _ => page,
+        _ => None,
+    };
+
+    if state.auth_required && auth::current_user(&state.db, &headers).await.is_none() {
+        let mut response = redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
+        if let Some(cookie) = granted
+            && let Ok(value) = cookie.parse()
+        {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+        return response;
     }
+
+    let mut page = with_lang_cookie(
+        Html(ui::upload_page(&copy)).into_response(),
+        &lang,
+        &headers,
+    );
+    if let Some(cookie) = granted
+        && let Ok(value) = cookie.parse()
+    {
+        page.headers_mut().append(header::SET_COOKIE, value);
+    }
+    page
 }
 
 /// The page a recipient opens. It carries no secrets, so it works without the
@@ -581,7 +599,11 @@ fn redirect_with_cookie(location: &str, cookie: &str) -> Response {
     if let Ok(value) = location.parse() {
         response.headers_mut().insert(header::LOCATION, value);
     }
-    if let Ok(value) = cookie.parse() {
+    // An empty value used to travel as an empty Set-Cookie header, which is
+    // noise every proxy and every reviewer asks about.
+    if !cookie.is_empty()
+        && let Ok(value) = cookie.parse()
+    {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     response
