@@ -5,7 +5,7 @@ hier steht, was laeuft, was fehlt und was als naechstes dran ist.
 
 ## Was heute laeuft
 
-`cargo test` laeuft gruen durch, sechsundvierzig Tests, verteilt auf vier Crates:
+`cargo test` laeuft gruen durch, einundsechzig Tests, verteilt auf vier Crates:
 
 - `sendwerk-core`: Rechnung der Chunk-Grenzen, Zustandsmaschine der Transfers,
   Ablauf, Download-Limits, SHA-256 ueber die gespeicherten Bytes

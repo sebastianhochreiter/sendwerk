@@ -286,7 +286,7 @@
       <div class="gcard">
         <p class="num">03 · Auditable</p>
         <h3>Code you can read</h3>
-        <p>About 5,500 lines of Rust, split into domain, storage, database and HTTP. Plus 56 tests, a SECURITY.md, Dependabot and CI. If you want to, you read all of it in one evening.</p>
+        <p>About 5,500 lines of Rust, split into domain, storage, database and HTTP. Plus 61 tests, a SECURITY.md, Dependabot and CI. If you want to, you read all of it in one evening.</p>
       </div>
     </div>
   </div>
@@ -356,7 +356,7 @@
     <h2>Honest state</h2>
     <p class="sub">Sendwerk runs on a test instance but is not version 1.0 yet. What is listed here is tested, not planned.</p>
     <div class="panel">
-      <div class="row"><span class="tag done">done</span><p style="margin:0">Upload with resume, streamed download, ZIP, mail with link, accounts with Argon2id, My transfers, administration with quotas and blocks, S3 or disk, cleanup job, German and English, 56 tests.</p></div>
+      <div class="row"><span class="tag done">done</span><p style="margin:0">Upload with resume, streamed download, ZIP, mail with link, accounts with Argon2id, My transfers, administration with quotas and blocks, S3 or disk, cleanup job, German and English, 61 tests.</p></div>
       <div class="row"><span class="tag next">next</span><p style="margin:0">SAML and OIDC for universities, encryption in the browser, vouchers for guest uploads, public release of the source.</p></div>
       <div class="row"><span class="tag next">later</span><p style="margin:0">Multi tenancy, load tests beyond 10 GB per file, packages for Debian and containers.</p></div>
     </div>
@@ -466,7 +466,7 @@
       button.disabled = true;
       say('Sending ...', true);
 
-      fetch('https://files.sebastianhochreiter.at/sendwerk/news/subscribe', {
+      fetch('https://files.sebastianhochreiter.at/sendwerk/news/subscribe?lang=en', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -478,13 +478,17 @@
       })
         .then(function (response) { return response.json().catch(function () { return {}; }).then(function (body) { return { ok: response.ok, status: response.status, body: body }; }); })
         .then(function (result) {
-          // The API answers in German; this page speaks by status code instead.
+          // The form asks for ?lang=en, so the server answers in English. The
+          // fallbacks only matter if that answer ever goes missing.
+          var answer = result.body && result.body.message;
           if (result.ok) {
-            say('Please confirm the mail in your inbox.', true);
+            say(answer || 'Please confirm the mail in your inbox.', true);
             form.reset();
             return;
           }
-          if (result.status === 400) {
+          if (answer) {
+            say(answer, false);
+          } else if (result.status === 400) {
             say('Please enter a valid email address.', false);
           } else if (result.status === 429) {
             say('Too many requests. Please try again later.', false);

@@ -422,6 +422,10 @@ impl Store {
             let _ = write.open_table(SESSIONS)?;
             let _ = write.open_table(EVENTS)?;
             let _ = write.open_table(MARKS)?;
+            // Without this the table only exists once someone has subscribed, and
+            // the first click on a stale confirm or unsubscribe link reports a read
+            // error instead of "unknown link".
+            let _ = write.open_table(NEWS)?;
         }
         write.commit()?;
         Ok(())

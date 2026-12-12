@@ -28,6 +28,72 @@ async fn app_at(database: &std::path::Path) -> (axum::Router, std::path::PathBuf
     (router(state), root)
 }
 
+/// The landing page posts `?lang=en` from its English version. Every sentence
+/// the newsletter hands back has to follow that, including the ones in error
+/// cases that never reach the mail server.
+#[tokio::test]
+async fn the_newsletter_answers_in_the_language_of_the_link() {
+    let (app, root) = app().await;
+
+    let (status, body) = send(
+        &app,
+        post_json("/news/subscribe?lang=en", json!({ "email": "nope" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], "Please enter a valid email address.");
+
+    let (status, body) = send(
+        &app,
+        post_json("/news/subscribe", json!({ "email": "nope" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        "Bitte geben Sie eine gültige E-Mail-Adresse an."
+    );
+
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// The page behind the confirmation link has no stored language, it takes it
+/// from the link the mail carried.
+#[tokio::test]
+async fn the_confirm_page_follows_the_language_in_the_link() {
+    let (app, root) = app().await;
+
+    for (uri, want_lang, want_title) in [
+        ("/news/confirm?t=unbekannt&lang=en", "en", "Unknown link"),
+        ("/news/confirm?t=unbekannt", "de", "Unbekannter Link"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let page = String::from_utf8(bytes.to_vec()).expect("utf8");
+        assert!(
+            page.contains(&format!(r#"<html lang="{want_lang}">"#)),
+            "wrong lang attribute in {page}"
+        );
+        assert!(page.contains(want_title), "missing title in {page}");
+        assert!(
+            page.contains("href=\"/\""),
+            "the home link should fall back to / without a base url: {page}"
+        );
+    }
+
+    std::fs::remove_dir_all(root).ok();
+}
+
 async fn app() -> (axum::Router, std::path::PathBuf) {
     let database = std::env::temp_dir().join(format!("sendwerk-api-{}", uuid::Uuid::new_v4()));
     app_at(&database).await

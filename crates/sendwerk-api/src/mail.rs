@@ -58,14 +58,17 @@ impl MailerConfig {
         }
     }
 
-    /// The confirmation link for a newsletter signup.
+    /// The confirmation link for a newsletter signup. The language travels in
+    /// the link, so the page behind it answers in the language the subscriber
+    /// signed up in, without storing that language next to the address.
     #[must_use]
-    pub fn news_link(&self, token: &str, action: &str) -> String {
+    pub fn news_link(&self, token: &str, action: &str, lang: Lang) -> String {
         format!(
-            "{}/news/{}?t={}",
+            "{}/news/{}?t={}&lang={}",
             self.base_url.trim_end_matches('/'),
             action,
-            token
+            token,
+            lang.code()
         )
     }
 
@@ -89,6 +92,15 @@ impl Lang {
     #[must_use]
     pub fn parse(value: &str) -> Self {
         if value == "en" { Self::En } else { Self::De }
+    }
+
+    /// The code used in links and query parameters.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::De => "de",
+            Self::En => "en",
+        }
     }
 }
 
@@ -268,34 +280,65 @@ pub async fn send_notice(
 
 /// Sends the double opt-in mail. Nothing is stored as confirmed before the
 /// recipient opens the link, which is what the consent wording promises.
+/// Subject and body of the confirmation mail. Separate from sending it, so the
+/// wording can be checked without an SMTP server.
+#[must_use]
+pub fn news_confirmation_text(
+    config: &MailerConfig,
+    token: &str,
+    lang: Lang,
+) -> (&'static str, String) {
+    let confirm = config.news_link(token, "confirm", lang);
+    let stop = config.news_link(token, "unsubscribe", lang);
+    match lang {
+        Lang::De => (
+            "Bitte bestätigen: Sendwerk-Newsletter",
+            format!(
+                "Hallo,\n\n\
+                 bitte bestätigen Sie, dass Sie den Sendwerk-Newsletter erhalten möchten:\n\n\
+                 {confirm}\n\n\
+                 Ohne Klick auf diesen Link tragen wir nichts ein, und die Adresse wird nicht verwendet.\n\n\
+                 Abmelden können Sie sich jederzeit hier:\n{stop}\n\n\
+                 Sendwerk\n"
+            ),
+        ),
+        Lang::En => (
+            "Please confirm: Sendwerk newsletter",
+            format!(
+                "Hello,\n\n\
+                 please confirm that you want to receive the Sendwerk newsletter:\n\n\
+                 {confirm}\n\n\
+                 Without a click on that link we store nothing and the address is not used.\n\n\
+                 You can unsubscribe at any time here:\n{stop}\n\n\
+                 Sendwerk\n"
+            ),
+        ),
+    }
+}
+
 pub async fn send_news_confirmation(
     config: &MailerConfig,
     to: &str,
     token: &str,
+    lang: Lang,
 ) -> Result<(), String> {
-    let confirm = config.news_link(token, "confirm");
-    let stop = config.news_link(token, "unsubscribe");
-    let body = format!(
-        "Hallo,\n\n\
-         bitte bestätigen Sie, dass Sie den Sendwerk-Newsletter erhalten möchten:\n\n\
-         {confirm}\n\n\
-         Ohne Klick auf diesen Link tragen wir nichts ein, und die Adresse wird nicht verwendet.\n\n\
-         Abmelden können Sie sich jederzeit hier:\n{stop}\n\n\
-         Sendwerk\n"
-    );
-    deliver(config, to, "Bitte bestätigen: Sendwerk-Newsletter", body).await
+    let (subject, body) = news_confirmation_text(config, token, lang);
+    deliver(config, to, subject, body).await
 }
 
 /// Tells an address that it is off the list.
-pub async fn send_news_farewell(config: &MailerConfig, to: &str) -> Result<(), String> {
-    deliver(
-        config,
-        to,
-        "Ausgetragen: Sendwerk-Newsletter",
-        "Sie wurden aus dem Sendwerk-Newsletter ausgetragen. Es kommt nichts mehr.\n\nSendwerk\n"
-            .to_string(),
-    )
-    .await
+pub async fn send_news_farewell(config: &MailerConfig, to: &str, lang: Lang) -> Result<(), String> {
+    let (subject, body) = match lang {
+        Lang::De => (
+            "Ausgetragen: Sendwerk-Newsletter",
+            "Sie wurden aus dem Sendwerk-Newsletter ausgetragen. Es kommt nichts mehr.\n\nSendwerk\n",
+        ),
+        Lang::En => (
+            "Unsubscribed: Sendwerk newsletter",
+            "You have been removed from the Sendwerk newsletter. Nothing more will arrive.\n\nSendwerk\n",
+        ),
+    };
+    deliver(config, to, subject, body.to_string()).await
 }
 
 async fn deliver(
@@ -324,4 +367,60 @@ async fn deliver(
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> MailerConfig {
+        MailerConfig {
+            host: "127.0.0.1".into(),
+            port: 587,
+            username: "u".into(),
+            password: "p".into(),
+            from: "sendwerk@example.org".into(),
+            from_name: "Sendwerk".into(),
+            base_url: "https://files.example.org/sendwerk".into(),
+        }
+    }
+
+    /// The language has to travel in the link, otherwise the page behind it
+    /// cannot know which language the subscriber signed up in.
+    #[test]
+    fn newsletter_links_carry_the_language() {
+        let link = config().news_link("abc", "confirm", Lang::En);
+        assert_eq!(
+            link,
+            "https://files.example.org/sendwerk/news/confirm?t=abc&lang=en"
+        );
+        let link = config().news_link("abc", "unsubscribe", Lang::De);
+        assert_eq!(
+            link,
+            "https://files.example.org/sendwerk/news/unsubscribe?t=abc&lang=de"
+        );
+    }
+
+    /// The mail itself has to be in the same language as the link it carries.
+    #[test]
+    fn the_confirmation_mail_is_written_in_the_language_of_the_link() {
+        let (subject, body) = news_confirmation_text(&config(), "abc", Lang::En);
+        assert_eq!(subject, "Please confirm: Sendwerk newsletter");
+        assert!(body.contains("please confirm that you want to receive"));
+        assert!(body.contains("news/confirm?t=abc&lang=en"));
+        assert!(body.contains("news/unsubscribe?t=abc&lang=en"));
+        assert!(!body.contains("bestätigen"));
+
+        let (subject, body) = news_confirmation_text(&config(), "abc", Lang::De);
+        assert_eq!(subject, "Bitte bestätigen: Sendwerk-Newsletter");
+        assert!(body.contains("news/confirm?t=abc&lang=de"));
+    }
+
+    #[test]
+    fn only_en_is_english() {
+        assert_eq!(Lang::parse("en").code(), "en");
+        assert_eq!(Lang::parse("de").code(), "de");
+        assert_eq!(Lang::parse("fr").code(), "de");
+        assert_eq!(Lang::parse("").code(), "de");
+    }
 }
