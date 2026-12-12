@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sendwerk · Dateitransfer zum Selbstbetrieb, ein Binary, kein PHP</title>
 <meta name="description" content="Sendwerk ist ein Dateitransfer in Rust: ein statisches Binary, gestreamte Downloads, Speicher auf eigener Platte oder in S3, Quellcode auditierbar. Für Hochschulen, Vereine und Betriebe, die ihre Dateien nicht aus der Hand geben wollen.">
+<link rel="alternate" hreflang="de" href="https://sebastianhochreiter.github.io/sendwerk/">
+<link rel="alternate" hreflang="en" href="https://sebastianhochreiter.github.io/sendwerk/en/">
+<link rel="alternate" hreflang="x-default" href="https://sebastianhochreiter.github.io/sendwerk/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4a3a'/%3E%3Cpath d='M9 11h14l-5 5 5 5H9z' fill='white'/%3E%3C/svg%3E">
 <style>
   :root{
@@ -32,6 +35,7 @@
   .top-actions a{color:#fff;text-decoration:none;font-size:15px;padding:10px 14px;border-radius:9px}
   .top-actions a.solid{background:var(--green);border:1px solid rgba(255,255,255,.18)}
   .top-actions a.line{border:1px solid rgba(255,255,255,.35)}
+  .top-actions a.lang{border:1px solid rgba(255,255,255,.35);font-weight:650;letter-spacing:.06em;text-transform:uppercase;font-size:13px}
 
   .hero-middle{position:relative;z-index:2;flex:1;display:grid;place-items:center;padding:18px 0 34px}
   .upload{width:min(580px,100%);background:#fff;border-radius:18px;padding:24px 26px 18px;color:var(--ink);box-shadow:0 30px 80px rgba(3,20,35,.35)}
@@ -199,6 +203,7 @@
         Sendwerk
       </a>
       <div class="top-actions">
+        <a class="lang" href="en/" hreflang="en" lang="en">EN</a>
         <a class="line" href="#vergleich">Vergleich</a>
         <a class="solid" href="#newsletter">Newsletter</a>
       </div>
@@ -430,6 +435,7 @@
   <div class="wrap">
     <span>Sendwerk · AGPL-3.0 · gebaut in Wien</span>
     <span>Kein Tracking, keine externen Schriften, keine Werbe-Cookies</span>
+    <span><a href="en/" hreflang="en" lang="en">English</a></span>
   </div>
 </footer>
 
