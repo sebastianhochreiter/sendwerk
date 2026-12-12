@@ -125,6 +125,11 @@ pub fn spawn(
                 Err(error) => tracing::warn!(%error, "sweep failed"),
             }
             remind_expiring(&db, repository.as_ref(), &mailer).await;
+            match db.purge_expired_sessions(now.unix_timestamp()) {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(sessions = count, "expired sessions removed"),
+                Err(error) => tracing::warn!(%error, "purging sessions failed"),
+            }
         }
     })
 }

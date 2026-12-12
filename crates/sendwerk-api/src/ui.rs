@@ -313,6 +313,16 @@ pub struct Copy {
     pub resume_hint: &'static str,
     pub resume_continue: &'static str,
     pub resume_discard: &'static str,
+    pub err_bad_credentials: &'static str,
+    pub err_no_password: &'static str,
+    pub err_session: &'static str,
+    pub err_register_invalid: &'static str,
+    pub err_email_taken: &'static str,
+    pub err_hash: &'static str,
+    pub err_account: &'static str,
+    pub err_too_many: &'static str,
+    pub provider_title: &'static str,
+    pub provider_text: &'static str,
 }
 
 pub fn copy_for(lang: &str) -> Copy {
@@ -354,6 +364,16 @@ pub fn copy_for(lang: &str) -> Copy {
             resume_hint: "Choose the same files again, only the missing parts are sent.",
             resume_continue: "Continue",
             resume_discard: "Discard",
+            err_bad_credentials: "The address or the password is wrong.",
+            err_no_password: "This account has no password. Please sign in through the identity provider.",
+            err_session: "The sign in could not be stored. Please try again.",
+            err_register_invalid: "Please enter a valid address and a password of at least 10 characters.",
+            err_email_taken: "This address already has an account.",
+            err_hash: "The password could not be stored.",
+            err_account: "The account could not be created.",
+            err_too_many: "Too many attempts. Please try again in {n} minutes.",
+            provider_title: "Identity provider not ready",
+            provider_text: "Signing in through SAML or OIDC is not finished yet. Please sign in with an address and a password, or ask the operator of this instance.",
         }
     } else {
         Copy {
@@ -368,7 +388,7 @@ pub fn copy_for(lang: &str) -> Copy {
             limit: "Downloads",
             unlimited: "unbegrenzt",
             send: "Transfer erstellen",
-            done_text: "Transfer bereit. Der Link funktioniert fuer die Empfaenger.",
+            done_text: "Transfer bereit. Der Link funktioniert für die Empfänger.",
             copy: "Kopieren",
             copied: "Kopiert",
             open: "Download-Seite öffnen",
@@ -393,6 +413,16 @@ pub fn copy_for(lang: &str) -> Copy {
             resume_hint: "Wählen Sie dieselben Dateien erneut, gesendet wird nur was fehlt.",
             resume_continue: "Fortsetzen",
             resume_discard: "Verwerfen",
+            err_bad_credentials: "E-Mail oder Passwort ist falsch.",
+            err_no_password: "Für dieses Konto gibt es kein Passwort. Bitte über den Identity Provider anmelden.",
+            err_session: "Die Anmeldung konnte nicht gespeichert werden.",
+            err_register_invalid: "Bitte eine gültige Adresse und ein Passwort mit mindestens 10 Zeichen.",
+            err_email_taken: "Für diese Adresse gibt es schon ein Konto.",
+            err_hash: "Das Passwort konnte nicht gesichert werden.",
+            err_account: "Das Konto konnte nicht angelegt werden.",
+            err_too_many: "Zu viele Versuche. Bitte in {n} Minuten erneut.",
+            provider_title: "Anmeldedienst noch nicht fertig",
+            provider_text: "Die Anmeldung über SAML oder OIDC ist noch nicht fertig. Bitte melden Sie sich mit Adresse und Passwort an, oder fragen Sie den Betreiber dieser Instanz.",
         }
     }
 }

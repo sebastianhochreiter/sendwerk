@@ -5,9 +5,10 @@
 //! * an address and a password, hashed with Argon2id, never stored in clear
 //! * an identity provider, which is handled in `oidc.rs` and `saml.rs`
 //!
-//! A session is a random token in an HttpOnly cookie, stored in the same
-//! embedded database as everything else. Tokens are 32 bytes from the operating
-//! system and are compared as strings; there is nothing to guess.
+//! A session is a random token in an HttpOnly cookie. Only its SHA-256 hash is
+//! stored in the embedded database, so a copy of the database file does not hand
+//! out working sessions. Tokens are 32 bytes from the operating system; there is
+//! nothing to guess.
 
 use argon2::Argon2;
 use argon2::password_hash::{
@@ -18,11 +19,118 @@ use axum::http::header;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use sendwerk_db::{Store, User};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
 
 pub const SESSION_COOKIE: &str = "sendwerk_session";
 const SESSION_DAYS: i64 = 30;
+
+/// How many sign in attempts one network may make, and in which window. Ten in
+/// fifteen minutes leaves room for typos and a shared office line, and makes
+/// guessing a password pointless.
+pub const LOGIN_LIMIT: u32 = 10;
+pub const LOGIN_WINDOW_SECONDS: i64 = 900;
+
+/// Attempts are counted per network block, never per address: a client with
+/// rotating IPv6 privacy addresses would otherwise get a fresh allowance per
+/// connection, which is the same as no limit at all.
+pub struct LoginLimiter {
+    seen: Mutex<HashMap<String, (u32, i64)>>,
+}
+
+impl Default for LoginLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoginLimiter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            seen: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// `Ok` while the block may try, `Err(seconds)` once it may not.
+    pub fn check(&self, block: &str, now: i64) -> Result<(), i64> {
+        let mut seen = match self.seen.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // A map that only ever grows is a slow memory leak under a spray of
+        // addresses, so drop what has run out before adding another key.
+        if seen.len() > 10_000 {
+            seen.retain(|_, (_, start)| now - *start < LOGIN_WINDOW_SECONDS);
+        }
+        let entry = seen.entry(block.to_string()).or_insert((0, now));
+        if now - entry.1 >= LOGIN_WINDOW_SECONDS {
+            *entry = (1, now);
+            return Ok(());
+        }
+        entry.0 += 1;
+        if entry.0 > LOGIN_LIMIT {
+            return Err((entry.1 + LOGIN_WINDOW_SECONDS - now).max(1));
+        }
+        Ok(())
+    }
+
+    /// A successful sign in clears the count, so one typo does not sit on the
+    /// account for a quarter of an hour.
+    pub fn forget(&self, block: &str) {
+        let mut seen = match self.seen.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        seen.remove(block);
+    }
+}
+
+/// The address the request really came from. The proxy in front of us overwrites
+/// both headers, so neither can be set by the client. The first
+/// `X-Forwarded-For` value would be client supplied, which is why it is the last
+/// one that counts.
+#[must_use]
+pub fn client_ip(headers: &HeaderMap) -> Option<String> {
+    if let Some(value) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.split(',').next_back())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// IPv4 keeps its first three bytes, IPv6 its first four groups. IPv4 mapped
+/// IPv6 falls back to the IPv4 rule, otherwise the same client would count twice.
+#[must_use]
+pub fn net_block(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => v4_block(address),
+        Ok(std::net::IpAddr::V6(address)) => match address.to_ipv4_mapped() {
+            Some(mapped) => v4_block(mapped),
+            None => {
+                let group = address.segments();
+                format!(
+                    "{:x}:{:x}:{:x}:{:x}::/64",
+                    group[0], group[1], group[2], group[3]
+                )
+            }
+        },
+        Err(_) => ip.to_string(),
+    }
+}
+
+fn v4_block(address: std::net::Ipv4Addr) -> String {
+    let octet = address.octets();
+    format!("{}.{}.{}.0/24", octet[0], octet[1], octet[2])
+}
 
 pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -48,15 +156,38 @@ pub fn new_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn session_cookie(token: &str) -> String {
+/// The `Secure` flag is only set when the request really came over TLS, so a
+/// plain local run on 127.0.0.1 still works while every proxied request gets it.
+pub fn session_cookie(token: &str, secure: bool) -> String {
     format!(
-        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        SESSION_DAYS * 24 * 3600
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        SESSION_DAYS * 24 * 3600,
+        if secure { "; Secure" } else { "" }
     )
 }
 
-pub fn clear_cookie() -> String {
-    format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+pub fn clear_cookie(secure: bool) -> String {
+    format!(
+        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// True when a reverse proxy in front of us says the request arrived over TLS.
+/// The proxy overwrites both headers, so a client cannot talk its way in.
+#[must_use]
+pub fn is_https(headers: &HeaderMap) -> bool {
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or(value).trim());
+    proto.is_some_and(|value| value.eq_ignore_ascii_case("https"))
+}
+
+/// The key a session is stored under. The token itself never touches the disk.
+#[must_use]
+pub fn token_key(token: &str) -> String {
+    sendwerk_core::sha256_hex(token.as_bytes())
 }
 
 pub fn token_from(headers: &HeaderMap) -> Option<String> {
@@ -72,17 +203,17 @@ pub fn token_from(headers: &HeaderMap) -> Option<String> {
 pub fn start_session(db: &Store, user: &User) -> Result<String, String> {
     let token = new_token();
     let expires = (OffsetDateTime::now_utc() + Duration::days(SESSION_DAYS)).unix_timestamp();
-    db.create_session(&token, &user.id, expires)
+    db.create_session(&token_key(&token), &user.id, expires)
         .map_err(|e| e.to_string())?;
     Ok(token)
 }
 
 /// The signed in user, if the request carries a session that has not run out.
 pub async fn current_user(db: &Arc<Store>, headers: &HeaderMap) -> Option<User> {
-    let token = token_from(headers)?;
-    let (user_id, expires_at) = db.session_user(&token).ok()??;
+    let key = token_key(&token_from(headers)?);
+    let (user_id, expires_at) = db.session_user(&key).ok()??;
     if expires_at < OffsetDateTime::now_utc().unix_timestamp() {
-        let _ = db.delete_session(&token);
+        let _ = db.delete_session(&key);
         return None;
     }
     let user = db.user_by_id(&user_id).ok()??;
@@ -103,5 +234,108 @@ impl FromRequestParts<super::AppState> for CurrentUser {
         state: &super::AppState,
     ) -> Result<Self, Self::Rejection> {
         Ok(CurrentUser(current_user(&state.db, &parts.headers).await))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, value.parse().expect("header"));
+        }
+        map
+    }
+
+    /// Ten attempts are allowed, the eleventh is refused with a wait, and a
+    /// success clears the count.
+    #[test]
+    fn the_limiter_counts_down_and_lets_go_after_success() {
+        let limiter = LoginLimiter::new();
+        for attempt in 1..=LOGIN_LIMIT {
+            assert!(
+                limiter.check("203.0.113.0/24", 1_000).is_ok(),
+                "attempt {attempt} should pass"
+            );
+        }
+        let wait = limiter
+            .check("203.0.113.0/24", 1_000)
+            .expect_err("eleventh");
+        assert!(wait > 0 && wait <= LOGIN_WINDOW_SECONDS, "wait was {wait}");
+
+        limiter.forget("203.0.113.0/24");
+        assert!(limiter.check("203.0.113.0/24", 1_010).is_ok());
+    }
+
+    #[test]
+    fn one_block_does_not_block_another() {
+        let limiter = LoginLimiter::new();
+        for _ in 0..=LOGIN_LIMIT {
+            let _ = limiter.check("203.0.113.0/24", 1_000);
+        }
+        assert!(limiter.check("198.51.100.0/24", 1_000).is_ok());
+    }
+
+    #[test]
+    fn the_window_reopens() {
+        let limiter = LoginLimiter::new();
+        for _ in 0..=LOGIN_LIMIT {
+            let _ = limiter.check("203.0.113.0/24", 1_000);
+        }
+        assert!(
+            limiter
+                .check("203.0.113.0/24", 1_000 + LOGIN_WINDOW_SECONDS)
+                .is_ok()
+        );
+    }
+
+    /// A rotating IPv6 privacy address must land in the same block, otherwise
+    /// every connection gets its own allowance.
+    #[test]
+    fn rotating_ipv6_addresses_share_one_block() {
+        assert_eq!(
+            net_block("2001:db8:1:2:aaaa:bbbb:cccc:dddd"),
+            net_block("2001:db8:1:2:1111:2222:3333:4444")
+        );
+        assert_ne!(net_block("2001:db8:1:2::1"), net_block("2001:db8:1:3::1"));
+    }
+
+    #[test]
+    fn ipv4_is_grouped_by_24_and_mapped_v6_follows() {
+        assert_eq!(net_block("203.0.113.7"), net_block("203.0.113.200"));
+        assert_ne!(net_block("203.0.113.7"), net_block("203.0.114.7"));
+        assert_eq!(net_block("::ffff:203.0.113.7"), net_block("203.0.113.7"));
+    }
+
+    /// The proxy overwrites `X-Real-IP`; the first `X-Forwarded-For` value is
+    /// whatever the client sent, so it must not win.
+    #[test]
+    fn the_real_address_wins_over_a_spoofed_forwarded_for() {
+        let map = headers(&[
+            ("x-real-ip", "203.0.113.7"),
+            ("x-forwarded-for", "1.2.3.4, 203.0.113.7"),
+        ]);
+        assert_eq!(client_ip(&map).as_deref(), Some("203.0.113.7"));
+
+        let map = headers(&[("x-forwarded-for", "1.2.3.4, 203.0.113.7")]);
+        assert_eq!(client_ip(&map).as_deref(), Some("203.0.113.7"));
+    }
+
+    #[test]
+    fn a_session_is_stored_under_its_hash() {
+        assert_ne!(token_key("abc"), "abc");
+        assert_eq!(token_key("abc").len(), 64);
+        assert_eq!(token_key("abc"), token_key("abc"));
+    }
+
+    #[test]
+    fn the_secure_flag_follows_the_proxy_header() {
+        assert!(is_https(&headers(&[("x-forwarded-proto", "https")])));
+        assert!(!is_https(&headers(&[("x-forwarded-proto", "http")])));
+        assert!(!is_https(&HeaderMap::new()));
+        assert!(session_cookie("t", true).ends_with("; Secure"));
+        assert!(!session_cookie("t", false).contains("Secure"));
     }
 }

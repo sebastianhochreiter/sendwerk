@@ -60,6 +60,9 @@ pub struct AppState {
     /// The newsletter pages link home from here instead of from `/`, which is
     /// wrong behind a prefix.
     base_url: String,
+    /// Sign in attempts per network, in memory and per process. A restart
+    /// forgives everyone, which is the right trade for a brute force brake.
+    login_limit: Arc<auth::LoginLimiter>,
 }
 
 impl AppState {
@@ -86,6 +89,7 @@ impl AppState {
                 .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
+            login_limit: Arc::new(auth::LoginLimiter::new()),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
                     .ok()
@@ -407,6 +411,31 @@ async fn login_submit(
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
 
+    // Before anything expensive: ten attempts per network per quarter hour.
+    let block = auth::client_ip(&headers)
+        .map(|ip| auth::net_block(&ip))
+        .unwrap_or_else(|| "unknown".to_string());
+    if let Err(wait) = state
+        .login_limit
+        .check(&block, OffsetDateTime::now_utc().unix_timestamp())
+    {
+        let text = copy
+            .err_too_many
+            .replace("{n}", &((wait + 59) / 60).to_string());
+        let mut response = html(ui::sign_in_page(
+            &copy,
+            state.oidc,
+            state.saml,
+            Some(&text),
+            &prefix_of(&headers),
+        ));
+        *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        if let Ok(value) = wait.to_string().parse() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
+
     let user = match state.db.user_by_email(&form.email) {
         Ok(Some(user)) => user,
         _ => {
@@ -414,7 +443,7 @@ async fn login_submit(
                 &copy,
                 state.oidc,
                 state.saml,
-                Some("E-Mail oder Passwort ist falsch."),
+                Some(copy.err_bad_credentials),
                 &prefix_of(&headers),
             ));
         }
@@ -425,9 +454,7 @@ async fn login_submit(
             &copy,
             state.oidc,
             state.saml,
-            Some(
-                "Für dieses Konto gibt es kein Passwort. Bitte über den Identity Provider anmelden.",
-            ),
+            Some(copy.err_no_password),
             &prefix_of(&headers),
         ));
     };
@@ -437,20 +464,22 @@ async fn login_submit(
             &copy,
             state.oidc,
             state.saml,
-            Some("E-Mail oder Passwort ist falsch."),
+            Some(copy.err_bad_credentials),
             &prefix_of(&headers),
         ));
     }
+    state.login_limit.forget(&block);
 
     match auth::start_session(&state.db, &user) {
         Ok(token) => {
-            redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token))
+            let cookie = auth::session_cookie(&token, auth::is_https(&headers));
+            redirect_with_cookie(&home_url(&state, &headers), &cookie)
         }
         Err(_) => html(ui::sign_in_page(
             &copy,
             state.oidc,
             state.saml,
-            Some("Die Anmeldung konnte nicht gespeichert werden."),
+            Some(copy.err_session),
             &prefix_of(&headers),
         )),
     }
@@ -468,14 +497,14 @@ async fn register_submit(
     if !email.contains('@') || form.password.chars().count() < 10 {
         return html(ui::register_page(
             &copy,
-            Some("Bitte eine gültige Adresse und ein Passwort mit mindestens 10 Zeichen."),
+            Some(copy.err_register_invalid),
             &prefix_of(&headers),
         ));
     }
     if matches!(state.db.user_by_email(&email), Ok(Some(_))) {
         return html(ui::register_page(
             &copy,
-            Some("Für diese Adresse gibt es schon ein Konto."),
+            Some(copy.err_email_taken),
             &prefix_of(&headers),
         ));
     }
@@ -483,7 +512,7 @@ async fn register_submit(
     let Ok(hash) = auth::hash_password(&form.password) else {
         return html(ui::register_page(
             &copy,
-            Some("Das Passwort konnte nicht gesichert werden."),
+            Some(copy.err_hash),
             &prefix_of(&headers),
         ));
     };
@@ -496,25 +525,48 @@ async fn register_submit(
     if state.db.upsert_user(&user).is_err() {
         return html(ui::register_page(
             &copy,
-            Some("Das Konto konnte nicht angelegt werden."),
+            Some(copy.err_account),
             &prefix_of(&headers),
         ));
     }
 
     match auth::start_session(&state.db, &user) {
         Ok(token) => {
-            redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token))
+            let cookie = auth::session_cookie(&token, auth::is_https(&headers));
+            redirect_with_cookie(&home_url(&state, &headers), &cookie)
         }
         Err(_) => html(ui::register_page(
             &copy,
-            Some("Die Anmeldung konnte nicht gespeichert werden."),
+            Some(copy.err_session),
             &prefix_of(&headers),
         )),
     }
 }
 
+/// The login page offers these buttons as soon as the matching variable is set,
+/// but the flows themselves are not written yet. A 404 in the face of the user
+/// would look like a broken deployment, so both say what is going on.
+async fn provider_not_ready(State(_state): State<AppState>, headers: HeaderMap) -> Response {
+    let lang = lang_of(&headers, &HashMap::new());
+    let copy = ui::copy_for(&lang);
+    let mut response = html(ui::error_page(
+        &copy,
+        copy.provider_title,
+        copy.provider_text,
+    ));
+    *response.status_mut() = StatusCode::NOT_IMPLEMENTED;
+    response
+}
+
 async fn logout_submit(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    redirect_with_cookie(&home_url(&state, &headers), &auth::clear_cookie())
+    // Clearing the cookie alone would leave a copied token valid for 30 days.
+    if let Some(token) = auth::token_from(&headers) {
+        let _ = state.db.delete_session(&auth::token_key(&token));
+    }
+    redirect_with_cookie(
+        &home_url(&state, &headers),
+        &auth::clear_cookie(auth::is_https(&headers)),
+    )
 }
 
 fn home_url(state: &AppState, headers: &HeaderMap) -> String {
@@ -1220,6 +1272,10 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(login_page))
         .route("/register", get(register_page))
         .route("/auth/login", post(login_submit))
+        .route("/auth/oidc/login", get(provider_not_ready))
+        .route("/auth/saml/login", get(provider_not_ready))
+        .route("/auth/oidc/callback", get(provider_not_ready))
+        .route("/auth/saml/acs", post(provider_not_ready))
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))
         .route(
@@ -1250,6 +1306,8 @@ enum ApiError {
     Forbidden,
     #[error("storage quota exceeded")]
     QuotaExceeded,
+    #[error("the archive would exceed 4 GB, download the files one by one")]
+    ArchiveTooLarge,
     #[error("file not found")]
     FileNotFound,
     #[error("validity must be between 1 and {0} days")]
@@ -1279,6 +1337,7 @@ impl IntoResponse for ApiError {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "not_allowed"),
             Self::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
+            Self::ArchiveTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "archive_too_large"),
             Self::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             Self::InvalidValidity(_) => (StatusCode::BAD_REQUEST, "invalid_validity"),
             Self::ChunkLength { .. } => (StatusCode::BAD_REQUEST, "chunk_length_mismatch"),
@@ -1636,23 +1695,6 @@ fn attachment_stream(
     response
 }
 
-fn attachment(body: Vec<u8>, name: &str, content_type: &str) -> Response {
-    let safe = name.replace(['"', '\r', '\n'], "");
-    let disposition = format!(
-        "attachment; filename=\"{safe}\"; filename*=UTF-8''{}",
-        encode(&safe)
-    );
-    let mut response = body.into_response();
-    let headers = response.headers_mut();
-    if let Ok(value) = content_type.parse() {
-        headers.insert(header::CONTENT_TYPE, value);
-    }
-    if let Ok(value) = disposition.parse() {
-        headers.insert(header::CONTENT_DISPOSITION, value);
-    }
-    response
-}
-
 /// Minimal percent encoding for the filename parameter of Content-Disposition.
 fn encode(value: &str) -> String {
     let mut out = String::new();
@@ -1673,35 +1715,86 @@ async fn zip_download(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
 ) -> Result<Response, ApiError> {
-    let (files, transfer_name) = {
+    let (files, transfer_name, length) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);
-        transfer.register_download(now)?;
-        state.transfers.update(&transfer)?;
-        let files: Vec<(FileId, String)> = transfer
+
+        let files: Vec<(FileId, String, u64, u64)> = transfer
             .files()
             .iter()
-            .map(|file| (file.id(), file.name().to_string()))
+            .map(|file| {
+                (
+                    file.id(),
+                    file.name().to_string(),
+                    file.size(),
+                    file.grid().chunk_count(),
+                )
+            })
             .collect();
-        (files, format!("sendwerk-{}.zip", &id.to_string()[..8]))
+
+        // Refuse before the download is counted: an archive that cannot be
+        // written correctly should not cost the sender one of their downloads.
+        let planned: Vec<(String, u64)> = files
+            .iter()
+            .map(|(_, name, size, _)| (name.clone(), *size))
+            .collect();
+        let length = zip::archive_size(&planned);
+        if length > zip::MAX_ARCHIVE_BYTES {
+            return Err(ApiError::ArchiveTooLarge);
+        }
+
+        transfer.register_download(now)?;
+        state.transfers.update(&transfer)?;
+        (
+            files,
+            format!("sendwerk-{}.zip", &id.to_string()[..8]),
+            length,
+        )
     };
 
-    let mut archive = zip::Zip::new();
-    for (file_id, name) in files {
-        let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
-        let entry = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
-        let mut data = Vec::with_capacity(entry.size() as usize);
-        for index in 0..entry.grid().chunk_count() {
-            data.extend_from_slice(&state.store.get_chunk(id, file_id, index).await?);
+    // One chunk at a time, never the whole transfer: the archive is written as
+    // it is read.
+    let store = Arc::clone(&state.store);
+    let slots = Arc::clone(&state.read_slots);
+    let body = async_stream::stream! {
+        let mut archive = zip::Zip::new();
+        for (file_id, name, _, chunks) in files {
+            yield Ok::<Vec<u8>, std::io::Error>(archive.begin(&name));
+            let mut crc = zip::Crc32::new();
+            let mut written = 0u64;
+            let mut failed = false;
+            for index in 0..chunks {
+                let permit = slots.clone().acquire_owned().await;
+                let chunk = store.get_chunk(id, file_id, index).await;
+                drop(permit);
+                match chunk {
+                    Ok(bytes) => {
+                        crc.update(&bytes);
+                        written += bytes.len() as u64;
+                        yield Ok(bytes);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "reading a chunk failed while zipping");
+                        yield Err(std::io::Error::other(error.to_string()));
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                break;
+            }
+            yield Ok(archive.end_entry(crc.finish(), written));
         }
-        archive.add(&name, data);
-    }
+        yield Ok(archive.finish());
+    };
 
-    Ok(attachment(
-        archive.finish(),
+    Ok(attachment_stream(
+        axum::body::Body::from_stream(body),
         &transfer_name,
         "application/zip",
+        length,
     ))
 }
 

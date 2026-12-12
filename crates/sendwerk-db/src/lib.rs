@@ -353,6 +353,33 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    /// A session row is only removed when its token shows up again; without the
+    /// purge, sessions of people who never return stay in the file forever.
+    #[test]
+    fn expired_sessions_are_purged_and_fresh_ones_survive() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        store
+            .create_session("old", "user-1", 1_000)
+            .expect("create");
+        store
+            .create_session("new", "user-2", 9_000)
+            .expect("create");
+
+        let removed = store.purge_expired_sessions(5_000).expect("purge");
+
+        assert_eq!(removed, 1);
+        assert!(
+            store.session_user("old").expect("read").is_none(),
+            "expired session still there"
+        );
+        assert!(
+            store.session_user("new").expect("read").is_some(),
+            "a valid session was removed"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
     #[test]
     fn data_survives_reopening_the_file() {
         let path = path();
@@ -513,6 +540,32 @@ impl Store {
         }
         write.commit()?;
         Ok(())
+    }
+
+    /// Sessions of people who never come back are never seen again, so nothing
+    /// would ever delete them. One pass over the table keeps it small.
+    pub fn purge_expired_sessions(&self, now: i64) -> Result<usize, DbError> {
+        self.ensure_tables()?;
+        let write = self.database.begin_write()?;
+        let mut removed = 0;
+        {
+            let mut table = write.open_table(SESSIONS)?;
+            let expired: Vec<String> = table
+                .iter()?
+                .filter_map(|entry| {
+                    let (key, value) = entry.ok()?;
+                    let row: serde_json::Value = serde_json::from_str(value.value()).ok()?;
+                    let expires = row.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0);
+                    (expires < now).then(|| key.value().to_string())
+                })
+                .collect();
+            for key in expired {
+                table.remove(key.as_str())?;
+                removed += 1;
+            }
+        }
+        write.commit()?;
+        Ok(removed)
     }
 
     pub fn session_user(&self, token: &str) -> Result<Option<(String, i64)>, DbError> {
