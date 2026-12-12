@@ -583,12 +583,21 @@ pub struct Subscriber {
     pub token: String,
     /// "pending", "confirmed" or "out".
     pub state: String,
+    /// The wording the address agreed to, kept as proof of consent.
+    #[serde(default)]
+    pub consent: String,
     pub at: i64,
 }
 
 impl Store {
     /// Stores a pending address and returns the token that proves consent.
-    pub fn news_pending(&self, email: &str, token: &str, at: i64) -> Result<(), DbError> {
+    pub fn news_pending(
+        &self,
+        email: &str,
+        token: &str,
+        consent: &str,
+        at: i64,
+    ) -> Result<(), DbError> {
         self.ensure_tables()?;
         let write = self.database.begin_write()?;
         {
@@ -605,6 +614,7 @@ impl Store {
                 email: email.to_string(),
                 token: token.to_string(),
                 state: state.to_string(),
+                consent: consent.to_string(),
                 at,
             };
             table.insert(email, serde_json::to_string(&record)?.as_str())?;

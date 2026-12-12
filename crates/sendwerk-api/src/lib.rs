@@ -918,21 +918,21 @@ fn allowed_origin(headers: &HeaderMap) -> Option<String> {
 }
 
 fn with_cors(mut response: Response, headers: &HeaderMap) -> Response {
-    if let Some(origin) = allowed_origin(headers) {
-        if let Ok(value) = origin.parse() {
+    if let Some(origin) = allowed_origin(headers)
+        && let Ok(value) = origin.parse()
+    {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        if let Ok(value) = "content-type".parse() {
             response
                 .headers_mut()
-                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
-            if let Ok(value) = "content-type".parse() {
-                response
-                    .headers_mut()
-                    .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, value);
-            }
-            if let Ok(value) = "POST, OPTIONS".parse() {
-                response
-                    .headers_mut()
-                    .insert(header::ACCESS_CONTROL_ALLOW_METHODS, value);
-            }
+                .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, value);
+        }
+        if let Ok(value) = "POST, OPTIONS".parse() {
+            response
+                .headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_METHODS, value);
         }
     }
     response
@@ -966,6 +966,12 @@ async fn news_subscribe(
         );
     }
 
+    let consent = body
+        .consent_text
+        .clone()
+        .unwrap_or_else(|| "Ich möchte den Sendwerk-Newsletter erhalten.".to_string());
+    let source = body.source.clone().unwrap_or_else(|| "landing".to_string());
+
     let email = body.email.trim().to_lowercase();
     let plausible = email.len() >= 6
         && email.matches('@').count() == 1
@@ -997,7 +1003,7 @@ async fn news_subscribe(
 
     let token = uuid::Uuid::new_v4().simple().to_string();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    if let Err(error) = state.db.news_pending(&email, &token, now) {
+    if let Err(error) = state.db.news_pending(&email, &token, &consent, now) {
         tracing::warn!(%error, "newsletter could not be stored");
         return answer(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1007,7 +1013,7 @@ async fn news_subscribe(
 
     match mail::send_news_confirmation(&mailer, &email, &token).await {
         Ok(()) => {
-            let _ = state.db.record_event("news.requested", "landing", &email);
+            let _ = state.db.record_event("news.requested", &source, &email);
             answer(
                 StatusCode::OK,
                 "Bitte bestätigen Sie die Mail in Ihrem Postfach.",
