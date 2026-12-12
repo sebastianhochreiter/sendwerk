@@ -159,7 +159,7 @@ async function send(transferId, entries) {
     }
 
     item.busy = false;
-    item.label = "fertig";
+    item.label = $("label_done").content.textContent;
     render();
   }
 
@@ -224,7 +224,7 @@ async function offerResume() {
       const files = [...event.target.files];
       const matching = files.filter((file) =>
         saved.entries.some((e) => e.name === file.name && e.size === file.size));
-      if (!matching.length) { hint.className = "hint err"; hint.textContent = "Die Dateien passen nicht zum Transfer."; return; }
+      if (!matching.length) { hint.className = "hint err"; hint.textContent = $("files_mismatch").content.textContent; return; }
       picked = matching.map((file) => ({ file, busy: false, label: "" }));
       render();
       banner.hidden = true;
@@ -323,6 +323,17 @@ pub struct Copy {
     pub err_too_many: &'static str,
     pub provider_title: &'static str,
     pub provider_text: &'static str,
+    pub label_email: &'static str,
+    pub label_password: &'static str,
+    pub sign_in: &'static str,
+    pub no_account: &'static str,
+    pub create_account: &'static str,
+    pub password_hint: &'static str,
+    pub or_word: &'static str,
+    pub continue_oidc: &'static str,
+    pub continue_saml: &'static str,
+    pub label_done: &'static str,
+    pub files_mismatch: &'static str,
 }
 
 pub fn copy_for(lang: &str) -> Copy {
@@ -374,6 +385,17 @@ pub fn copy_for(lang: &str) -> Copy {
             err_too_many: "Too many attempts. Please try again in {n} minutes.",
             provider_title: "Identity provider not ready",
             provider_text: "Signing in through SAML or OIDC is not finished yet. Please sign in with an address and a password, or ask the operator of this instance.",
+            label_email: "Email",
+            label_password: "Password",
+            sign_in: "Sign in",
+            no_account: "No account yet?",
+            create_account: "Create account",
+            password_hint: "at least 10 characters",
+            or_word: "or",
+            continue_oidc: "Continue with the identity provider (OIDC)",
+            continue_saml: "Continue with SAML",
+            label_done: "done",
+            files_mismatch: "These files do not belong to the transfer.",
         }
     } else {
         Copy {
@@ -423,6 +445,17 @@ pub fn copy_for(lang: &str) -> Copy {
             err_too_many: "Zu viele Versuche. Bitte in {n} Minuten erneut.",
             provider_title: "Anmeldedienst noch nicht fertig",
             provider_text: "Die Anmeldung über SAML oder OIDC ist noch nicht fertig. Bitte melden Sie sich mit Adresse und Passwort an, oder fragen Sie den Betreiber dieser Instanz.",
+            label_email: "E-Mail",
+            label_password: "Passwort",
+            sign_in: "Anmelden",
+            no_account: "Noch kein Konto?",
+            create_account: "Konto erstellen",
+            password_hint: "mindestens 10 Zeichen",
+            or_word: "oder",
+            continue_oidc: "Weiter mit dem Identity Provider (OIDC)",
+            continue_saml: "Weiter mit SAML",
+            label_done: "fertig",
+            files_mismatch: "Die Dateien passen nicht zum Transfer.",
         }
     }
 }
@@ -552,11 +585,15 @@ pub fn upload_page(copy: &Copy) -> String {
 <template id="meta_text">{meta}</template>
 <template id="copied">{copied}</template>
 <template id="resume_text">{resume_text}</template>
+<template id="label_done">{label_done}</template>
+<template id="files_mismatch">{files_mismatch}</template>
 <script>{js}</script>"##,
         done = copy.done_text,
         meta = copy.meta_text,
         copied = copy.copied,
         resume_text = copy.resume_text,
+        label_done = copy.label_done,
+        files_mismatch = copy.files_mismatch,
         js = UPLOAD_JS,
     );
 
@@ -676,13 +713,23 @@ pub fn sign_in_page(
     let providers = if oidc || saml {
         let mut buttons = String::new();
         if oidc {
-            buttons.push_str(r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/oidc/login">Weiter mit dem Identity Provider (OIDC)</a>"#);
+            buttons.push_str(&format!(
+                r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/oidc/login">{label}</a>"#,
+                prefix = prefix,
+                label = copy.continue_oidc
+            ));
         }
         if saml {
-            buttons.push_str(r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/saml/login">Weiter mit SAML</a>"#);
+            buttons.push_str(&format!(
+                r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/saml/login">{label}</a>"#,
+                prefix = prefix,
+                label = copy.continue_saml
+            ));
         }
         format!(
-            r#"<div style="margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px">oder</div>{buttons}"#
+            r#"<div style="margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px">{or}</div>{buttons}"#,
+            or = copy.or_word,
+            buttons = buttons
         )
     } else {
         String::new()
@@ -693,15 +740,15 @@ pub fn sign_in_page(
 <p class="lead">{lead}</p>
 <div class="card">
   <form method="post" action="{prefix}/auth/login">
-    <label class="field" for="email">E-Mail</label>
+    <label class="field" for="email">{lbl_email}</label>
     <input id="email" name="email" type="email" autocomplete="username" required>
-    <div style="margin-top:12px"><label class="field" for="password">Passwort</label>
+    <div style="margin-top:12px"><label class="field" for="password">{lbl_password}</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required></div>
-    <button class="primary" type="submit">Anmelden</button>
+    <button class="primary" type="submit">{sign_in}</button>
   </form>
   {providers}
   {notice}
-  <p class="meta">Noch kein Konto? <a href="{prefix}/register">Konto erstellen</a></p>
+  <p class="meta">{no_account} <a href="{prefix}/register">{create_account}</a></p>
 </div>"#,
         title = if copy.lang == "de" {
             "Anmelden"
@@ -713,6 +760,11 @@ pub fn sign_in_page(
         } else {
             "With a password, or through your organisation."
         },
+        lbl_email = copy.label_email,
+        lbl_password = copy.label_password,
+        sign_in = copy.sign_in,
+        no_account = copy.no_account,
+        create_account = copy.create_account,
         providers = providers,
         notice = notice,
         prefix = prefix,
@@ -731,12 +783,12 @@ pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
   <form method="post" action="{prefix}/auth/register">
     <label class="field" for="name">Name</label>
     <input id="name" name="name" type="text" autocomplete="name" required>
-    <div style="margin-top:12px"><label class="field" for="email">E-Mail</label>
+    <div style="margin-top:12px"><label class="field" for="email">{lbl_email}</label>
     <input id="email" name="email" type="email" autocomplete="username" required></div>
-    <div style="margin-top:12px"><label class="field" for="password">Passwort</label>
+    <div style="margin-top:12px"><label class="field" for="password">{lbl_password}</label>
     <input id="password" name="password" type="password" minlength="10" autocomplete="new-password" required>
-    <p class="fsize" style="margin:6px 0 0">mindestens 10 Zeichen</p></div>
-    <button class="primary" type="submit">Konto erstellen</button>
+    <p class="fsize" style="margin:6px 0 0">{password_hint}</p></div>
+    <button class="primary" type="submit">{create_account}</button>
   </form>
   {notice}
 </div>"#,
@@ -750,6 +802,10 @@ pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
         } else {
             "So your transfers belong to you and you can manage them."
         },
+        lbl_email = copy.label_email,
+        lbl_password = copy.label_password,
+        password_hint = copy.password_hint,
+        create_account = copy.create_account,
         notice = notice,
         prefix = prefix,
     );

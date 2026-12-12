@@ -3,6 +3,7 @@ name = "sendwerk-api"
 description = "HTTP API for Sendwerk"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 # Not a library for crates.io: this is an application, and the AGPL licence
 # belongs to the running service.

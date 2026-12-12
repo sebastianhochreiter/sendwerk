@@ -91,6 +91,44 @@ cp .env.example /etc/sendwerk/sendwerk.env    # then edit it, mode 600
 systemctl enable --now sendwerk
 ```
 
+### Try it in two minutes
+
+No service, no proxy, no account on a throwaway port:
+
+```bash
+SENDWERK_ADDR=127.0.0.1:8080 SENDWERK_STORAGE=./data/chunks \
+  ./target/x86_64-unknown-linux-musl/release/sendwerk
+```
+
+Open <http://127.0.0.1:8080/>, pick a file, copy the link. `curl -s
+127.0.0.1:8080/status` answers when it is up. Nothing is written outside
+`./data`.
+
+### First run, and who is the administrator
+
+There is no installer and no wizard, which means the first account has to be
+made on purpose:
+
+1. Before the first start, put your own address in `SENDWERK_ADMIN_EMAILS`.
+2. Open the page. If `SENDWERK_ACCESS_CODE` is set, enter it once.
+3. Register with that address. The account that matches `SENDWERK_ADMIN_EMAILS`
+   sees `/admin` and can set the quota of every other account there.
+4. Hand out the access code, not accounts. Registration needs the same code, so
+   an instance with a code does not create accounts for whoever finds
+   `/register`.
+
+Without `SENDWERK_ACCESS_CODE` and without `SENDWERK_AUTH_REQUIRED`, anyone who
+reaches the port can create an account, and an account without a quota can fill
+the disk. That is the one setting to check before the service is reachable from
+the internet.
+
+### Requirements
+
+Rust 1.89 or newer to build (edition 2024 alone needs 1.85, the dependency tree
+raises it to 1.89). Built and tested with 1.89.0 and 1.100.1. Linux x86_64 is what the
+releases are built and tested for. The release binary is static, so the target
+host needs no C library, no Rust and no package manager.
+
 ## Configuration
 
 Everything comes from the environment. Without `SENDWERK_AUTH_REQUIRED` and
@@ -139,6 +177,7 @@ issue.
 - 100 parallel downloads of a 20 MB file peak at 18 MB, 40 peak at 16 MB
 - 73 tests, `cargo test --target x86_64-unknown-linux-musl`
 - around 5,400 lines of Rust without the test modules
+- builds and tests with Rust 1.89.0 and 1.100.1, target `x86_64-unknown-linux-musl`
 
 ## Licence
 

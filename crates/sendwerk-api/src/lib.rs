@@ -403,7 +403,12 @@ async fn register_page(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
-    let _ = state;
+    // An instance that hands out an access code hands out accounts with it.
+    // Without this, registering would be the open back door next to a locked
+    // front door, and every account can fill the disk.
+    if !state.is_authorized(&headers, None) {
+        return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
+    }
     html(ui::register_page(&copy, None, &prefix_of(&headers)))
 }
 
@@ -510,6 +515,10 @@ async fn register_submit(
 ) -> Response {
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
+
+    if !state.is_authorized(&headers, None) {
+        return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
+    }
 
     let email = form.email.trim().to_lowercase();
     if !email.contains('@') || form.password.chars().count() < 10 {

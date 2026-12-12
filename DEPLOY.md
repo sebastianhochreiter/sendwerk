@@ -38,7 +38,9 @@ $EDITOR /etc/sendwerk/sendwerk.env
 
 Set at least `SENDWERK_AUTH_REQUIRED=1`, a long `SENDWERK_ACCESS_CODE`, the SMTP
 credentials and `SENDWERK_BASE_URL` with the path prefix you will serve under.
-Without the first two, anyone who reaches the port can fill the disk.
+Without the first two, anyone who reaches the port can fill the disk. Put your
+own address into `SENDWERK_ADMIN_EMAILS`: the account with that address is the
+administrator, and there is no other way to become one.
 
 Every secret belongs in this file. Do not put an access code or a password into
 the unit file: `systemctl cat` prints it, and so does any backup of `/etc`.
@@ -58,6 +60,20 @@ The unit hardens the process (`ProtectSystem=strict`, `ProtectHome`,
 `MemoryDenyWriteExecute`) and allows writing to `/var/lib/sendwerk` only. If the
 service refuses to start after an edit, `journalctl -u sendwerk -n 50` names the
 call or the path that was denied.
+
+## 4b. The first account
+
+There is no wizard. The first account is made on purpose:
+
+1. `systemctl start sendwerk`, then open the page.
+2. Enter the access code if one is set.
+3. Register with the address from `SENDWERK_ADMIN_EMAILS`. That account sees
+   `/admin` and sets the quota of every other account there.
+4. Hand out the access code, not accounts. Registration asks for the same code,
+   so the code is the gate for accounts as well as for uploads.
+
+An account without a quota has no limit. Set one in `/admin` before you invite
+people, or the first large upload fills the volume.
 
 ## 5. Reverse proxy
 
@@ -118,6 +134,7 @@ existed before the backup.
 ## 8. Going live checklist
 
 - [ ] `SENDWERK_AUTH_REQUIRED=1` or a long `SENDWERK_ACCESS_CODE`
+- [ ] `SENDWERK_ADMIN_EMAILS` set, first account registered, quotas given
 - [ ] every secret in `/etc/sendwerk/sendwerk.env`, mode 600, none in the unit
 - [ ] TLS with a valid certificate, `Secure` cookies arrive (check the cookie)
 - [ ] HSTS, `X-Frame-Options`, CSP present in the response
