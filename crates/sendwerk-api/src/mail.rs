@@ -203,3 +203,38 @@ fn human(bytes: u64) -> String {
         format!("{:.2} GB", value / (KB * KB * KB))
     }
 }
+
+
+/// One short message, same shape as the others: text plus minimal HTML.
+pub async fn send_notice(
+    config: &MailerConfig,
+    to: &str,
+    subject: &str,
+    text: &str,
+) -> Result<(), String> {
+    let transport = config.transport();
+    let html = format!(
+        "<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#151a1f\">{}</div>",
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('\n', "<br>")
+    );
+    let message = Message::builder()
+        .from(Mailbox::new(
+            Some(config.from_name.clone()),
+            config
+                .from
+                .parse()
+                .map_err(|e: lettre::address::AddressError| e.to_string())?,
+        ))
+        .to(to.parse().map_err(|e: lettre::address::AddressError| e.to_string())?)
+        .subject(subject)
+        .multipart(
+            MultiPart::alternative_plain_html(text.to_string(), html),
+        )
+        .map_err(|e| e.to_string())?;
+
+    transport
+        .send(message)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}

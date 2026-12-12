@@ -83,7 +83,11 @@ pub async fn current_user(db: &Arc<Store>, headers: &HeaderMap) -> Option<User> 
         let _ = db.delete_session(&token);
         return None;
     }
-    db.user_by_id(&user_id).ok()?
+    let user = db.user_by_id(&user_id).ok()??;
+    if user.disabled {
+        return None;
+    }
+    Some(user)
 }
 
 /// Extractor so handlers can simply ask for the user.

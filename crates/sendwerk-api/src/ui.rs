@@ -58,6 +58,16 @@ font-weight:600;cursor:pointer;color:var(--ink);text-decoration:none;display:inl
 .dl .fname{font-weight:500}
 .dl a{font-weight:600;text-decoration:none;white-space:nowrap}
 footer{border-top:1px solid var(--line);padding:18px 0 34px;color:var(--muted);font-size:13px}
+a.button{padding:11px 16px;border-radius:9px;background:var(--accent);color:#fff;text-decoration:none;font-weight:600;display:inline-block}
+ul.transfers,ul.events{list-style:none;margin:14px 0 0;padding:0}
+ul.transfers li.transfer{padding:14px 0;border-top:1px solid var(--line)}
+ul.transfers li.transfer:first-child{border-top:0}
+.tline{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.actions input{width:auto}
+button.danger{color:var(--danger);border-color:#efd3d0}
+ul.events li{padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+ul.events li:first-child{border-top:0}
 @media(max-width:520px){.opts{grid-template-columns:1fr}h1{font-size:26px}}
 "##;
 
@@ -458,7 +468,7 @@ pub fn upload_page(copy: &Copy) -> String {
   <input id="file" type="file" multiple hidden>
   <ul class="files" id="files"></ul>
   <p class="fsize" id="summary"></p>
-  <p style="margin:16px 0 0;text-align:right"><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>
+  <p style="margin:16px 0 0;text-align:right"><a href="my" style="margin-right:16px">Meine Transfers</a><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>
   <div class="opts">
     <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
     <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
@@ -691,4 +701,213 @@ pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
         prefix = prefix,
     );
     shell(copy, &body, "")
+}
+
+
+/// One row on the "my transfers" page.
+pub struct MyTransfer {
+    pub id: String,
+    pub state: String,
+    pub files: usize,
+    pub bytes: u64,
+    pub downloads: u32,
+    pub expires: String,
+    pub link: String,
+}
+
+pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&str>) -> String {
+    let note = flash
+        .map(|code| {
+            let de = copy.lang != "en";
+            let text = match code {
+                "deleted" => if de { "Transfer und Dateien sind gelöscht." } else { "Transfer and files are deleted." },
+                "sent" => if de { "Die Mail ist erneut unterwegs." } else { "The mail is on its way again." },
+                "norecipients" => if de { "Für diesen Transfer gibt es keine Empfänger." } else { "This transfer has no recipients." },
+                "nomail" => if de { "Der Mailversand ist auf dieser Instanz nicht eingerichtet." } else { "Mail is not configured on this instance." },
+                "denied" => if de { "Das ist nicht Ihr Transfer." } else { "That transfer belongs to someone else." },
+                "notfound" => if de { "Den Transfer gibt es nicht mehr." } else { "That transfer does not exist." },
+                other => other,
+            };
+            format!(r#"<p class="hint">{}</p>"#, escape(text))
+        })
+        .unwrap_or_default();
+
+    let body = if rows.is_empty() {
+        format!(
+            r#"<h1>{title}</h1><p class="lead">{lead}</p>
+<div class="card"><p class="meta">{empty}</p><p style="margin-top:14px"><a class="button" href="{prefix}/">{send}</a></p></div>"#,
+            title = if copy.lang == "de" { "Meine Transfers" } else { "My transfers" },
+            lead = if copy.lang == "de" {
+                "Alles, was Sie von diesem Konto aus verschickt haben."
+            } else {
+                "Everything you have sent from this account."
+            },
+            empty = if copy.lang == "de" {
+                "Noch nichts verschickt."
+            } else {
+                "Nothing sent yet."
+            },
+            send = if copy.lang == "de" { "Dateien senden" } else { "Send files" },
+            prefix = prefix,
+        )
+    } else {
+        let mut items = String::new();
+        for row in rows {
+            items.push_str(&format!(
+                r#"<li class="transfer">
+  <div class="tline"><strong>{state}</strong><span class="meta">{date}</span></div>
+  <div class="meta">{files} · {size} · {downloads}</div>
+  <div class="actions">
+    <button class="ghost copy" type="button" data-link="{link}">{copy_label}</button>
+    <form method="post" action="{prefix}/my/{id}/resend" style="display:inline"><button class="ghost" type="submit">{resend}</button></form>
+    <form method="post" action="{prefix}/my/{id}/delete" style="display:inline" onsubmit="return confirm('{confirm}')"><button class="ghost danger" type="submit">{delete}</button></form>
+  </div>
+</li>"#,
+                state = escape(&row.state),
+                date = escape(&row.expires),
+                files = if copy.lang == "de" {
+                    format!("{} Datei(en)", row.files)
+                } else {
+                    format!("{} file(s)", row.files)
+                },
+                size = human(row.bytes),
+                downloads = if row.downloads == 0 {
+                    if copy.lang == "de" { "noch nicht geladen".to_string() } else { "not downloaded yet".to_string() }
+                } else if copy.lang == "de" {
+                    format!("{} mal geladen", row.downloads)
+                } else {
+                    format!("downloaded {} time(s)", row.downloads)
+                },
+                link = escape(&row.link),
+                copy_label = if copy.lang == "de" { "Link kopieren" } else { "Copy link" },
+                resend = if copy.lang == "de" { "Mail erneut senden" } else { "Send mail again" },
+                delete = if copy.lang == "de" { "Löschen" } else { "Delete" },
+                confirm = if copy.lang == "de" {
+                    "Diesen Transfer und alle Dateien löschen?"
+                } else {
+                    "Delete this transfer and all its files?"
+                },
+                id = row.id,
+                prefix = prefix,
+            ));
+        }
+        format!(
+            r#"<h1>{title}</h1><p class="lead">{lead}</p>
+<div class="card"><ul class="transfers">{items}</ul>
+<p style="margin-top:16px"><a class="button" href="{prefix}/">{send}</a></p></div>
+<script>
+document.querySelectorAll('.copy').forEach(function (button) {{
+  button.addEventListener('click', function () {{
+    navigator.clipboard.writeText(button.dataset.link).then(function () {{
+      var old = button.textContent; button.textContent = '{copied}';
+      setTimeout(function () {{ button.textContent = old; }}, 1600);
+    }});
+  }});
+}});
+</script>"#,
+            title = if copy.lang == "de" { "Meine Transfers" } else { "My transfers" },
+            lead = if copy.lang == "de" {
+                "Alles, was Sie von diesem Konto aus verschickt haben."
+            } else {
+                "Everything you have sent from this account."
+            },
+            items = items,
+            send = if copy.lang == "de" { "Dateien senden" } else { "Send files" },
+            copied = if copy.lang == "de" { "Kopiert" } else { "Copied" },
+            prefix = prefix,
+        )
+    };
+
+    let body = format!("{body}{note}");
+    shell(copy, &body, "")
+}
+
+pub struct AdminUser {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    pub created: String,
+    pub transfers: usize,
+    pub disabled: bool,
+    pub quota: String,
+}
+
+pub fn admin_page(
+    copy: &Copy,
+    users: &[AdminUser],
+    events: &[(String, String, String)],
+    transfers: usize,
+    bytes: u64,
+    prefix: &str,
+) -> String {
+    let mut rows = String::new();
+    for user in users {
+        rows.push_str(&format!(
+            r#"<li class="transfer">
+  <div class="tline"><strong>{email}</strong><span class="meta">{created}</span></div>
+  <div class="meta">{name} · {transfers} Transfer(s) · {quota}</div>
+  <div class="actions">
+    <form method="post" action="{prefix}/admin/users/{id}/toggle" style="display:inline"><button class="ghost" type="submit">{toggle}</button></form>
+    <form method="post" action="{prefix}/admin/users/{id}/quota" style="display:inline"><input name="megabytes" type="number" min="1" max="1000000" placeholder="MB" style="width:84px;display:inline-block;padding:6px 8px"><button class="ghost" type="submit">{quota_set}</button></form>
+  </div>
+</li>"#,
+            email = escape(&user.email),
+            created = escape(&user.created),
+            name = escape(&user.name),
+            transfers = user.transfers,
+            quota = escape(&user.quota),
+            toggle = if user.disabled {
+                if copy.lang == "de" { "Freigeben" } else { "Enable" }
+            } else if copy.lang == "de" { "Sperren" } else { "Disable" },
+            quota_set = if copy.lang == "de" { "Kontingent" } else { "Quota" },
+            id = user.id,
+            prefix = prefix,
+        ));
+    }
+
+    let mut log = String::new();
+    for (at, kind, subject) in events {
+        log.push_str(&format!(
+            "<li><span class=\"meta\">{at}</span> <strong>{kind}</strong> <span class=\"meta\">{subject}</span></li>",
+            at = escape(at),
+            kind = escape(kind),
+            subject = escape(subject),
+        ));
+    }
+
+    let body = format!(
+        r#"<h1>{title}</h1>
+<div class="card"><div class="tline"><strong>{users_label}</strong><span class="meta">{user_count}</span></div>
+<div class="tline" style="margin-top:8px"><strong>{transfers_label}</strong><span class="meta">{transfers}</span></div>
+<div class="tline" style="margin-top:8px"><strong>{bytes_label}</strong><span class="meta">{bytes}</span></div></div>
+<div class="card"><h2 style="margin-top:0">{users_heading}</h2><ul class="transfers">{rows}</ul></div>
+<div class="card"><h2 style="margin-top:0">{log_heading}</h2><ul class="events">{log}</ul></div>"#,
+        title = if copy.lang == "de" { "Verwaltung" } else { "Administration" },
+        users_label = if copy.lang == "de" { "Konten" } else { "Accounts" },
+        transfers_label = if copy.lang == "de" { "Transfers" } else { "Transfers" },
+        bytes_label = if copy.lang == "de" { "Gespeichert" } else { "Stored" },
+        users_heading = if copy.lang == "de" { "Konten" } else { "Accounts" },
+        log_heading = if copy.lang == "de" { "Letzte Vorgänge" } else { "Recent events" },
+        user_count = users.len(),
+        transfers = transfers,
+        bytes = human(bytes),
+        rows = rows,
+        log = log,
+    );
+    shell(copy, &body, "")
+}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[0])
+    } else {
+        format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
+    }
 }

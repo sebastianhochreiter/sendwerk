@@ -66,6 +66,8 @@ pub trait TransferRepository: Send + Sync {
     fn update(&self, transfer: &Transfer) -> Result<(), DbError>;
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
     fn list(&self) -> Result<Vec<Transfer>, DbError>;
+    fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError>;
+    fn delete(&self, id: TransferId) -> Result<(), DbError>;
     fn count(&self) -> Result<u64, DbError>;
 }
 
@@ -81,6 +83,8 @@ struct Row {
     created_at: i64,
     #[serde(default)]
     recipients: Vec<String>,
+    #[serde(default)]
+    owner: Option<String>,
     files: Vec<FileRow>,
 }
 
@@ -103,6 +107,7 @@ impl Row {
             downloads: transfer.downloads(),
             created_at: transfer.created_at().unix_timestamp(),
             recipients: transfer.recipients().to_vec(),
+            owner: transfer.owner().map(str::to_string),
             files: transfer
                 .files()
                 .iter()
@@ -162,6 +167,7 @@ impl Row {
             OffsetDateTime::from_unix_timestamp(self.created_at)
                 .unwrap_or_else(|_| OffsetDateTime::now_utc()),
             self.recipients,
+            self.owner,
         ))
     }
 }
@@ -226,6 +232,24 @@ impl TransferRepository for Store {
             out.push(row.into_transfer()?);
         }
         Ok(out)
+    }
+
+    fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|transfer| transfer.owner() == Some(owner))
+            .collect())
+    }
+
+    fn delete(&self, id: TransferId) -> Result<(), DbError> {
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(TRANSFERS)?;
+            table.remove(id.to_string().as_str())?;
+        }
+        write.commit()?;
+        Ok(())
     }
 
     fn count(&self) -> Result<u64, DbError> {
@@ -339,6 +363,7 @@ mod tests {
 
 const USERS: TableDefinition<&str, &str> = TableDefinition::new("users");
 const SESSIONS: TableDefinition<&str, &str> = TableDefinition::new("sessions");
+const EVENTS: TableDefinition<u64, &str> = TableDefinition::new("events");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -348,6 +373,12 @@ pub struct User {
     /// None for accounts that only ever sign in through an identity provider.
     pub password_hash: Option<String>,
     pub created_at: i64,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
     #[serde(default)]
     pub issuer: Option<String>,
     #[serde(default)]
@@ -362,6 +393,9 @@ impl User {
             name: name.to_string(),
             password_hash,
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            disabled: false,
+            admin: false,
+            quota_bytes: None,
             issuer: None,
             subject: None,
         }
@@ -374,6 +408,8 @@ impl Store {
         {
             let _ = write.open_table(USERS)?;
             let _ = write.open_table(SESSIONS)?;
+            let _ = write.open_table(EVENTS)?;
+            let _ = write.open_table(MARKS)?;
         }
         write.commit()?;
         Ok(())
@@ -389,6 +425,50 @@ impl Store {
         }
         write.commit()?;
         Ok(())
+    }
+
+    pub fn list_users(&self) -> Result<Vec<User>, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(USERS)?;
+        let mut users: Vec<User> = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            users.push(serde_json::from_str(value.value())?);
+        }
+        users.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(users)
+    }
+
+    pub fn record_event(&self, kind: &str, actor: &str, subject: &str) -> Result<(), DbError> {
+        self.ensure_tables()?;
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
+        let json = serde_json::json!({
+            "at": time::OffsetDateTime::now_utc().unix_timestamp(),
+            "kind": kind,
+            "actor": actor,
+            "subject": subject,
+        })
+        .to_string();
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(EVENTS)?;
+            table.insert(stamp, json.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn recent_events(&self, limit: usize) -> Result<Vec<serde_json::Value>, DbError> {
+        self.ensure_tables()?;
+        let read = self.database.begin_read()?;
+        let table = read.open_table(EVENTS)?;
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        for entry in table.iter()?.rev().take(limit) {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            out.push(serde_json::from_str(value.value())?);
+        }
+        Ok(out)
     }
 
     pub fn user_by_email(&self, email: &str) -> Result<Option<User>, DbError> {
@@ -457,3 +537,24 @@ impl Store {
         Ok(None)
     }
 }
+
+impl Store {
+    /// Marks a key as seen. Returns true the first time, false afterwards.
+    /// Used for things that must happen once, like an expiry reminder.
+    pub fn mark_once(&self, key: &str) -> Result<bool, DbError> {
+        self.ensure_tables()?;
+        let write = self.database.begin_write()?;
+        let first = {
+            let mut table = write.open_table(MARKS)?;
+            let exists = table.get(key)?.is_some();
+            if !exists {
+                table.insert(key, "1")?;
+            }
+            !exists
+        };
+        write.commit()?;
+        Ok(first)
+    }
+}
+
+const MARKS: TableDefinition<&str, &str> = TableDefinition::new("marks");

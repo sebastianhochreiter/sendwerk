@@ -357,3 +357,75 @@ async fn a_wrong_password_is_refused() {
     tokio::fs::remove_dir_all(&root).await.ok();
     tokio::fs::remove_file(&database).await.ok();
 }
+
+async fn register(app: &axum::Router, email: &str) -> String {
+    let body = format!("name=Test&email={}&password=langespasswort1", email.replace('@', "%40"));
+    let request = Request::post("/auth/register")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("register");
+    response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("cookie")
+        .split(';')
+        .next()
+        .expect("pair")
+        .to_string()
+}
+
+#[tokio::test]
+async fn transfers_belong_to_one_account() {
+    let database = std::env::temp_dir().join(format!("sendwerk-own-{}", uuid::Uuid::new_v4()));
+    let (app, root) = app_at(&database).await;
+
+    let first = register(&app, "eins@example.org").await;
+    let second = register(&app, "zwei@example.org").await;
+
+    let create = Request::post("/rest/transfer")
+        .header("content-type", "application/json")
+        .header("cookie", first.clone())
+        .body(Body::from("{}"))
+        .expect("request");
+    let response = app.clone().oneshot(create).await.expect("create");
+    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let id = json["id"].as_str().expect("id").to_string();
+
+    let mine = Request::get("/rest/transfers")
+        .header("cookie", first.clone())
+        .body(Body::empty())
+        .expect("request");
+    let response = app.clone().oneshot(mine).await.expect("list");
+    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["transfers"].as_array().expect("list").len(), 1);
+
+    let theirs = Request::get("/rest/transfers")
+        .header("cookie", second.clone())
+        .body(Body::empty())
+        .expect("request");
+    let response = app.clone().oneshot(theirs).await.expect("list");
+    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["transfers"].as_array().expect("list").len(), 0);
+
+    let trespass = Request::delete(format!("/rest/transfer/{id}"))
+        .header("cookie", second.clone())
+        .body(Body::empty())
+        .expect("request");
+    let response = app.clone().oneshot(trespass).await.expect("delete");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let own = Request::delete(format!("/rest/transfer/{id}"))
+        .header("cookie", first.clone())
+        .body(Body::empty())
+        .expect("request");
+    let response = app.clone().oneshot(own).await.expect("delete");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+    tokio::fs::remove_file(&database).await.ok();
+}

@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn dates_are_formatted_like_sigv4_expects() {
         // 2026-12-12T00:00:00Z
-        let seconds = 1_765_497_600u64;
+        let seconds = 1_797_033_600u64;
         let (date, stamp) = timestamps(seconds);
         assert_eq!(date, "20261212");
         assert_eq!(stamp, "20261212T000000Z");

@@ -122,6 +122,17 @@ On the next visit the page offers to continue, asks for the same files again
 (the browser does not hand them out after a reload) and sends only the parts
 that are still missing, which the server reports per file.
 
+## Accounts, panel and administration
+
+`/login` and `/register` create local accounts (Argon2id, 30 day session cookie).
+`/my` lists the transfers of the signed in account with download count, copy
+button, resend and delete. `/admin` shows accounts, quotas in megabytes, storage
+total and the last events; `SENDWERK_ADMIN_EMAILS` names the administrators.
+`SENDWERK_AUTH_REQUIRED=1` makes a sign in mandatory.
+
+The sender gets a mail when a file is downloaded and one day before a transfer
+expires, each at most once per transfer.
+
 ## Object storage
 
 Set `SENDWERK_S3_BUCKET`, `SENDWERK_S3_ENDPOINT`, `SENDWERK_S3_ACCESS_KEY` and

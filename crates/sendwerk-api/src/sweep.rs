@@ -10,8 +10,9 @@
 //! transfers that are expired or closed. Deleting is idempotent, so a pass that
 //! is interrupted halfway simply finishes on the next one.
 
+use crate::mail::{self, MailerConfig};
 use sendwerk_core::TransferState;
-use sendwerk_db::TransferRepository;
+use sendwerk_db::{Store, TransferRepository};
 use sendwerk_storage::ChunkStore;
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,10 +60,56 @@ pub async fn sweep(
 
 /// Starts the periodic task. Returns immediately; the task lives as long as the
 /// process.
+/// Tells the sender one day before a transfer runs out, once per transfer.
+async fn remind_expiring(
+    db: &Store,
+    repository: &dyn TransferRepository,
+    mailer: &Option<MailerConfig>,
+) {
+    let Some(mailer) = mailer else {
+        return;
+    };
+    let now = OffsetDateTime::now_utc();
+    let Ok(transfers) = repository.list() else {
+        return;
+    };
+    for transfer in transfers {
+        if transfer.state() != TransferState::Available {
+            continue;
+        }
+        let left = transfer.expires_at() - now;
+        if left > time::Duration::days(1) || left <= time::Duration::ZERO {
+            continue;
+        }
+        let Some(owner) = transfer.owner().map(str::to_string) else {
+            continue;
+        };
+        let key = format!("reminder:{}", transfer.id());
+        if !matches!(db.mark_once(&key), Ok(true)) {
+            continue;
+        }
+        let Ok(Some(user)) = db.user_by_id(&owner) else {
+            continue;
+        };
+        let link = mailer.link(&transfer);
+        let to = user.email.clone();
+        let text = format!(
+            "Guten Tag\n\nIhr Transfer läuft morgen ab und wird danach gelöscht.\n\n{link}\n"
+        );
+        if let Err(error) =
+            mail::send_notice(mailer, &to, "Ihr Transfer läuft morgen ab", &text).await
+        {
+            tracing::warn!(%error, "expiry reminder failed");
+        }
+    }
+}
+
 pub fn spawn(
     repository: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
     interval: Duration,
+    db: Arc<Store>,
+    mailer: Option<MailerConfig>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -77,6 +124,7 @@ pub fn spawn(
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "sweep failed"),
             }
+            remind_expiring(&db, repository.as_ref(), &mailer).await;
         }
     })
 }

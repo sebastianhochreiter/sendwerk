@@ -240,6 +240,7 @@ pub struct Transfer {
     downloads: u32,
     created_at: OffsetDateTime,
     recipients: Vec<String>,
+    owner: Option<String>,
 }
 
 impl Transfer {
@@ -254,6 +255,7 @@ impl Transfer {
             downloads: 0,
             created_at: OffsetDateTime::now_utc(),
             recipients: Vec::new(),
+            owner: None,
         }
     }
 
@@ -268,6 +270,7 @@ impl Transfer {
         downloads: u32,
         created_at: OffsetDateTime,
         recipients: Vec<String>,
+        owner: Option<String>,
     ) -> Self {
         Self {
             id,
@@ -278,6 +281,7 @@ impl Transfer {
             downloads,
             created_at,
             recipients,
+            owner,
         }
     }
 
@@ -319,6 +323,17 @@ impl Transfer {
     #[must_use]
     pub fn recipients(&self) -> &[String] {
         &self.recipients
+    }
+
+    /// The account a transfer belongs to. `None` for anonymous uploads on
+    /// instances that do not ask for a sign in.
+    #[must_use]
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    pub fn set_owner(&mut self, owner: impl Into<String>) {
+        self.owner = Some(owner.into());
     }
 
     /// Addresses the link goes to once the transfer is available. Deliberately
