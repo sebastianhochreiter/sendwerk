@@ -3,6 +3,23 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.3.1
+
+### Changed
+
+- signing in is required by default: an instance that is put on the internet
+  without any configuration now has a door with a lock instead of an open one.
+  `SENDWERK_AUTH_REQUIRED=0` opens it, and without a given access code the first
+  start prints one and writes it next to the database. Hosting catalogues ask for
+  this (PikaPods: "ship with login enabled by default") and it is the right
+  default regardless.
+
+### Added
+
+- `deploy/easypanel/`: a ready one-click template for `easypanel-io/templates`,
+  built and checked against their repository (their `build-templates` passes, the
+  generated JSON has the volume, the domain and a generated access code)
+
 ## 0.3.0
 
 ### Added

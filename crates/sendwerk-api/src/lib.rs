@@ -2162,9 +2162,12 @@ pub async fn serve(
         .filter(|value| *value > 0)
         .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
 
-    let auth_required = std::env::var("SENDWERK_AUTH_REQUIRED")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    // Ein offener Dienst ist der Ausnahmefall, nicht der Anfangszustand: wer
+    // die Instanz ins Netz stellt und nichts setzt, bekommt eine Tuer mit
+    // Schloss. Zum Aufmachen steht `0` da, wie in jeder Anleitung.
+    let auth_required = std::env::var("SENDWERK_AUTH_REQUIRED").map_or(true, |value| {
+        !(value == "0" || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no"))
+    });
 
     let app = router(AppState::new(
         store,

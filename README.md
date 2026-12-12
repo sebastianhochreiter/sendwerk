@@ -207,10 +207,10 @@ Open <http://127.0.0.1:8080/>, pick a file, copy the link. `curl -s
 There is no installer and no wizard, which means the first account has to be
 made on purpose:
 
-0. On a platform that starts the container for you, set nothing else: with
-   `SENDWERK_AUTH_REQUIRED=1` the first start generates an access code, keeps it
-   in `access-code.txt` next to the database and prints it once. Read it from the
-   container log.
+0. On a platform that starts the container for you, set nothing else: signing in
+   is required unless `SENDWERK_AUTH_REQUIRED=0` says otherwise, and the first
+   start generates an access code, keeps it in `access-code.txt` next to the
+   database and prints it once. Read it from the container log.
 1. Before the first start, put your own address in `SENDWERK_ADMIN_EMAILS`.
 2. Open the page. If `SENDWERK_ACCESS_CODE` is set, enter it once.
 3. Register with that address. The account that matches `SENDWERK_ADMIN_EMAILS`
@@ -219,10 +219,10 @@ made on purpose:
    an instance with a code does not create accounts for whoever finds
    `/register`.
 
-Without `SENDWERK_ACCESS_CODE` and without `SENDWERK_AUTH_REQUIRED`, anyone who
+With `SENDWERK_AUTH_REQUIRED=0` and without `SENDWERK_ACCESS_CODE`, anyone who
 reaches the port can create an account, and an account without a quota can fill
 the disk. That is the one setting to check before the service is reachable from
-the internet.
+the internet, which is why the default is the other way round.
 
 ### Requirements
 
@@ -233,9 +233,9 @@ host needs no C library, no Rust and no package manager.
 
 ## Configuration
 
-Everything comes from the environment. Without `SENDWERK_AUTH_REQUIRED` and
-without `SENDWERK_ACCESS_CODE` the instance is open to anyone who can reach it,
-which is fine for a test on 127.0.0.1 and wrong for the internet.
+Everything comes from the environment. Sign in is required by default; with
+`SENDWERK_AUTH_REQUIRED=0` the instance is open to anyone who can reach it, which
+is fine for a test on 127.0.0.1 and wrong for the internet.
 
 | variable | default | meaning |
 | --- | --- | --- |
