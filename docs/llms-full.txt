@@ -68,7 +68,7 @@ themselves. The figures for the others come from their own pages, as of December
 | Source code | open, AGPL-3.0, auditable | no | no | open, BSD-3 | open, AGPL |
 | Where the files live | with you, disk or your own S3 | with the provider, ad funded | Switzerland, Infomaniak data centres | with you | with you |
 | Limits | no fixed size, quota per account | 2 GB free, more by subscription | 50 GB per transfer, 30 days | no fixed size | the server's storage |
-| Installation | copy the binary, start the service | not applicable | not applicable | PHP stack, Composer, DB, SAML | LAMP stack, apps, updates |
+| Installation | copy the binary, or one container with a volume | not applicable | not applicable | PHP stack, Composer, DB, SAML | LAMP stack, apps, updates |
 | Memory footprint | 6 MB idle | not applicable | not applicable | PHP-FPM pool depending on load | PHP plus database, several services |
 | For whom | universities, associations, law firms, public bodies | private users, creatives | private users, small businesses | research networks | organisations that need collaboration |
 
