@@ -36,9 +36,14 @@ RUN addgroup -g 10001 sendwerk \
 
 COPY --from=build /src/target/x86_64-unknown-linux-musl/release/sendwerk /usr/local/bin/sendwerk
 
+# Sign in is on by default here, because a container on a hosting platform is
+# reachable from the internet the moment it starts. The first start then makes an
+# access code, stores it in /data/access-code.txt and prints it once, so there is
+# a way in without anyone preparing an environment variable beforehand.
 ENV SENDWERK_ADDR=0.0.0.0:8080 \
     SENDWERK_STORAGE=/data/chunks \
-    SENDWERK_DB=/data/transfers.db
+    SENDWERK_DB=/data/transfers.db \
+    SENDWERK_AUTH_REQUIRED=1
 
 VOLUME ["/data"]
 EXPOSE 8080

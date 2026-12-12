@@ -1,0 +1,60 @@
+# Elestio template for Sendwerk.
+#
+# Elestio reads this file from the root of a repository and turns it into a
+# deployable service: it builds the compose file next to it, publishes the port
+# over HTTPS on the assigned domain, and fills the placeholders
+# (`random_password`, `[EMAIL]`, `[CI_CD_DOMAIN]`) at deploy time.
+#
+# Shape taken from Elestio's own examples (elestio-examples/glpi and friends),
+# not invented: config, environments, ports, webUI.
+
+config:
+  runTime: "dockerCompose"
+  version: ""
+  framework: ""
+  # The compose file pulls the published image, it does not build one, so there is
+  # nothing to compile on the host.
+  buildCommand: "docker-compose pull"
+  buildDir: "/"
+  runCommand: "docker-compose up -d"
+  icon: ""
+  screenshot: ""
+
+environments:
+  - key: "SENDWERK_AUTH_REQUIRED"
+    value: "1"
+  # The first start generates an access code when none is set and prints it to the
+  # log. Elestio shows the container log in the dashboard; changing the value here
+  # to `random_password` (or your own) makes it deterministic instead.
+  - key: "SENDWERK_ADMIN_EMAILS"
+    value: "[EMAIL]"
+  - key: "SENDWERK_BASE_URL"
+    value: "https://[CI_CD_DOMAIN]"
+  - key: "SENDWERK_SMTP_HOST"
+    value: ""
+  - key: "SENDWERK_SMTP_PORT"
+    value: ""
+  - key: "SENDWERK_SMTP_USER"
+    value: ""
+  - key: "SENDWERK_SMTP_PASS"
+    value: ""
+  - key: "SENDWERK_SMTP_FROM"
+    value: ""
+  - key: "SENDWERK_SMTP_FROM_NAME"
+    value: "Sendwerk"
+
+ports:
+  - protocol: "HTTPS"
+    targetProtocol: "HTTP"
+    listeningPort: "443"
+    targetPort: "8080"
+    targetIP: "172.17.0.1"
+    public: true
+    path: "/"
+    isAuth: false
+
+webUI:
+  - url: "https://[CI_CD_DOMAIN]"
+    label: "Sendwerk"
+    login: "[EMAIL]"
+    password: ""

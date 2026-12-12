@@ -1842,9 +1842,27 @@ pub async fn serve(
     db: Arc<Store>,
     address: &str,
 ) -> std::io::Result<()> {
-    let access_code = std::env::var("SENDWERK_ACCESS_CODE")
+    // On a platform that starts the container for someone else (PikaPods, Elestio,
+    // a stack file) nobody sets an access code by hand before the first start.
+    // Without one, a pod with authentication on would have no way in: the register
+    // page is behind the gate. So the first start writes a random code next to the
+    // database and prints it once, and every later start reads it back. Removing
+    // the file and dropping the flag is the way back to an open instance.
+    let auth_required_early = std::env::var("SENDWERK_AUTH_REQUIRED")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let access_code = match std::env::var("SENDWERK_ACCESS_CODE")
         .ok()
-        .filter(|code| !code.trim().is_empty());
+        .filter(|code| !code.trim().is_empty())
+    {
+        Some(code) => Some(code),
+        None => first_run_access_code(
+            auth_required_early,
+            std::path::Path::new(
+                &std::env::var("SENDWERK_DB").unwrap_or_else(|_| "data/transfers.db".to_string()),
+            ),
+        ),
+    };
     let mailer = mail::MailerConfig::from_env();
     if mailer.is_some() {
         tracing::info!("mail is configured");
@@ -1937,6 +1955,82 @@ async fn shutdown_signal() {
     }
 }
 
+/// The access code of a pod nobody configured by hand: generated once, kept
+/// beside the database, printed once so the first visitor can copy it out of the
+/// container log.
+fn first_run_access_code(auth_required: bool, db_path: &std::path::Path) -> Option<String> {
+    if !auth_required {
+        return None;
+    }
+    let dir = db_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let file = dir.join("access-code.txt");
+    if let Ok(code) = std::fs::read_to_string(&file) {
+        let code = code.trim().to_string();
+        if !code.is_empty() {
+            tracing::info!("access code read from {}", file.display());
+            return Some(code);
+        }
+    }
+    let code = random_code();
+    if let Err(error) = write_private(&file, &code) {
+        tracing::warn!(
+            "could not store the access code in {}: {error}",
+            file.display()
+        );
+        return Some(code);
+    }
+    tracing::warn!(
+        "no SENDWERK_ACCESS_CODE set, so this instance made one: {code}\n\
+         it is stored in {} and needed once to create the first account",
+        file.display()
+    );
+    Some(code)
+}
+
+fn random_code() -> String {
+    // 96 bits from the OS, hex, which is what an operator can copy without
+    // mistyping it.
+    use std::fmt::Write as _;
+    let mut bytes = [0u8; 12];
+    if getrandom_fill(&mut bytes).is_err() {
+        // Better a weak code than an instance nobody can enter; the operator sees
+        // the warning in the log.
+        tracing::error!("no randomness from the OS, falling back to a weak access code");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        bytes.copy_from_slice(&now.to_le_bytes()[..12]);
+    }
+    let mut out = String::with_capacity(24);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn getrandom_fill(buffer: &mut [u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(buffer)
+}
+
+fn write_private(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(content.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.sync_all()
+}
+
 /// Chunks go to object storage when it is configured, otherwise to the disk.
 pub async fn chunk_store() -> std::io::Result<Arc<dyn ChunkStore>> {
     if let Some(s3) = S3Chunked::from_env() {
@@ -1952,4 +2046,43 @@ pub async fn filesystem_store() -> std::io::Result<Arc<dyn ChunkStore>> {
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(Arc::new(store))
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use super::*;
+
+    // A pod nobody configured by hand needs a way in that survives a restart.
+    #[test]
+    fn the_access_code_is_created_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("sendwerk-code-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let db = dir.join("transfers.db");
+
+        let first = first_run_access_code(true, &db).expect("a code");
+        let second = first_run_access_code(true, &db).expect("the same code");
+
+        assert_eq!(first, second, "a restart must not lock the operator out");
+        assert_eq!(first.len(), 24, "twelve bytes as hex");
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join("access-code.txt"))
+            .expect("file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "only the service user may read it");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_open_instance_gets_no_code() {
+        let dir = std::env::temp_dir().join(format!("sendwerk-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert!(first_run_access_code(false, &dir.join("transfers.db")).is_none());
+        assert!(!dir.join("access-code.txt").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

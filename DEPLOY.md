@@ -21,7 +21,7 @@ docker run -d --name sendwerk \
   ghcr.io/sebastianhochreiter/sendwerk:latest
 ```
 
-`compose.yaml` in the repository spells out the same settings, including the SMTP
+`docker-compose.yml` in the repository spells out the same settings, including the SMTP
 block. Build it yourself with `docker build -t sendwerk .` if you prefer your own
 copy.
 
@@ -32,12 +32,47 @@ one file.
 
 On a stop, `docker stop` sends SIGTERM and the process finishes the downloads that
 are still running, up to `SENDWERK_SHUTDOWN_GRACE` seconds (20 by default). Give
-the container a `stop_grace_period` above that value, as `compose.yaml` does, or
+the container a `stop_grace_period` above that value, as `docker-compose.yml` does, or
 docker kills it mid transfer.
 
 Behind a reverse proxy, keep the paths as they are and do not strip the prefix;
 `SENDWERK_BASE_URL` must match the address users see, or the links in the mail
 and the newsletter pages point at the wrong place.
+
+## 0c. PikaPods, Elestio and similar
+
+Platforms that start a container for you need four values and nothing else. Every
+one of them asks for these in its own words:
+
+| what they ask | value |
+| --- | --- |
+| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.1.2` |
+| port | `8080` (HTTP inside the container) |
+| volume, mount path | `/data`, any size from 5 GB, or 1 GB with chunks in a bucket |
+| health check path | `/status` |
+
+Sign in is on by default in the image. The first start generates an access code,
+writes it to `/data/access-code.txt` and prints it to the log once; that code is
+the way in until you have created the first account. Then set
+`SENDWERK_ADMIN_EMAILS` to that address, restart, and the account sees `/admin`.
+
+**Elestio** reads `deploy/elestio.yml` from a repository and builds from
+`docker-compose.yml` next to it, both of which are here. Copy `elestio.yml` into a
+repository of your own, point Elestio at it, and it fills in the domain and the
+mail settings. Elestio attaches real volumes on Lightsail, DigitalOcean, Scaleway,
+Vultr, Linode, Hetzner and OVH, which is what `/data` needs.
+
+**PikaPods** runs the catalog and, for anything else, the image you name. Their
+requirements for a catalog entry are public: an open source licence that allows
+commercial hosting (AGPL is named explicitly), an official unmodified image, one
+container with one HTTP port, sign in on by default, active development, and no
+potential for abuse. What is missing for a catalogue entry is demand and time, not
+a file in this repository; the way in is their form for app authors.
+
+Two things do not work there and are worth saying before someone tries: a platform
+that keeps the filesystem in memory or throws it away on deploy (DigitalOcean App
+Platform) loses the database on every restart, and serverless has no long running
+process to sweep expired transfers.
 
 ## 1. Build
 

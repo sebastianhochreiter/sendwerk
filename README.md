@@ -92,7 +92,7 @@ Works today, no container:
   Contabo, Netcup, IONOS, Scaleway, OVH. Copy the static binary, one unit file,
   done. This is what `DEPLOY.md` walks through.
 
-Works with the container image (`compose.yaml`, one volume):
+Works with the container image (`docker-compose.yml`, one volume):
 
 - PikaPods, Elestio, Fly.io, Railway, Render, Kubernetes, Docker on any host.
 - AWS ECS: EFS for the data directory, or EBS on a standalone task. Fargate's own
@@ -151,6 +151,10 @@ Open <http://127.0.0.1:8080/>, pick a file, copy the link. `curl -s
 There is no installer and no wizard, which means the first account has to be
 made on purpose:
 
+0. On a platform that starts the container for you, set nothing else: with
+   `SENDWERK_AUTH_REQUIRED=1` the first start generates an access code, keeps it
+   in `access-code.txt` next to the database and prints it once. Read it from the
+   container log.
 1. Before the first start, put your own address in `SENDWERK_ADMIN_EMAILS`.
 2. Open the page. If `SENDWERK_ACCESS_CODE` is set, enter it once.
 3. Register with that address. The account that matches `SENDWERK_ADMIN_EMAILS`

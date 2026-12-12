@@ -9,7 +9,7 @@
 
 services:
   sendwerk:
-    image: ghcr.io/sebastianhochreiter/sendwerk:v0.1.1
+    image: ghcr.io/sebastianhochreiter/sendwerk:v0.1.2
     # build: .   # uncomment to build from this checkout instead of pulling
     restart: unless-stopped
     # Longer than SENDWERK_SHUTDOWN_GRACE, or docker kills the process before it
@@ -20,8 +20,10 @@ services:
     environment:
       SENDWERK_ADDR: 0.0.0.0:8080
       SENDWERK_BASE_URL: https://files.example.org
-      SENDWERK_ACCESS_CODE: change-this-before-you-start
       SENDWERK_AUTH_REQUIRED: "1"
+      # No access code here on purpose: the first start makes one, keeps it in the
+      # volume and prints it to the log. `docker compose logs sendwerk | grep code`
+      # shows it, and it is the only way in until the first account exists.
       SENDWERK_ADMIN_EMAILS: you@example.org
       # Chunks on disk. For a bucket instead, drop SENDWERK_STORAGE and set
       # SENDWERK_S3_BUCKET, _ENDPOINT, _ACCESS_KEY, _SECRET_KEY, _REGION.

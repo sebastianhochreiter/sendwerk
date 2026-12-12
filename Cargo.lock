@@ -1087,7 +1087,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sendwerk-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "async-stream",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "sendwerk-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "sendwerk-db"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "redb",
  "sendwerk-core",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "sendwerk-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "hmac",

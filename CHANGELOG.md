@@ -3,6 +3,24 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.1.2
+
+### Added
+
+- the first start with `SENDWERK_AUTH_REQUIRED=1` and no access code generates
+  one, keeps it in `access-code.txt` next to the database (0600) and prints it
+  once. A pod that nobody prepared by hand still has a way in, and a restart does
+  not lock the operator out.
+- `deploy/elestio.yml`, written against Elestio's own template format
+- `DEPLOY.md` section 0c: the four values PikaPods, Elestio and similar ask for,
+  and what does not work there
+
+### Changed
+
+- `compose.yaml` is `docker-compose.yml`, because the older tooling on hosting
+  platforms only reads that name
+- the image turns authentication on by default
+
 ## 0.1.1
 
 ### Added
@@ -10,7 +28,7 @@ state, because there were no releases before it.
 - `Dockerfile` with a two stage build: Rust 1.89 compiles the static musl binary,
   the runtime is Alpine with the binary and an empty `/data`, user 10001, a
   healthcheck on `/status`. 24.6 MB, starts in half a second.
-- `compose.yaml` with the environment a real instance needs and the volume that
+- `docker-compose.yml` with the environment a real instance needs and the volume that
   carries the database.
 - a CI job that builds the image on every push, starts it once and only pushes to
   ghcr.io for a tag or a manual run
