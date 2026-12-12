@@ -65,6 +65,7 @@ const UPLOAD_JS: &str = r##"
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" :
   n < 1073741824 ? (n/1048576).toFixed(1) + " MB" : (n/1073741824).toFixed(2) + " GB";
 const $ = (s) => document.querySelector(s);
+const KEY = "sendwerk-pending";
 let picked = [];
 const list = $("#files"), go = $("#go"), hint = $("#hint");
 
@@ -108,16 +109,63 @@ $("#file").addEventListener("change", (e) => add(e.target.files));
 $("#drop").addEventListener("drop", (e) => add(e.dataTransfer.files));
 $("#drop").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("#file").click(); });
 
+function remember(id, entries) {
+  try { localStorage.setItem(KEY, JSON.stringify({ id, entries, at: Date.now() })); } catch {}
+}
+function forget() {
+  try { localStorage.removeItem(KEY); } catch {}
+}
+
+async function send(transferId, entries) {
+  const view = await get("rest/transfer/" + transferId);
+  const total = picked.reduce((a, i) => a + i.file.size, 0);
+  let sent = 0;
+
+  $("#progress").hidden = false;
+  $("#bar").style.width = "0%";
+
+  for (let index = 0; index < picked.length; index++) {
+    const item = picked[index];
+    const entry = entries.find((e) => e.name === item.file.name && e.size === item.file.size) ||
+      view.files.find((f) => f.name === item.file.name);
+    if (!entry) continue;
+
+    item.busy = true;
+    render();
+
+    const missing = view.files.find((f) => f.id === entry.file_id).missing;
+    const doneBefore = entry.chunks - missing.length;
+    sent += doneBefore * entry.chunk_size;
+    item.label = Math.round((doneBefore / entry.chunks) * 100) + " %";
+
+    for (const part of missing) {
+      const start = part * entry.chunk_size;
+      const blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
+      await put("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob);
+      sent += blob.size;
+      $("#bar").style.width = Math.min(100, Math.round((sent / total) * 100)) + "%";
+      item.label = Math.round(((part + 1) / entry.chunks) * 100) + " %";
+      render();
+    }
+
+    item.busy = false;
+    item.label = "fertig";
+    render();
+  }
+
+  const done = await post("rest/transfer/" + transferId + "/complete", {});
+  forget();
+  show(done);
+  hint.textContent = $("#done_text").content.textContent;
+  picked = [];
+  render();
+}
+
 go.addEventListener("click", async () => {
   go.disabled = true;
   hint.className = "hint";
   hint.textContent = "";
   $("#result").hidden = true;
-  $("#progress").hidden = false;
-  $("#bar").style.width = "0%";
-
-  const total = picked.reduce((a, i) => a + i.file.size, 0);
-  let sent = 0;
 
   try {
     const recipients = ($("#recipients").value || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -130,44 +178,54 @@ go.addEventListener("click", async () => {
 
     const entries = [];
     for (const item of picked) {
-      entries.push(await post("rest/transfer/" + transfer.id + "/file", {
+      const entry = await post("rest/transfer/" + transfer.id + "/file", {
         name: item.file.name, size: item.file.size,
-      }));
+      });
+      entries.push({ ...entry, name: item.file.name, size: item.file.size });
     }
+    remember(transfer.id, entries);
 
-    for (let index = 0; index < picked.length; index++) {
-      const item = picked[index], entry = entries[index];
-      item.busy = true;
-      render();
-      for (let part = 0; part < entry.chunks; part++) {
-        const start = part * entry.chunk_size;
-        const blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
-        await put("rest/transfer/" + transfer.id + "/file/" + entry.file_id + "/chunk/" + part, blob);
-        sent += blob.size;
-        $("#bar").style.width = Math.round((sent / total) * 100) + "%";
-        item.label = Math.round(((part + 1) / entry.chunks) * 100) + " %";
-        render();
-      }
-      item.busy = false;
-      item.label = "fertig";
-      render();
-    }
-
-    await post("rest/transfer/" + transfer.id + "/complete", {});
-    show(transfer);
-    hint.textContent = $("#done_text").content.textContent;
-    picked = [];
-    render();
+    await send(transfer.id, entries);
   } catch (error) {
     hint.className = "hint err";
     hint.textContent = error.message;
-    picked.forEach((i) => { if (i.busy) { i.busy = false; i.label = "Fehler"; } });
+    picked.forEach((i) => { if (i.busy) { i.busy = false; i.label = "unterbrochen"; } });
     render();
   } finally {
     $("#progress").hidden = true;
-    go.disabled = picked.length === 0;
   }
 });
+
+// Wiederaufnahme: ein unterbrochener Transfer liegt im Speicher des Browsers.
+// Die Dateien muessen erneut gewaehlt werden, weil der Browser sie nach einem
+// Neuladen nicht mehr herausgibt; hochgeladen wird nur, was noch fehlt.
+async function offerResume() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
+  if (!saved || !saved.id) return;
+  try {
+    const view = await get("rest/transfer/" + saved.id);
+    if (view.state !== "uploading") { forget(); return; }
+    const banner = $("#resume");
+    banner.hidden = false;
+    $("#resume-text").textContent = $("#resume_text").content.textContent
+      .replace("{n}", String(saved.entries.length));
+    $("#resume-pick").addEventListener("change", async (event) => {
+      const files = [...event.target.files];
+      const matching = files.filter((file) =>
+        saved.entries.some((e) => e.name === file.name && e.size === file.size));
+      if (!matching.length) { hint.className = "hint err"; hint.textContent = "Die Dateien passen nicht zum Transfer."; return; }
+      picked = matching.map((file) => ({ file, busy: false, label: "" }));
+      render();
+      banner.hidden = true;
+      try { await send(saved.id, saved.entries); } catch (error) {
+        hint.className = "hint err"; hint.textContent = error.message;
+      }
+    });
+    $("#resume-continue").addEventListener("click", () => $("#resume-pick").click());
+    $("#resume-discard").addEventListener("click", () => { forget(); banner.hidden = true; });
+  } catch { forget(); }
+}
 
 function show(transfer) {
   const url = new URL("t/" + transfer.id, location.href).href;
@@ -182,6 +240,11 @@ function show(transfer) {
   };
 }
 
+async function get(path) {
+  const response = await fetch(path, { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error(await describe(response));
+  return response.json();
+}
 async function post(path, body) {
   const response = await fetch(path, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
@@ -197,6 +260,8 @@ async function describe(response) {
   try { const p = await response.json(); return p.error ? p.error : response.statusText; }
   catch { return response.status + " " + response.statusText; }
 }
+
+offerResume();
 "##;
 
 /// Copy in German and English. The project this replaces serves universities in
@@ -234,6 +299,10 @@ pub struct Copy {
     pub link_label: &'static str,
     pub recipients: &'static str,
     pub recipients_hint: &'static str,
+    pub resume_text: &'static str,
+    pub resume_hint: &'static str,
+    pub resume_continue: &'static str,
+    pub resume_discard: &'static str,
 }
 
 pub fn copy_for(lang: &str) -> Copy {
@@ -271,6 +340,10 @@ pub fn copy_for(lang: &str) -> Copy {
             link_label: "Link for the recipients",
             recipients: "Send the link by mail to",
             recipients_hint: "one address, or several separated by commas, optional",
+            resume_text: "{n} file(s) were interrupted. You can finish the upload.",
+            resume_hint: "Choose the same files again, only the missing parts are sent.",
+            resume_continue: "Continue",
+            resume_discard: "Discard",
         }
     } else {
         Copy {
@@ -306,6 +379,10 @@ pub fn copy_for(lang: &str) -> Copy {
             link_label: "Link für die Empfänger",
             recipients: "Link per Mail an",
             recipients_hint: "eine Adresse, oder mehrere durch Komma getrennt, optional",
+            resume_text: "{n} Datei(en) wurden unterbrochen. Der Upload lässt sich fortsetzen.",
+            resume_hint: "Wählen Sie dieselben Dateien erneut, gesendet wird nur was fehlt.",
+            resume_continue: "Fortsetzen",
+            resume_discard: "Verwerfen",
         }
     }
 }
@@ -365,6 +442,15 @@ pub fn upload_page(copy: &Copy) -> String {
     let body = format!(
         r##"<h1>{title}</h1>
 <p class="lead">{tagline}</p>
+<div class="card" id="resume" hidden style="margin-bottom:16px;border-color:#cfdcff;background:#f4f7ff">
+  <p id="resume-text" style="margin:0;font-weight:600"></p>
+  <p style="margin:6px 0 0;color:var(--muted);font-size:14px">{resume_hint}</p>
+  <input id="resume-pick" type="file" multiple hidden>
+  <p style="margin:14px 0 0;display:flex;gap:8px">
+    <button class="ghost" id="resume-continue" type="button">{resume_continue}</button>
+    <button class="ghost" id="resume-discard" type="button">{resume_discard}</button>
+  </p>
+</div>
 <div class="card">
   <div class="drop" id="drop" role="button" tabindex="0">
     <strong>{drop_title}</strong><span>{drop_hint}</span>
@@ -401,6 +487,9 @@ pub fn upload_page(copy: &Copy) -> String {
         day_options = day_options,
         limit_label = copy.limit,
         limit_options = limit_options,
+        resume_hint = copy.resume_hint,
+        resume_continue = copy.resume_continue,
+        resume_discard = copy.resume_discard,
         recipients_label = copy.recipients,
         recipients_hint = copy.recipients_hint,
         send = copy.send,
@@ -413,10 +502,12 @@ pub fn upload_page(copy: &Copy) -> String {
         r##"<template id="done_text">{done}</template>
 <template id="meta_text">{meta}</template>
 <template id="copied">{copied}</template>
+<template id="resume_text">{resume_text}</template>
 <script>{js}</script>"##,
         done = copy.done_text,
         meta = copy.meta_text,
         copied = copy.copied,
+        resume_text = copy.resume_text,
         js = UPLOAD_JS,
     );
 

@@ -75,6 +75,17 @@ Empfaengerseite listet die Dateien mit Groesse, einzeln oder alles als ZIP, dazu
 Gueltigkeit und Download-Zaehler. Deutsch und Englisch umschaltbar, ohne externe
 Schriften oder Assets.
 
+## Mail und Wiederaufnahme
+
+Mail laeuft ueber einen eigenen Werkmail-Workspace `Sendwerk` mit der Domain
+`sendwerk.sebastianhochreiter.at`, drei DKIM-CNAMEs in Cloudflare, eigenem
+SMTP-Zugang und dem Absender `Sendwerk <sendwerk@sendwerk.sebastianhochreiter.at>`.
+Die Adresse `info@sebastianhochreiter.eu` ist als Testempfaenger bestaetigt.
+
+Ein unterbrochener Upload wird im Browser gemerkt und beim naechsten Besuch
+angeboten. Die Dateien muessen erneut gewaehlt werden, gesendet wird nur was
+laut Server noch fehlt.
+
 ## Naechste Schritte
 
 1. Aufraeum-Task fuer abgelaufene Transfers, dazu die Postgres-Variante des

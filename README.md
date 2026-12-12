@@ -111,8 +111,16 @@ completed and it has recipients, one message per recipient goes out with the
 link, in plain text and HTML, in the language the sender used. Without the
 variables the feature is off and nothing is sent.
 
-The test instance uses the werkmail relay with its own credential (label
-`sendwerk`), sender `sendwerk@werkmail-news.sebastianhochreiter.at`.
+The test instance uses its own werkmail workspace: domain
+`sendwerk.sebastianhochreiter.at`, DKIM verified, own SMTP credential, sender
+`Sendwerk <sendwerk@sendwerk.sebastianhochreiter.at>`.
+
+## Resuming an upload
+
+The browser keeps the id of a transfer that was interrupted in `localStorage`.
+On the next visit the page offers to continue, asks for the same files again
+(the browser does not hand them out after a reload) and sends only the parts
+that are still missing, which the server reports per file.
 
 ## Housekeeping
 
