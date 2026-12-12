@@ -72,6 +72,15 @@ The honest part of the comparison: FileSender can do more (SAML, client side
 encryption), Nextcloud is a platform. Sendwerk is one process, one directory to
 back up, around 5,400 lines of Rust you can read in an evening.
 
+## One language
+
+The server is one Rust binary: four crates, no `build.rs`, no C file, no
+JavaScript runtime next to it, no PHP. The page it serves is HTML, CSS and plain
+JavaScript without a framework, a bundler or a package manager, because that is
+what a browser speaks; nothing in the build needs Node. The one C part of the
+build is `ring`, which `rustls` uses for TLS. It is compiled once while building
+and does not run as a separate process or service.
+
 ## Install
 
 Ten minutes on a Debian or Ubuntu host, no C toolchain needed for the binary:
