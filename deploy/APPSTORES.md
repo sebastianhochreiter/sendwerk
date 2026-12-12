@@ -9,7 +9,7 @@ copy of one directory and nothing else.
 | `runtipi/` | `runtipi/runtipi-appstore` | `apps/sendwerk/` |
 | `umbrel/` | `getumbrel/umbrel-apps` | `sendwerk/` |
 | `casaos/` | `IceWhaleTech/CasaOS-AppStore` | `Apps/Sendwerk/` |
-| `railway/` | none, Railway reads `railway.json` from the repository root | `railway.json` |
+| `../railway.json` | none, Railway reads it from the repository root | `railway.json` |
 | `elestio.yml` | none, Elestio's catalogue is curated by their team | |
 
 ## What every definition assumes
@@ -28,7 +28,7 @@ copy of one directory and nothing else.
 - Easypanel: pull request open, `#1772`
 - Runtipi, Umbrel, CasaOS: prepared and validated as YAML and JSON, not yet run
   inside those systems
-- Railway: `railway.json` prepared, a template itself is created in their dashboard
+- Railway: `railway.json` at the repository root sets the healthcheck and restart policy; the template itself is created in their dashboard, which needs the account
 
 ## Version bump
 
