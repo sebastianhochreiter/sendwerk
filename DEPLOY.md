@@ -34,6 +34,13 @@ give it a hostname, and prints the address and the access code.
 Running it again is the upgrade path: it keeps `sendwerk.env`, the database and
 the chunks, and replaces the binary.
 
+A minimal image without `curl`: `apt-get install -y curl` first, or swap in
+`wget -qO- <url> | sudo bash`. Everything else the script installs itself.
+
+Measured on a bare Ubuntu 24.04 with systemd: three seconds from the one liner to
+a running instance that answers on `/status`. With a hostname and a certificate
+it takes as long as certbot needs, about half a minute.
+
 ## 0b. The short way, in a container
 
 If you would rather not touch systemd, the image does the same thing with one

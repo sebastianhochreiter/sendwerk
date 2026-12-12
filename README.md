@@ -128,6 +128,8 @@ certificate, and prints the address and the access code at the end. Running it
 again upgrades and keeps the data; `--uninstall` removes the program and keeps
 the data; `--check` only prints what it would do.
 
+If `curl` is missing, `apt-get install -y curl` once, or use `wget -qO- <url> | sudo bash`.
+
 If you would rather read it before running it, which is the right instinct:
 
 ```bash
