@@ -24,7 +24,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     store.put_chunk(transfer, file, 0, &first).await?;
     store.put_chunk(transfer, file, 1, &second).await?;
 
-    assert_eq!(store.chunk_len(transfer, file, 0).await?, first.len() as u64);
+    assert_eq!(
+        store.chunk_len(transfer, file, 0).await?,
+        first.len() as u64
+    );
     assert_eq!(store.get_chunk(transfer, file, 1).await?, second);
     assert_eq!(
         store.transfer_bytes(transfer).await?,
@@ -33,7 +36,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     store.delete_transfer(transfer).await?;
-    assert_eq!(store.transfer_bytes(transfer).await?, 0, "nothing may be left");
+    assert_eq!(
+        store.transfer_bytes(transfer).await?,
+        0,
+        "nothing may be left"
+    );
     assert!(
         store.get_chunk(transfer, file, 0).await.is_err(),
         "a deleted chunk is gone"

@@ -129,9 +129,10 @@ impl ChunkStore for FileSystemChunked {
         let path = self.chunk_path(transfer, file, index);
         match tokio::fs::read(&path).await {
             Ok(data) => Ok(data),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(StoreError::NotFound { file_id: file, index })
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(StoreError::NotFound {
+                file_id: file,
+                index,
+            }),
             Err(e) => Err(io(&path, e)),
         }
     }
@@ -145,9 +146,10 @@ impl ChunkStore for FileSystemChunked {
         let path = self.chunk_path(transfer, file, index);
         match tokio::fs::metadata(&path).await {
             Ok(meta) => Ok(meta.len()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(StoreError::NotFound { file_id: file, index })
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(StoreError::NotFound {
+                file_id: file,
+                index,
+            }),
             Err(e) => Err(io(&path, e)),
         }
     }
@@ -179,10 +181,10 @@ impl ChunkStore for FileSystemChunked {
                 .await
                 .map_err(|e| io(&file_dir, e))?;
             while let Some(chunk) = chunks.next_entry().await.map_err(|e| io(&file_dir, e))? {
-                if let Ok(meta) = chunk.metadata().await {
-                    if meta.is_file() {
-                        total += meta.len();
-                    }
+                if let Ok(meta) = chunk.metadata().await
+                    && meta.is_file()
+                {
+                    total += meta.len();
                 }
             }
         }
@@ -215,8 +217,14 @@ mod tests {
             .await
             .expect("put 1");
 
-        assert_eq!(store.get_chunk(transfer, file, 0).await.expect("get 0"), b"hello ");
-        assert_eq!(store.get_chunk(transfer, file, 1).await.expect("get 1"), b"world");
+        assert_eq!(
+            store.get_chunk(transfer, file, 0).await.expect("get 0"),
+            b"hello "
+        );
+        assert_eq!(
+            store.get_chunk(transfer, file, 1).await.expect("get 1"),
+            b"world"
+        );
         assert_eq!(store.chunk_len(transfer, file, 1).await.expect("len"), 5);
         assert_eq!(store.transfer_bytes(transfer).await.expect("bytes"), 11);
 
@@ -241,14 +249,24 @@ mod tests {
         let transfer = TransferId::new();
         let file = FileId::new();
 
-        store.put_chunk(transfer, file, 0, b"first").await.expect("first");
-        store.put_chunk(transfer, file, 0, b"second").await.expect("second");
-
-        assert_eq!(store.get_chunk(transfer, file, 0).await.expect("get"), b"second");
-
-        let mut entries = tokio::fs::read_dir(root.join(transfer.to_string()).join(file.to_string()))
+        store
+            .put_chunk(transfer, file, 0, b"first")
             .await
-            .expect("dir");
+            .expect("first");
+        store
+            .put_chunk(transfer, file, 0, b"second")
+            .await
+            .expect("second");
+
+        assert_eq!(
+            store.get_chunk(transfer, file, 0).await.expect("get"),
+            b"second"
+        );
+
+        let mut entries =
+            tokio::fs::read_dir(root.join(transfer.to_string()).join(file.to_string()))
+                .await
+                .expect("dir");
         let mut names = Vec::new();
         while let Some(entry) = entries.next_entry().await.expect("entry") {
             names.push(entry.file_name().to_string_lossy().to_string());
@@ -263,7 +281,10 @@ mod tests {
         let (store, root) = store().await;
         let transfer = TransferId::new();
         let file = FileId::new();
-        store.put_chunk(transfer, file, 0, b"data").await.expect("put");
+        store
+            .put_chunk(transfer, file, 0, b"data")
+            .await
+            .expect("put");
 
         store.delete_transfer(transfer).await.expect("delete");
         assert_eq!(store.transfer_bytes(transfer).await.expect("bytes"), 0);

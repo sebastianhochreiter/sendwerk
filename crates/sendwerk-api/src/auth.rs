@@ -9,8 +9,10 @@
 //! embedded database as everything else. Tokens are 32 bytes from the operating
 //! system and are compared as strings; there is nothing to guess.
 
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
+use argon2::password_hash::{
+    PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
+};
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;

@@ -48,6 +48,10 @@ mod tests {
     fn output_is_always_64_lowercase_characters() {
         let digest = sha256_hex(&[0xff; 1000]);
         assert_eq!(digest.len(), 64);
-        assert!(digest.chars().all(|c| c.is_ascii_hexdigit() && !c.is_uppercase()));
+        assert!(
+            digest
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_uppercase())
+        );
     }
 }

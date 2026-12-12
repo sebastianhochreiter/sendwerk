@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sendwerk · Große Dateien senden, sicher und ohne Umweg</title>
+<meta name="description" content="Sendwerk überträgt große Dateien: stückweise, wiederaufnehmbar, per Link oder Mail. Ein statisches Binary, Speicher in der EU, keine Werbung, kein Tracking.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4a3a'/%3E%3Cpath d='M9 11h14l-5 5 5 5H9z' fill='white'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --green:#0e4a3a; --green-deep:#0a3a2d; --green-light:#127a52;
+    --mint:#e9f6ef; --mint-2:#f7fbf9;
+    --ink:#12233a; --ink-soft:#4a5a6a; --line:#e3e9e7;
+    --white:#fff; --radius:14px; --max:1120px;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+  body{margin:0;background:var(--white);color:var(--ink);font:16px/1.6 var(--font)}
+  a{color:var(--green-light)}
+  a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #7fc7a4;outline-offset:3px;border-radius:8px}
+  h1,h2,h3{letter-spacing:-.02em}
+  .wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+
+  /* hero */
+  .hero{position:relative;min-height:min(760px,92vh);display:flex;flex-direction:column;
+    color:#fff;overflow:hidden;background:#0b2a44}
+  .scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .hero-top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:22px 0}
+  .brand{display:flex;align-items:center;gap:11px;font-weight:650;font-size:20px;letter-spacing:-.01em;color:#fff;text-decoration:none}
+  .brand .mark{width:30px;height:30px;border-radius:8px;background:#fff;display:grid;place-items:center}
+  .brand .mark svg{width:17px;height:17px;fill:var(--green)}
+  .top-actions{display:flex;align-items:center;gap:10px}
+  .top-actions a{color:#fff;text-decoration:none;font-size:15px;padding:10px 14px;border-radius:9px}
+  .top-actions a.solid{background:var(--green);border:1px solid rgba(255,255,255,.18)}
+  .top-actions a.line{border:1px solid rgba(255,255,255,.35)}
+
+  .hero-middle{position:relative;z-index:2;flex:1;display:grid;place-items:center;padding:18px 0 34px}
+  .upload{width:min(540px,100%);background:#fff;border-radius:18px;padding:24px 26px 18px;color:var(--ink);
+    box-shadow:0 30px 80px rgba(3,20,35,.35)}
+  .upload-head{display:flex;align-items:center;justify-content:center;gap:10px;padding-bottom:16px;
+    border-bottom:1px solid var(--line);font-weight:650;letter-spacing:-.01em}
+  .upload-head .mark{width:24px;height:24px;border-radius:7px;background:var(--green);display:grid;place-items:center}
+  .upload-head .mark svg{width:14px;height:14px;fill:#fff}
+  .dropzone{margin:18px 0 0;border:2px dashed #cddcd5;border-radius:14px;padding:22px 16px;text-align:center;
+    background:linear-gradient(180deg,#fbfdfc,#f4faf7);transition:border-color .15s,background .15s;cursor:pointer}
+  .dropzone.hover{border-color:var(--green-light);background:#eef8f3}
+  .plus{width:48px;height:48px;border-radius:13px;background:var(--green);display:grid;place-items:center;margin:0 auto 10px}
+  .plus svg{width:22px;height:22px;stroke:#fff;stroke-width:2.2;fill:none;stroke-linecap:round}
+  .dropzone strong{display:block;font-size:17px;font-weight:600}
+  .dropzone span{display:block;color:var(--ink-soft);font-size:14px;margin-top:4px}
+  .checks{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:7px;font-size:14px;color:var(--ink-soft)}
+  .checks li{display:flex;gap:10px;align-items:flex-start}
+  .checks svg{flex:0 0 18px;width:18px;height:18px;margin-top:2px}
+  .upload-foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);
+    display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--ink-soft)}
+  .upload-foot a{color:var(--ink-soft)}
+  .hero-foot{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:flex-end;
+    gap:16px;padding:0 0 22px;font-size:13.5px;color:rgba(255,255,255,.85)}
+  .hero-foot .chip{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);
+    padding:8px 12px;border-radius:9px;backdrop-filter:blur(6px)}
+
+  /* mint intro */
+  .intro{background:linear-gradient(180deg,var(--mint) 0%,#f4fbf7 62%,#fff 100%);padding:78px 0 84px}
+  .intro-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:52px;align-items:start}
+  .pill{display:inline-block;background:var(--green-light);color:#fff;font-size:13px;font-weight:600;
+    padding:7px 14px;border-radius:999px;margin-bottom:20px}
+  .intro h2{font-size:clamp(30px,3.4vw,42px);line-height:1.15;font-weight:400;margin:0 0 20px;max-width:16ch}
+  .intro p{color:var(--ink-soft);margin:0 0 14px;max-width:52ch}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .stat{background:#fff;border-radius:12px;padding:22px 22px 24px;box-shadow:0 1px 2px rgba(9,47,35,.05)}
+  .stat strong{display:block;font-size:27px;font-weight:650;letter-spacing:-.02em}
+  .stat span{display:block;color:var(--ink-soft);font-size:14px;margin-top:6px;line-height:1.45}
+
+  /* deep green */
+  .deep{background:radial-gradient(120% 120% at 15% 0%,#125741 0%,#0b3f31 55%,#082e24 100%);color:#fff;padding:78px 0 86px}
+  .deep .center{text-align:center;max-width:720px;margin:0 auto 44px}
+  .deep h2{font-size:clamp(26px,3vw,38px);font-weight:400;margin:0 0 14px}
+  .deep .center p{color:rgba(255,255,255,.78);margin:0}
+  .cards3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .gcard{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:24px}
+  .gcard h3{font-size:17.5px;margin:0 0 10px;font-weight:600}
+  .gcard p{margin:0;color:rgba(255,255,255,.76);font-size:15px}
+
+  /* features */
+  .features{padding:80px 0}
+  .features h2{font-size:clamp(26px,3vw,36px);font-weight:400;margin:0 0 12px}
+  .features .sub{color:var(--ink-soft);max-width:60ch;margin:0 0 34px}
+  .fgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:34px 28px}
+  .feat h3{font-size:16.5px;margin:0 0 6px}
+  .feat p{margin:0;color:var(--ink-soft);font-size:15px}
+  .feat .ico{width:36px;height:36px;border-radius:10px;background:var(--mint);display:grid;place-items:center;margin-bottom:12px}
+  .feat .ico svg{width:19px;height:19px;stroke:var(--green);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+  /* steps */
+  .steps{background:var(--mint-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:74px 0}
+  .steps ol{list-style:none;counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin:34px 0 0;padding:0}
+  .steps li{counter-increment:s;position:relative;padding-top:44px}
+  .steps li::before{content:counter(s);position:absolute;top:0;left:0;width:30px;height:30px;border-radius:999px;
+    background:var(--green);color:#fff;display:grid;place-items:center;font-size:14px;font-weight:650}
+  .steps h3{font-size:16.5px;margin:0 0 6px}
+  .steps p{margin:0;color:var(--ink-soft);font-size:15px}
+
+  /* faq */
+  .faq{padding:76px 0}
+  .faq h2{font-size:clamp(26px,3vw,34px);font-weight:400;margin:0 0 26px}
+  details{border-top:1px solid var(--line);padding:18px 0}
+  details:last-of-type{border-bottom:1px solid var(--line)}
+  summary{cursor:pointer;font-weight:600;font-size:16.5px;list-style:none;display:flex;justify-content:space-between;gap:16px}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"+";color:var(--green-light);font-weight:400;font-size:20px;line-height:1}
+  details[open] summary::after{content:"–"}
+  details p{margin:12px 0 0;color:var(--ink-soft);max-width:70ch}
+
+  /* cta + footer */
+  .cta{background:var(--green);color:#fff;padding:64px 0}
+  .cta .wrap{display:flex;justify-content:space-between;align-items:center;gap:26px;flex-wrap:wrap}
+  .cta h2{margin:0 0 8px;font-size:clamp(24px,2.6vw,32px);font-weight:400}
+  .cta p{margin:0;color:rgba(255,255,255,.8);max-width:52ch}
+  .cta a.button{background:#fff;color:var(--green);padding:13px 20px;border-radius:10px;text-decoration:none;font-weight:650}
+  footer{padding:30px 0 44px;color:var(--ink-soft);font-size:14px}
+  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  footer a{color:var(--ink-soft)}
+
+  @media (max-width:920px){
+    .intro-grid{grid-template-columns:1fr;gap:34px}
+    .cards3,.fgrid,.steps ol{grid-template-columns:1fr}
+    .hero{min-height:auto;padding-bottom:8px}
+    .hero-middle{padding:16px 0 30px}
+    .upload{padding:22px}
+    .hero-foot{flex-direction:column;align-items:flex-start;gap:10px}
+    .top-actions a.line{display:none}
+  }
+</style>
+</head>
+<body>
+
+<section class="hero" id="top">
+  <svg class="scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#0a2038"/><stop offset="45%" stop-color="#173b57"/>
+        <stop offset="72%" stop-color="#3c6a85"/><stop offset="100%" stop-color="#7fa3b3"/>
+      </linearGradient>
+      <linearGradient id="far" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#6d8ea3"/><stop offset="100%" stop-color="#3f5f74"/>
+      </linearGradient>
+      <linearGradient id="mid" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#3a5b70"/><stop offset="100%" stop-color="#22394a"/>
+      </linearGradient>
+      <linearGradient id="near" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#16293a"/><stop offset="100%" stop-color="#0b1a26"/>
+      </linearGradient>
+      <radialGradient id="glow" cx="0.78" cy="0.68" r="0.45">
+        <stop offset="0" stop-color="#f7d7a6" stop-opacity=".55"/>
+        <stop offset="60%" stop-color="#e7c39b" stop-opacity=".12"/>
+        <stop offset="100%" stop-color="#e7c39b" stop-opacity="0"/>
+      </radialGradient>
+      <filter id="soft" x="-10%" y="-10%" width="120%" height="130%">
+        <feGaussianBlur stdDeviation="2.4"/>
+      </filter>
+    </defs>
+    <rect width="1440" height="900" fill="url(#sky)"/>
+    <rect width="1440" height="900" fill="url(#glow)"/>
+    <path d="M0 520 L180 360 L300 470 L430 330 L560 500 L700 380 L830 520 L960 400 L1100 540 L1240 430 L1440 560 L1440 900 L0 900 Z" fill="url(#far)" opacity=".45" filter="url(#soft)"/>
+    <path d="M0 640 L210 470 L350 600 L520 430 L690 620 L860 480 L1010 640 L1180 500 L1330 620 L1440 560 L1440 900 L0 900 Z" fill="url(#mid)" opacity=".9"/>
+    <path d="M0 900 L0 700 L240 560 L430 700 L620 580 L820 730 L1010 600 L1210 740 L1440 620 L1440 900 Z" fill="url(#near)"/>
+    <path d="M180 360 L232 412 L300 470 L258 470 Z" fill="#ffffff" opacity=".2"/>
+    <path d="M430 330 L500 412 L560 500 L468 470 Z" fill="#ffffff" opacity=".17"/>
+    <path d="M960 400 L1022 462 L1100 540 L988 500 Z" fill="#ffffff" opacity=".15"/>
+    <path d="M210 470 L262 520 L350 600 L300 600 Z" fill="#dfeaf2" opacity=".12"/>
+    <path d="M520 430 L580 492 L690 620 L600 596 Z" fill="#dfeaf2" opacity=".1"/>
+    <path d="M1010 640 L1076 692 L1180 780 L1080 760 Z" fill="#dfeaf2" opacity=".08"/>
+  </svg>
+
+  <div class="wrap" style="display:flex;flex-direction:column;flex:1">
+    <div class="hero-top">
+      <a class="brand" href="#top">
+        <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16l-6 5 6 5H4z"/></svg></span>
+        Sendwerk
+      </a>
+      <div class="top-actions">
+        <a class="line" href="#funktionen">Funktionen</a>
+        <a class="solid" href="mailto:info@sebastianhochreiter.eu?subject=Sendwerk">Zugang anfragen</a>
+      </div>
+    </div>
+
+    <div class="hero-middle">
+      <div class="upload" id="drop">
+        <div class="upload-head">
+          <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16l-6 5 6 5H4z"/></svg></span>
+          Sendwerk
+        </div>
+
+        <div class="dropzone" id="zone" tabindex="0" role="button">
+          <div class="plus" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+          <strong>Dateien hier ablegen</strong>
+          <span>große Dateien, bis zu mehrere Gigabyte</span>
+        </div>
+
+        <ul class="checks">
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Unterbrochene Uploads werden fortgesetzt, nicht neu gestartet</span></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Ablaufdatum und Download-Limit pro Transfer</span></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dateien liegen in der EU, auf Wunsch in Ihrem eigenen Speicher</span></li>
+        </ul>
+
+        <div class="upload-foot">
+          <span>Ohne Werbung, ohne Tracking</span>
+          <a href="#faq">Wie es funktioniert</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="hero-foot">
+      <span class="chip">Selbst gehostet, ein Binary, kein PHP</span>
+      <span>Große Dateien senden · sicher &amp; nachvollziehbar</span>
+    </div>
+  </div>
+</section>
+
+<section class="intro" id="warum">
+  <div class="wrap intro-grid">
+    <div>
+      <span class="pill">Kostenlos, schnell und nachvollziehbar</span>
+      <h2>Große Dateien online mit Sendwerk senden</h2>
+      <p>Wer 4 GB Rohmaterial, einen Datensatz oder eine Projektdatei verschicken will, landet meist bei Diensten, die Werbung zeigen, Dateien auswerten oder nach drei Tagen löschen. Sendwerk macht nur das eine: Dateien sicher von A nach B bringen, mit klaren Grenzen und ohne Publikum.</p>
+      <p>Hochgeladen wird in Stücken. Bricht die Verbindung ab, geht es an derselben Stelle weiter. Der Empfänger bekommt einen Link oder eine Mail, der Absender sieht, ob und wie oft geladen wurde.</p>
+    </div>
+    <div class="stats">
+      <div class="stat"><strong>10 MB</strong><span>das gesamte Programm, ein statisches Binary</span></div>
+      <div class="stat"><strong>18 MB</strong><span>Speicher bei 100 gleichzeitigen Downloads einer 20-MB-Datei</span></div>
+      <div class="stat"><strong>20 Tage</strong><span>maximale Verfügbarkeit, danach wird gelöscht</span></div>
+      <div class="stat"><strong>S3</strong><span>oder Platte, umschaltbar ohne Codeänderung</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="deep">
+  <div class="wrap">
+    <div class="center">
+      <h2>Für Menschen, die Dateien wirklich loswerden wollen</h2>
+      <p>Kein Konto nötig, um einen Link zu öffnen. Kein Plugin, kein Client, keine App. Ein Browser genügt auf beiden Seiten.</p>
+    </div>
+    <div class="cards3">
+      <div class="gcard">
+        <h3>Wiederaufnahme statt Neustart</h3>
+        <p>Bei 8 GB entscheidet die Verbindung, nicht der Wille. Sendwerk merkt sich, welche Stücke angekommen sind, und schickt nur den Rest.</p>
+      </div>
+      <div class="gcard">
+        <h3>Der Absender bleibt im Bild</h3>
+        <p>Eine Seite mit allen eigenen Transfers: Zustand, Downloads, Ablaufdatum. Link erneut senden oder alles löschen, mit zwei Klicks.</p>
+      </div>
+      <div class="gcard">
+        <h3>Betrieb, den man erklären kann</h3>
+        <p>Ein Dienst, ein Datenverzeichnis, ein Bucket. Keine PHP-Erweiterungen, keine Composer-Updates, keine Datenbank, die mitgepflegt werden muss.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="features" id="funktionen">
+  <div class="wrap">
+    <h2>Was drin ist</h2>
+    <p class="sub">Der ganze Alltag eines Transfers, ohne Zusatzmodule.</p>
+    <div class="fgrid">
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></div><h3>Stückweiser Upload</h3><p>Mehrere Dateien pro Transfer, Fortschritt je Datei, Wiederaufnahme nach Abbruch.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></div><h3>Link oder Mail</h3><p>Ein Link zum Weitergeben oder eine Nachricht an mehrere Empfänger, in deren Sprache.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>Ablauf und Limit</h3><p>Verfügbarkeit bis 20 Tage, Downloads begrenzbar, danach wird automatisch aufgeräumt.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 7h16v11a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><path d="M8 7V5a1 1 0 011-1h6a1 1 0 011 1v2"/></svg></div><h3>ZIP für alles</h3><p>Mehrere Dateien in einem Archiv herunterladen, ohne Umweg über den Rechner des Absenders.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Konten und Rechte</h3><p>Anmeldung mit Passwort, Sitzungen, Verwaltung mit Kontingenten und Sperren.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0114-5M20 12a8 8 0 01-14 5"/><path d="M4 4v4h4M20 20v-4h-4"/></svg></div><h3>Speicher nach Wahl</h3><p>Platte oder S3-kompatibler Bucket: Garage, MinIO, Hetzner, R2, Bunny, AWS.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="steps">
+  <div class="wrap">
+    <h2 style="font-size:clamp(26px,3vw,34px);font-weight:400;margin:0">In drei Schritten</h2>
+    <ol>
+      <li><h3>Dateien wählen</h3><p>Ziehen oder auswählen, mehrere Dateien gleichzeitig. Der Upload läuft in Stücken und überlebt einen Abbruch.</p></li>
+      <li><h3>Grenzen setzen</h3><p>Ablaufdatum, Download-Limit und Empfänger. Wer keine Mail will, nimmt den Link.</p></li>
+      <li><h3>Teilen und beobachten</h3><p>Der Empfänger öffnet den Link und lädt. Der Absender sieht die Downloads und bekommt eine Nachricht.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="faq" id="faq">
+  <div class="wrap">
+    <h2>Häufige Fragen</h2>
+    <details>
+      <summary>Brauche ich ein Konto?</summary>
+      <p>Zum Öffnen eines Links nicht. Zum Senden auf einer Instanz, die Anmeldung verlangt, ja. Konten bestehen aus Adresse und Passwort, gehasht mit Argon2id.</p>
+    </details>
+    <details>
+      <summary>Wie groß dürfen Dateien sein?</summary>
+      <p>Es gibt keine feste Obergrenze im Programm, nur das Kontingent der Instanz. Übertragen wird in Stücken von 1 bis 5 MB, deshalb spielt die Dateigröße für den Speicherbedarf keine Rolle.</p>
+    </details>
+    <details>
+      <summary>Wo liegen die Dateien?</summary>
+      <p>Auf dem Server der Instanz oder in einem S3-kompatiblen Bucket, den der Betreiber wählt, bei uns in der EU. Nach Ablauf werden die Daten gelöscht, nicht archiviert.</p>
+    </details>
+    <details>
+      <summary>Was passiert bei einem Verbindungsabbruch?</summary>
+      <p>Der Browser merkt sich den Transfer. Beim nächsten Besuch bietet er an, weiterzumachen, und schickt nur die fehlenden Stücke.</p>
+    </details>
+    <details>
+      <summary>Ist Sendwerk Open Source?</summary>
+      <p>Die Lizenz ist BSD-3-Clause. Der Quellcode wird derzeit auf Anfrage geteilt und soll öffentlich werden, damit Hochschulen und Vereine ihn prüfen und selbst betreiben können.</p>
+    </details>
+    <details>
+      <summary>Warum nicht einfach ein bestehender Dienst?</summary>
+      <p>Weil die meisten entweder Werbung und Auswertung mitbringen oder sich nur mit PHP und einem halben Dutzend Erweiterungen betreiben lassen. Sendwerk ist ein Binary, das man auf einen Server legt und versteht.</p>
+    </details>
+  </div>
+</section>
+
+<section class="cta">
+  <div class="wrap">
+    <div>
+      <h2>Selbst ausprobieren</h2>
+      <p>Die Testinstanz läuft. Zugang auf Anfrage, für Hochschulen und Vereine gern mit Blick in den Code.</p>
+    </div>
+    <a class="button" href="mailto:info@sebastianhochreiter.eu?subject=Sendwerk%20Testzugang">Zugang anfragen</a>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Sendwerk · BSD-3-Clause · gebaut in Wien</span>
+    <span>Kein Tracking, keine externen Schriften, keine Werbe-Cookies</span>
+  </div>
+</footer>
+
+<script>
+  var zone = document.getElementById('zone');
+  ['dragenter','dragover'].forEach(function (t) {
+    zone.addEventListener(t, function (e) { e.preventDefault(); zone.classList.add('hover'); });
+  });
+  ['dragleave','drop'].forEach(function (t) {
+    zone.addEventListener(t, function (e) { e.preventDefault(); zone.classList.remove('hover'); });
+  });
+  zone.addEventListener('click', function () {
+    location.href = 'mailto:info@sebastianhochreiter.eu?subject=Sendwerk%20Testzugang';
+  });
+  zone.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); zone.click(); }
+  });
+</script>
+</body>
+</html>

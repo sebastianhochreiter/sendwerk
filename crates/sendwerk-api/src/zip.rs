@@ -39,11 +39,6 @@ impl Zip {
         });
     }
 
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Writes the archive. Offsets are tracked while writing so the central
     /// directory can point at the local headers.
     pub fn finish(self) -> Vec<u8> {
@@ -140,7 +135,10 @@ mod tests {
         let bytes = zip.finish();
 
         assert_eq!(&bytes[0..4], &0x0403_4b50u32.to_le_bytes());
-        assert_eq!(&bytes[bytes.len() - 22..bytes.len() - 18], &0x0605_4b50u32.to_le_bytes());
+        assert_eq!(
+            &bytes[bytes.len() - 22..bytes.len() - 18],
+            &0x0605_4b50u32.to_le_bytes()
+        );
         assert!(bytes.windows(5).any(|w| w == b"a.txt"));
     }
 

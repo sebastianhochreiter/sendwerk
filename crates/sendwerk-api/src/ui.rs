@@ -422,8 +422,16 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         body = body,
         footer = copy.footer,
         script = script,
-        de = if copy.lang == "de" { r##" aria-current="true""## } else { "" },
-        en = if copy.lang == "en" { r##" aria-current="true""## } else { "" },
+        de = if copy.lang == "de" {
+            r##" aria-current="true""##
+        } else {
+            ""
+        },
+        en = if copy.lang == "en" {
+            r##" aria-current="true""##
+        } else {
+            ""
+        },
     )
 }
 
@@ -623,9 +631,14 @@ fn escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-
 /// Login page. Offers a password form and, when configured, the providers.
-pub fn sign_in_page(copy: &Copy, oidc: bool, saml: bool, error: Option<&str>, prefix: &str) -> String {
+pub fn sign_in_page(
+    copy: &Copy,
+    oidc: bool,
+    saml: bool,
+    error: Option<&str>,
+    prefix: &str,
+) -> String {
     let notice = error
         .map(|text| format!(r#"<p class="hint err">{}</p>"#, escape(text)))
         .unwrap_or_default();
@@ -638,7 +651,9 @@ pub fn sign_in_page(copy: &Copy, oidc: bool, saml: bool, error: Option<&str>, pr
         if saml {
             buttons.push_str(r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/saml/login">Weiter mit SAML</a>"#);
         }
-        format!(r#"<div style="margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px">oder</div>{buttons}"#)
+        format!(
+            r#"<div style="margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px">oder</div>{buttons}"#
+        )
     } else {
         String::new()
     };
@@ -658,7 +673,11 @@ pub fn sign_in_page(copy: &Copy, oidc: bool, saml: bool, error: Option<&str>, pr
   {notice}
   <p class="meta">Noch kein Konto? <a href="{prefix}/register">Konto erstellen</a></p>
 </div>"#,
-        title = if copy.lang == "de" { "Anmelden" } else { "Sign in" },
+        title = if copy.lang == "de" {
+            "Anmelden"
+        } else {
+            "Sign in"
+        },
         lead = if copy.lang == "de" {
             "Mit Passwort oder über Ihre Einrichtung."
         } else {
@@ -691,7 +710,11 @@ pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
   </form>
   {notice}
 </div>"#,
-        title = if copy.lang == "de" { "Konto erstellen" } else { "Create account" },
+        title = if copy.lang == "de" {
+            "Konto erstellen"
+        } else {
+            "Create account"
+        },
         lead = if copy.lang == "de" {
             "Damit sehen Sie Ihre eigenen Transfers und können sie verwalten."
         } else {
@@ -702,7 +725,6 @@ pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
     );
     shell(copy, &body, "")
 }
-
 
 /// One row on the "my transfers" page.
 pub struct MyTransfer {
@@ -720,12 +742,48 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
         .map(|code| {
             let de = copy.lang != "en";
             let text = match code {
-                "deleted" => if de { "Transfer und Dateien sind gelöscht." } else { "Transfer and files are deleted." },
-                "sent" => if de { "Die Mail ist erneut unterwegs." } else { "The mail is on its way again." },
-                "norecipients" => if de { "Für diesen Transfer gibt es keine Empfänger." } else { "This transfer has no recipients." },
-                "nomail" => if de { "Der Mailversand ist auf dieser Instanz nicht eingerichtet." } else { "Mail is not configured on this instance." },
-                "denied" => if de { "Das ist nicht Ihr Transfer." } else { "That transfer belongs to someone else." },
-                "notfound" => if de { "Den Transfer gibt es nicht mehr." } else { "That transfer does not exist." },
+                "deleted" => {
+                    if de {
+                        "Transfer und Dateien sind gelöscht."
+                    } else {
+                        "Transfer and files are deleted."
+                    }
+                }
+                "sent" => {
+                    if de {
+                        "Die Mail ist erneut unterwegs."
+                    } else {
+                        "The mail is on its way again."
+                    }
+                }
+                "norecipients" => {
+                    if de {
+                        "Für diesen Transfer gibt es keine Empfänger."
+                    } else {
+                        "This transfer has no recipients."
+                    }
+                }
+                "nomail" => {
+                    if de {
+                        "Der Mailversand ist auf dieser Instanz nicht eingerichtet."
+                    } else {
+                        "Mail is not configured on this instance."
+                    }
+                }
+                "denied" => {
+                    if de {
+                        "Das ist nicht Ihr Transfer."
+                    } else {
+                        "That transfer belongs to someone else."
+                    }
+                }
+                "notfound" => {
+                    if de {
+                        "Den Transfer gibt es nicht mehr."
+                    } else {
+                        "That transfer does not exist."
+                    }
+                }
                 other => other,
             };
             format!(r#"<p class="hint">{}</p>"#, escape(text))
@@ -736,7 +794,11 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
         format!(
             r#"<h1>{title}</h1><p class="lead">{lead}</p>
 <div class="card"><p class="meta">{empty}</p><p style="margin-top:14px"><a class="button" href="{prefix}/">{send}</a></p></div>"#,
-            title = if copy.lang == "de" { "Meine Transfers" } else { "My transfers" },
+            title = if copy.lang == "de" {
+                "Meine Transfers"
+            } else {
+                "My transfers"
+            },
             lead = if copy.lang == "de" {
                 "Alles, was Sie von diesem Konto aus verschickt haben."
             } else {
@@ -747,7 +809,11 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
             } else {
                 "Nothing sent yet."
             },
-            send = if copy.lang == "de" { "Dateien senden" } else { "Send files" },
+            send = if copy.lang == "de" {
+                "Dateien senden"
+            } else {
+                "Send files"
+            },
             prefix = prefix,
         )
     } else {
@@ -805,15 +871,27 @@ document.querySelectorAll('.copy').forEach(function (button) {{
   }});
 }});
 </script>"#,
-            title = if copy.lang == "de" { "Meine Transfers" } else { "My transfers" },
+            title = if copy.lang == "de" {
+                "Meine Transfers"
+            } else {
+                "My transfers"
+            },
             lead = if copy.lang == "de" {
                 "Alles, was Sie von diesem Konto aus verschickt haben."
             } else {
                 "Everything you have sent from this account."
             },
             items = items,
-            send = if copy.lang == "de" { "Dateien senden" } else { "Send files" },
-            copied = if copy.lang == "de" { "Kopiert" } else { "Copied" },
+            send = if copy.lang == "de" {
+                "Dateien senden"
+            } else {
+                "Send files"
+            },
+            copied = if copy.lang == "de" {
+                "Kopiert"
+            } else {
+                "Copied"
+            },
             prefix = prefix,
         )
     };
@@ -882,12 +960,32 @@ pub fn admin_page(
 <div class="tline" style="margin-top:8px"><strong>{bytes_label}</strong><span class="meta">{bytes}</span></div></div>
 <div class="card"><h2 style="margin-top:0">{users_heading}</h2><ul class="transfers">{rows}</ul></div>
 <div class="card"><h2 style="margin-top:0">{log_heading}</h2><ul class="events">{log}</ul></div>"#,
-        title = if copy.lang == "de" { "Verwaltung" } else { "Administration" },
-        users_label = if copy.lang == "de" { "Konten" } else { "Accounts" },
-        transfers_label = if copy.lang == "de" { "Transfers" } else { "Transfers" },
-        bytes_label = if copy.lang == "de" { "Gespeichert" } else { "Stored" },
-        users_heading = if copy.lang == "de" { "Konten" } else { "Accounts" },
-        log_heading = if copy.lang == "de" { "Letzte Vorgänge" } else { "Recent events" },
+        title = if copy.lang == "de" {
+            "Verwaltung"
+        } else {
+            "Administration"
+        },
+        users_label = if copy.lang == "de" {
+            "Konten"
+        } else {
+            "Accounts"
+        },
+        transfers_label = "Transfers",
+        bytes_label = if copy.lang == "de" {
+            "Gespeichert"
+        } else {
+            "Stored"
+        },
+        users_heading = if copy.lang == "de" {
+            "Konten"
+        } else {
+            "Accounts"
+        },
+        log_heading = if copy.lang == "de" {
+            "Letzte Vorgänge"
+        } else {
+            "Recent events"
+        },
         user_count = users.len(),
         transfers = transfers,
         bytes = human(bytes),

@@ -60,7 +60,11 @@ impl MailerConfig {
 
     #[must_use]
     pub fn link(&self, transfer: &Transfer) -> String {
-        format!("{}/t/{}", self.base_url.trim_end_matches('/'), transfer.id())
+        format!(
+            "{}/t/{}",
+            self.base_url.trim_end_matches('/'),
+            transfer.id()
+        )
     }
 }
 
@@ -157,7 +161,13 @@ pub async fn send_links(
     Ok(sent)
 }
 
-fn html_body(heading: &str, link: &str, transfer: &Transfer, files: &[String], cta: &str) -> String {
+fn html_body(
+    heading: &str,
+    link: &str,
+    transfer: &Transfer,
+    files: &[String],
+    cta: &str,
+) -> String {
     let items: String = files
         .iter()
         .map(|file| {
@@ -187,7 +197,12 @@ fn html_body(heading: &str, link: &str, transfer: &Transfer, files: &[String], c
 
 fn date(transfer: &Transfer) -> String {
     let expires = transfer.expires_at();
-    format!("{:02}.{:02}.{}", expires.day(), u8::from(expires.month()), expires.year())
+    format!(
+        "{:02}.{:02}.{}",
+        expires.day(),
+        u8::from(expires.month()),
+        expires.year()
+    )
 }
 
 fn human(bytes: u64) -> String {
@@ -204,7 +219,6 @@ fn human(bytes: u64) -> String {
     }
 }
 
-
 /// One short message, same shape as the others: text plus minimal HTML.
 pub async fn send_notice(
     config: &MailerConfig,
@@ -215,7 +229,9 @@ pub async fn send_notice(
     let transport = config.transport();
     let html = format!(
         "<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#151a1f\">{}</div>",
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('\n', "<br>")
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('\n', "<br>")
     );
     let message = Message::builder()
         .from(Mailbox::new(
@@ -225,11 +241,11 @@ pub async fn send_notice(
                 .parse()
                 .map_err(|e: lettre::address::AddressError| e.to_string())?,
         ))
-        .to(to.parse().map_err(|e: lettre::address::AddressError| e.to_string())?)
+        .to(to
+            .parse()
+            .map_err(|e: lettre::address::AddressError| e.to_string())?)
         .subject(subject)
-        .multipart(
-            MultiPart::alternative_plain_html(text.to_string(), html),
-        )
+        .multipart(MultiPart::alternative_plain_html(text.to_string(), html))
         .map_err(|e| e.to_string())?;
 
     transport

@@ -38,7 +38,11 @@ impl ChunkGrid {
     #[must_use]
     pub fn with_chunk_size(chunk_size: u64, total_size: u64) -> Self {
         Self {
-            chunk_size: if chunk_size == 0 { DEFAULT_CHUNK_SIZE } else { chunk_size },
+            chunk_size: if chunk_size == 0 {
+                DEFAULT_CHUNK_SIZE
+            } else {
+                chunk_size
+            },
             total_size,
         }
     }
@@ -90,7 +94,7 @@ impl ChunkGrid {
 
     /// Every index in the grid, in order.
     pub fn indices(&self) -> impl Iterator<Item = u64> + '_ {
-        (0..self.chunk_count()).into_iter()
+        0..self.chunk_count()
     }
 }
 
@@ -139,7 +143,10 @@ mod tests {
         let grid = ChunkGrid::new(1_000, 1_000).expect("valid grid");
         assert!(matches!(
             grid.chunk_len(1),
-            Err(ChunkError::IndexOutOfRange { index: 1, chunks: 1 })
+            Err(ChunkError::IndexOutOfRange {
+                index: 1,
+                chunks: 1
+            })
         ));
     }
 

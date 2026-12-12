@@ -85,6 +85,8 @@ struct Row {
     recipients: Vec<String>,
     #[serde(default)]
     owner: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
     files: Vec<FileRow>,
 }
 
@@ -108,6 +110,7 @@ impl Row {
             created_at: transfer.created_at().unix_timestamp(),
             recipients: transfer.recipients().to_vec(),
             owner: transfer.owner().map(str::to_string),
+            lang: transfer.lang().map(str::to_string),
             files: transfer
                 .files()
                 .iter()
@@ -138,8 +141,8 @@ impl Row {
             "closed" => TransferState::Closed,
             other => return Err(DbError::Invalid(format!("unknown state {other}"))),
         };
-        let validity = Validity::new(self.validity_days)
-            .map_err(|e| DbError::Invalid(e.to_string()))?;
+        let validity =
+            Validity::new(self.validity_days).map_err(|e| DbError::Invalid(e.to_string()))?;
 
         let mut files = Vec::with_capacity(self.files.len());
         for file in self.files {
@@ -168,6 +171,7 @@ impl Row {
                 .unwrap_or_else(|_| OffsetDateTime::now_utc()),
             self.recipients,
             self.owner,
+            self.lang,
         ))
     }
 }
@@ -310,8 +314,16 @@ mod tests {
         let file = transfer.files()[0].id();
         store.insert(&transfer).expect("insert");
 
-        transfer.file_mut(file).expect("file").mark_chunk(1).expect("1");
-        transfer.file_mut(file).expect("file").mark_chunk(2).expect("2");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(1)
+            .expect("1");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(2)
+            .expect("2");
         transfer.complete().expect("complete");
         store.update(&transfer).expect("update");
 
@@ -436,7 +448,7 @@ impl Store {
             let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
             users.push(serde_json::from_str(value.value())?);
         }
-        users.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        users.sort_by_key(|user| std::cmp::Reverse(user.created_at));
         Ok(users)
     }
 
@@ -507,7 +519,11 @@ impl Store {
             return Ok(None);
         };
         let row: serde_json::Value = serde_json::from_str(value.value())?;
-        let user_id = row.get("user_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let user_id = row
+            .get("user_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
         let expires_at = row.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0);
         Ok(Some((user_id, expires_at)))
     }

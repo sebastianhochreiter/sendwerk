@@ -6,10 +6,10 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use sendwerk_api::{router, AppState};
+use sendwerk_api::{AppState, router};
 use sendwerk_db::Store;
 use sendwerk_storage::FileSystemChunked;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -84,16 +84,27 @@ async fn a_transfer_becomes_available_after_every_chunk() {
     assert_eq!(file["chunks"], 3);
     let file_id = file["file_id"].as_str().expect("file").to_string();
 
-    for (index, bytes) in [(0, b"abcd".as_slice()), (1, b"efgh".as_slice()), (2, b"ij".as_slice())] {
+    for (index, bytes) in [
+        (0, b"abcd".as_slice()),
+        (1, b"efgh".as_slice()),
+        (2, b"ij".as_slice()),
+    ] {
         let (status, _) = send(
             &app,
-            put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/{index}"), bytes),
+            put_bytes(
+                &format!("/rest/transfer/{id}/file/{file_id}/chunk/{index}"),
+                bytes,
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "chunk {index}");
     }
 
-    let (status, view) = send(&app, post_json(&format!("/rest/transfer/{id}/complete"), json!({}))).await;
+    let (status, view) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["state"], "available");
 
@@ -107,7 +118,12 @@ async fn a_transfer_becomes_available_after_every_chunk() {
         .await
         .expect("download");
     assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     assert_eq!(&body[..], b"abcdefghij");
 
     tokio::fs::remove_dir_all(&root).await.ok();
@@ -130,21 +146,56 @@ async fn a_premature_complete_answers_409_and_keeps_the_transfer_uploadable() {
     .await;
     let file_id = file["file_id"].as_str().expect("file").to_string();
 
-    send(&app, put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), b"abcd")).await;
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"abcd",
+        ),
+    )
+    .await;
 
-    let (status, body) = send(&app, post_json(&format!("/rest/transfer/{id}/complete"), json!({}))).await;
+    let (status, body) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"], "transfer_files_incomplete");
     assert_eq!(body["pending_files"][0].as_str().expect("pending"), file_id);
 
-    let (_, view) = send(&app, Request::get(format!("/rest/transfer/{id}")).body(Body::empty()).expect("request")).await;
+    let (_, view) = send(
+        &app,
+        Request::get(format!("/rest/transfer/{id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
     assert_eq!(view["state"], "uploading");
     assert_eq!(view["files"][0]["missing"], json!([1, 2]));
 
-    send(&app, put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/1"), b"efgh")).await;
-    send(&app, put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/2"), b"ij")).await;
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/1"),
+            b"efgh",
+        ),
+    )
+    .await;
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/2"),
+            b"ij",
+        ),
+    )
+    .await;
 
-    let (status, view) = send(&app, post_json(&format!("/rest/transfer/{id}/complete"), json!({}))).await;
+    let (status, view) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "second attempt succeeds");
     assert_eq!(view["state"], "available");
 
@@ -168,13 +219,22 @@ async fn a_chunk_of_the_wrong_length_is_refused() {
 
     let (status, body) = send(
         &app,
-        put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), b"toolong"),
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"toolong",
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "chunk_length_mismatch");
 
-    let (_, view) = send(&app, Request::get(format!("/rest/transfer/{id}")).body(Body::empty()).expect("request")).await;
+    let (_, view) = send(
+        &app,
+        Request::get(format!("/rest/transfer/{id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
     assert_eq!(view["files"][0]["missing"], json!([0, 1, 2]));
 
     tokio::fs::remove_dir_all(&root).await.ok();
@@ -183,7 +243,11 @@ async fn a_chunk_of_the_wrong_length_is_refused() {
 #[tokio::test]
 async fn a_download_limit_is_enforced() {
     let (app, root) = app().await;
-    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({ "max_downloads": 1 }))).await;
+    let (_, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "max_downloads": 1 })),
+    )
+    .await;
     let id = transfer["id"].as_str().expect("id").to_string();
     let (_, file) = send(
         &app,
@@ -194,19 +258,38 @@ async fn a_download_limit_is_enforced() {
     )
     .await;
     let file_id = file["file_id"].as_str().expect("file").to_string();
-    send(&app, put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), b"abcd")).await;
-    send(&app, post_json(&format!("/rest/transfer/{id}/complete"), json!({}))).await;
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"abcd",
+        ),
+    )
+    .await;
+    send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
 
     let first = app
         .clone()
-        .oneshot(Request::get(format!("/download/{id}/{file_id}")).body(Body::empty()).expect("request"))
+        .oneshot(
+            Request::get(format!("/download/{id}/{file_id}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
         .await
         .expect("first");
     assert_eq!(first.status(), StatusCode::OK);
 
     let second = app
         .clone()
-        .oneshot(Request::get(format!("/download/{id}/{file_id}")).body(Body::empty()).expect("request"))
+        .oneshot(
+            Request::get(format!("/download/{id}/{file_id}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
         .await
         .expect("second");
     assert_eq!(second.status(), StatusCode::FORBIDDEN);
@@ -217,7 +300,13 @@ async fn a_download_limit_is_enforced() {
 #[tokio::test]
 async fn status_reports_the_service_as_healthy() {
     let (app, root) = app().await;
-    let (status, body) = send(&app, Request::get("/status").body(Body::empty()).expect("request")).await;
+    let (status, body) = send(
+        &app,
+        Request::get("/status")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
     tokio::fs::remove_dir_all(&root).await.ok();
@@ -225,8 +314,7 @@ async fn status_reports_the_service_as_healthy() {
 
 #[tokio::test]
 async fn a_transfer_survives_a_restart() {
-    let database =
-        std::env::temp_dir().join(format!("sendwerk-restart-{}", uuid::Uuid::new_v4()));
+    let database = std::env::temp_dir().join(format!("sendwerk-restart-{}", uuid::Uuid::new_v4()));
 
     let (id, file_id) = {
         let (app, _) = app_at(&database).await;
@@ -241,8 +329,19 @@ async fn a_transfer_survives_a_restart() {
         )
         .await;
         let file_id = file["file_id"].as_str().expect("file").to_string();
-        send(&app, put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), b"abcd")).await;
-        let (status, _) = send(&app, post_json(&format!("/rest/transfer/{id}/complete"), json!({}))).await;
+        send(
+            &app,
+            put_bytes(
+                &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+                b"abcd",
+            ),
+        )
+        .await;
+        let (status, _) = send(
+            &app,
+            post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         (id, file_id)
     };
@@ -270,7 +369,12 @@ async fn a_transfer_survives_a_restart() {
         .await
         .expect("download");
     assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     assert_eq!(&body[..], b"abcd");
 
     tokio::fs::remove_dir_all(&root).await.ok();
@@ -279,13 +383,14 @@ async fn a_transfer_survives_a_restart() {
 
 #[tokio::test]
 async fn a_local_account_can_sign_in_and_create_a_transfer() {
-    let database =
-        std::env::temp_dir().join(format!("sendwerk-auth-{}", uuid::Uuid::new_v4()));
+    let database = std::env::temp_dir().join(format!("sendwerk-auth-{}", uuid::Uuid::new_v4()));
     let (app, root) = app_at(&database).await;
 
     let form = Request::post("/auth/register")
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from("name=Test&email=test%40example.org&password=langespasswort1"))
+        .body(Body::from(
+            "name=Test&email=test%40example.org&password=langespasswort1",
+        ))
         .expect("request");
     let response = app.clone().oneshot(form).await.expect("register");
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -329,13 +434,14 @@ async fn a_local_account_can_sign_in_and_create_a_transfer() {
 
 #[tokio::test]
 async fn a_wrong_password_is_refused() {
-    let database =
-        std::env::temp_dir().join(format!("sendwerk-auth2-{}", uuid::Uuid::new_v4()));
+    let database = std::env::temp_dir().join(format!("sendwerk-auth2-{}", uuid::Uuid::new_v4()));
     let (app, root) = app_at(&database).await;
 
     let form = Request::post("/auth/register")
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from("name=Test&email=zwei%40example.org&password=langespasswort1"))
+        .body(Body::from(
+            "name=Test&email=zwei%40example.org&password=langespasswort1",
+        ))
         .expect("request");
     app.clone().oneshot(form).await.expect("register");
 
@@ -349,7 +455,9 @@ async fn a_wrong_password_is_refused() {
 
     let good = Request::post("/auth/login")
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from("email=zwei%40example.org&password=langespasswort1"))
+        .body(Body::from(
+            "email=zwei%40example.org&password=langespasswort1",
+        ))
         .expect("request");
     let response = app.clone().oneshot(good).await.expect("login");
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -359,7 +467,10 @@ async fn a_wrong_password_is_refused() {
 }
 
 async fn register(app: &axum::Router, email: &str) -> String {
-    let body = format!("name=Test&email={}&password=langespasswort1", email.replace('@', "%40"));
+    let body = format!(
+        "name=Test&email={}&password=langespasswort1",
+        email.replace('@', "%40")
+    );
     let request = Request::post("/auth/register")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(body))
@@ -390,7 +501,12 @@ async fn transfers_belong_to_one_account() {
         .body(Body::from("{}"))
         .expect("request");
     let response = app.clone().oneshot(create).await.expect("create");
-    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
     let id = json["id"].as_str().expect("id").to_string();
 
@@ -399,7 +515,12 @@ async fn transfers_belong_to_one_account() {
         .body(Body::empty())
         .expect("request");
     let response = app.clone().oneshot(mine).await.expect("list");
-    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(json["transfers"].as_array().expect("list").len(), 1);
 
@@ -408,7 +529,12 @@ async fn transfers_belong_to_one_account() {
         .body(Body::empty())
         .expect("request");
     let response = app.clone().oneshot(theirs).await.expect("list");
-    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(json["transfers"].as_array().expect("list").len(), 0);
 

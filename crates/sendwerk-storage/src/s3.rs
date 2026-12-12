@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use hmac::{Hmac, Mac};
 use sendwerk_core::{FileId, TransferId};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 use std::time::SystemTime;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -102,9 +101,8 @@ impl S3Chunked {
             .as_secs();
         let (date, amz_date) = timestamps(now);
 
-        let canonical_headers = format!(
-            "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-        );
+        let canonical_headers =
+            format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
         let signed_headers = "host;x-amz-content-sha256;x-amz-date";
         let canonical_request = format!(
             "{method}\n{uri}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
@@ -176,7 +174,9 @@ impl S3Chunked {
 
         let mut entries = Vec::new();
         for part in body.split("<Contents>").skip(1) {
-            let key = between(part, "<Key>", "</Key>").unwrap_or_default().to_string();
+            let key = between(part, "<Key>", "</Key>")
+                .unwrap_or_default()
+                .to_string();
             let size = between(part, "<Size>", "</Size>")
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(0);
@@ -215,7 +215,10 @@ impl ChunkStore for S3Chunked {
         let key = self.key(transfer, file, index);
         let response = self.request("GET", &key, "", None).await?;
         if !response.status().is_success() {
-            return Err(StoreError::NotFound { file_id: file, index });
+            return Err(StoreError::NotFound {
+                file_id: file,
+                index,
+            });
         }
         response
             .bytes()
@@ -236,7 +239,10 @@ impl ChunkStore for S3Chunked {
         let key = self.key(transfer, file, index);
         let response = self.request("HEAD", &key, "", None).await?;
         if !response.status().is_success() {
-            return Err(StoreError::NotFound { file_id: file, index });
+            return Err(StoreError::NotFound {
+                file_id: file,
+                index,
+            });
         }
         Ok(response
             .headers()

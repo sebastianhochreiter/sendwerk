@@ -13,15 +13,14 @@
 //! * expiry is applied on read, so a transfer that ran out cannot be
 //!   downloaded even if nothing has swept the table
 
+use axum::Form;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::Form;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use std::collections::HashMap;
 use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, TransferState,
     Validity, ValidityError,
@@ -30,6 +29,7 @@ use sendwerk_db::{DbError, Store, TransferRepository, User};
 use sendwerk_storage::{ChunkStore, FileSystemChunked, S3Chunked};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
@@ -95,10 +95,10 @@ impl AppState {
         if let Some(cookies) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
             for cookie in cookies.split(';') {
                 let cookie = cookie.trim();
-                if let Some(value) = cookie.strip_prefix("sendwerk_access=") {
-                    if value == expected {
-                        return true;
-                    }
+                if let Some(value) = cookie.strip_prefix("sendwerk_access=")
+                    && value == expected
+                {
+                    return true;
                 }
             }
         }
@@ -123,18 +123,18 @@ async fn require_access(State(state): State<AppState>, request: Request, next: N
 }
 
 fn lang_of(headers: &HeaderMap, query: &HashMap<String, String>) -> String {
-    if let Some(value) = query.get("lang") {
-        if value == "de" || value == "en" {
-            return value.clone();
-        }
+    if let Some(value) = query.get("lang")
+        && (value == "de" || value == "en")
+    {
+        return value.clone();
     }
     if let Some(cookies) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
         for cookie in cookies.split(';') {
             let cookie = cookie.trim();
-            if let Some(value) = cookie.strip_prefix("sendwerk_lang=") {
-                if value == "de" || value == "en" {
-                    return value.to_string();
-                }
+            if let Some(value) = cookie.strip_prefix("sendwerk_lang=")
+                && (value == "de" || value == "en")
+            {
+                return value.to_string();
             }
         }
     }
@@ -146,10 +146,11 @@ fn with_lang_cookie(mut response: Response, lang: &str, headers: &HeaderMap) -> 
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|cookies| cookies.contains(&format!("sendwerk_lang={lang}")));
-    if !wanted {
-        if let Ok(value) = format!("sendwerk_lang={lang}; Path=/; SameSite=Lax; Max-Age=31536000").parse() {
-            response.headers_mut().insert(header::SET_COOKIE, value);
-        }
+    if !wanted
+        && let Ok(value) =
+            format!("sendwerk_lang={lang}; Path=/; SameSite=Lax; Max-Age=31536000").parse()
+    {
+        response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
 }
@@ -205,7 +206,11 @@ async fn transfer_page(
             return (
                 StatusCode::NOT_FOUND,
                 with_lang_cookie(
-                    html(ui::error_page(&copy, &copy.download_title, copy.popup_missing)),
+                    html(ui::error_page(
+                        &copy,
+                        copy.download_title,
+                        copy.popup_missing,
+                    )),
                     &lang,
                     &headers,
                 ),
@@ -236,9 +241,19 @@ async fn transfer_page(
 
     let expires = transfer.expires_at();
     let date = if copy.lang == "en" {
-        format!("{} {} {}", expires.day(), month_en(expires.month()), expires.year())
+        format!(
+            "{} {} {}",
+            expires.day(),
+            month_en(expires.month()),
+            expires.year()
+        )
     } else {
-        format!("{:02}.{:02}.{}", expires.day(), u8::from(expires.month()), expires.year())
+        format!(
+            "{:02}.{:02}.{}",
+            expires.day(),
+            u8::from(expires.month()),
+            expires.year()
+        )
     };
     let downloads = if transfer.policy().max_downloads() == 0 {
         format!("{}", transfer.downloads())
@@ -289,7 +304,11 @@ async fn transfer_redirect(State(_state): State<AppState>, request: Request) -> 
         request.uri().path().trim_end_matches('/')
     );
     match axum::http::HeaderValue::from_str(&path) {
-        Ok(location) => (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, location)]).into_response(),
+        Ok(location) => (
+            StatusCode::MOVED_PERMANENTLY,
+            [(header::LOCATION, location)],
+        )
+            .into_response(),
         Err(_) => (StatusCode::BAD_REQUEST, "bad path").into_response(),
     }
 }
@@ -319,7 +338,13 @@ async fn login_page(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
-    html(ui::sign_in_page(&copy, state.oidc, state.saml, None, &prefix_of(&headers)))
+    html(ui::sign_in_page(
+        &copy,
+        state.oidc,
+        state.saml,
+        None,
+        &prefix_of(&headers),
+    ))
 }
 
 async fn register_page(
@@ -363,8 +388,8 @@ async fn login_submit(
                 state.oidc,
                 state.saml,
                 Some("E-Mail oder Passwort ist falsch."),
-            &prefix_of(&headers),
-            ))
+                &prefix_of(&headers),
+            ));
         }
     };
 
@@ -373,7 +398,9 @@ async fn login_submit(
             &copy,
             state.oidc,
             state.saml,
-            Some("Für dieses Konto gibt es kein Passwort. Bitte über den Identity Provider anmelden."),
+            Some(
+                "Für dieses Konto gibt es kein Passwort. Bitte über den Identity Provider anmelden.",
+            ),
             &prefix_of(&headers),
         ));
     };
@@ -389,7 +416,9 @@ async fn login_submit(
     }
 
     match auth::start_session(&state.db, &user) {
-        Ok(token) => redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token)),
+        Ok(token) => {
+            redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token))
+        }
         Err(_) => html(ui::sign_in_page(
             &copy,
             state.oidc,
@@ -417,21 +446,43 @@ async fn register_submit(
         ));
     }
     if matches!(state.db.user_by_email(&email), Ok(Some(_))) {
-        return html(ui::register_page(&copy, Some("Für diese Adresse gibt es schon ein Konto."), &prefix_of(&headers)));
+        return html(ui::register_page(
+            &copy,
+            Some("Für diese Adresse gibt es schon ein Konto."),
+            &prefix_of(&headers),
+        ));
     }
 
     let Ok(hash) = auth::hash_password(&form.password) else {
-        return html(ui::register_page(&copy, Some("Das Passwort konnte nicht gesichert werden."), &prefix_of(&headers)));
+        return html(ui::register_page(
+            &copy,
+            Some("Das Passwort konnte nicht gesichert werden."),
+            &prefix_of(&headers),
+        ));
     };
-    let name = if form.name.trim().is_empty() { email.clone() } else { form.name.trim().to_string() };
+    let name = if form.name.trim().is_empty() {
+        email.clone()
+    } else {
+        form.name.trim().to_string()
+    };
     let user = User::new(&email, &name, Some(hash));
     if state.db.upsert_user(&user).is_err() {
-        return html(ui::register_page(&copy, Some("Das Konto konnte nicht angelegt werden."), &prefix_of(&headers)));
+        return html(ui::register_page(
+            &copy,
+            Some("Das Konto konnte nicht angelegt werden."),
+            &prefix_of(&headers),
+        ));
     }
 
     match auth::start_session(&state.db, &user) {
-        Ok(token) => redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token)),
-        Err(_) => html(ui::register_page(&copy, Some("Die Anmeldung konnte nicht gespeichert werden."), &prefix_of(&headers))),
+        Ok(token) => {
+            redirect_with_cookie(&home_url(&state, &headers), &auth::session_cookie(&token))
+        }
+        Err(_) => html(ui::register_page(
+            &copy,
+            Some("Die Anmeldung konnte nicht gespeichert werden."),
+            &prefix_of(&headers),
+        )),
     }
 }
 
@@ -457,8 +508,7 @@ fn redirect_with_cookie(location: &str, cookie: &str) -> Response {
     response
 }
 
-
-fn is_admin(state: &AppState, user: &User) -> bool {
+fn is_admin(_state: &AppState, user: &User) -> bool {
     if user.admin {
         return true;
     }
@@ -475,7 +525,11 @@ fn state_label(transfer: &Transfer, lang: &str) -> &'static str {
     let de = lang != "en";
     match transfer.state() {
         TransferState::Uploading => {
-            if de { "wird hochgeladen" } else { "uploading" }
+            if de {
+                "wird hochgeladen"
+            } else {
+                "uploading"
+            }
         }
         TransferState::Available => {
             if transfer.expires_at() < OffsetDateTime::now_utc() {
@@ -487,10 +541,18 @@ fn state_label(transfer: &Transfer, lang: &str) -> &'static str {
             }
         }
         TransferState::Expired => {
-            if de { "abgelaufen" } else { "expired" }
+            if de {
+                "abgelaufen"
+            } else {
+                "expired"
+            }
         }
         TransferState::Closed => {
-            if de { "geschlossen" } else { "closed" }
+            if de {
+                "geschlossen"
+            } else {
+                "closed"
+            }
         }
     }
 }
@@ -577,7 +639,7 @@ async fn my_resend(
         });
         let _ = state
             .db
-            .record_event("transfer.resent", &user.email, &id.to_string());
+            .record_event("transfer.resent", &user.email, id.as_ref());
     } else {
         message = "nomail";
     }
@@ -606,7 +668,7 @@ async fn my_delete(
     let _ = state.transfers.delete(id);
     let _ = state
         .db
-        .record_event("transfer.deleted", &user.email, &id.to_string());
+        .record_event("transfer.deleted", &user.email, id.as_ref());
     redirect_with_cookie(&format!("{prefix}/my?ok=deleted"), "")
 }
 
@@ -647,7 +709,7 @@ async fn delete_transfer(
     state.transfers.delete(id)?;
     let _ = state
         .db
-        .record_event("transfer.deleted", &user.email, &id.to_string());
+        .record_event("transfer.deleted", &user.email, id.as_ref());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -720,7 +782,10 @@ async fn admin_page(
                     .to_string(),
                 format!(
                     "{} {}",
-                    event.get("actor").and_then(|v| v.as_str()).unwrap_or_default(),
+                    event
+                        .get("actor")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default(),
                     event
                         .get("subject")
                         .and_then(|v| v.as_str())
@@ -733,7 +798,12 @@ async fn admin_page(
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
     html(ui::admin_page(
-        &copy, &rows, &events, transfers.len(), bytes, &prefix,
+        &copy,
+        &rows,
+        &events,
+        transfers.len(),
+        bytes,
+        &prefix,
     ))
 }
 
@@ -753,7 +823,11 @@ async fn admin_toggle(
         entry.disabled = !entry.disabled;
         let _ = state.db.upsert_user(&entry);
         let _ = state.db.record_event(
-            if entry.disabled { "user.disabled" } else { "user.enabled" },
+            if entry.disabled {
+                "user.disabled"
+            } else {
+                "user.enabled"
+            },
             &user.email,
             &entry.email,
         );
@@ -822,7 +896,10 @@ pub fn router(state: AppState) -> Router {
             put(put_chunk),
         )
         .route("/rest/transfer/{id}/complete", post(complete))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_access));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_access,
+        ));
 
     Router::new()
         .route("/", get(index))
@@ -1019,14 +1096,23 @@ async fn create_transfer(
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
     let mut transfer = Transfer::new(validity, policy);
     transfer.set_recipients(body.recipients)?;
+    if let Some(lang) = body.lang.as_deref() {
+        transfer.set_lang(lang);
+    }
 
     if let Some(user) = &user.0 {
         transfer.set_owner(user.id.clone());
     }
 
     state.transfers.insert(&transfer)?;
-    let actor = user.0.as_ref().map(|u| u.email.clone()).unwrap_or_else(|| "anonymous".into());
-    let _ = state.db.record_event("transfer.created", &actor, &transfer.id().to_string());
+    let actor = user
+        .0
+        .as_ref()
+        .map(|u| u.email.clone())
+        .unwrap_or_else(|| "anonymous".into());
+    let _ = state
+        .db
+        .record_event("transfer.created", &actor, transfer.id().as_ref());
     Ok(Json(view(&transfer)))
 }
 
@@ -1061,20 +1147,19 @@ async fn add_file(
 
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
 
-    if let Some(owner) = transfer.owner().map(str::to_string) {
-        if let Some(user) = state.db.user_by_id(&owner)? {
-            if let Some(limit) = user.quota_bytes {
-                let used: u64 = state
-                    .transfers
-                    .list_owned(&owner)?
-                    .iter()
-                    .flat_map(|t| t.files())
-                    .map(|f| f.size())
-                    .sum();
-                if used + body.size > limit {
-                    return Err(ApiError::QuotaExceeded);
-                }
-            }
+    if let Some(owner) = transfer.owner().map(str::to_string)
+        && let Some(user) = state.db.user_by_id(&owner)?
+        && let Some(limit) = user.quota_bytes
+    {
+        let used: u64 = state
+            .transfers
+            .list_owned(&owner)?
+            .iter()
+            .flat_map(|t| t.files())
+            .map(|f| f.size())
+            .sum();
+        if used + body.size > limit {
+            return Err(ApiError::QuotaExceeded);
         }
     }
     let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
@@ -1128,7 +1213,7 @@ async fn complete(
 
             if let Some(mailer) = state.mailer.clone() {
                 let snapshot = transfer.clone();
-                let lang = mail::Lang::De;
+                let lang = mail::Lang::parse(transfer.lang().unwrap_or("de"));
                 tokio::spawn(async move {
                     match mail::send_links(&mailer, &snapshot, lang).await {
                         Ok(0) => {}
@@ -1157,7 +1242,11 @@ async fn download(
         transfer.expire_if_due(now);
         transfer.register_download(now)?;
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
-        let values = (file.grid().chunk_count(), file.size(), file.name().to_string());
+        let values = (
+            file.grid().chunk_count(),
+            file.size(),
+            file.name().to_string(),
+        );
         state.transfers.update(&transfer)?;
         values
     };
@@ -1180,26 +1269,25 @@ async fn download(
         }
     };
 
-    if let Ok(Some(transfer)) = state.transfers.get(id) {
-        if let Some(owner) = transfer.owner().map(str::to_string) {
-            let _ = state
-                .db
-                .record_event("transfer.downloaded", &name, &owner);
-            if let (Some(mailer), Ok(Some(user))) = (state.mailer.clone(), state.db.user_by_id(&owner)) {
-                let link = mailer.link(&transfer);
-                let file_name = name.clone();
-                let to = user.email.clone();
-                tokio::spawn(async move {
-                    let text = format!(
-                        "Guten Tag\n\njemand hat \"{file_name}\" aus Ihrem Transfer heruntergeladen.\n\nDer Transfer: {link}\n"
-                    );
-                    if let Err(error) =
-                        mail::send_notice(&mailer, &to, "Ihre Datei wurde heruntergeladen", &text).await
-                    {
-                        tracing::warn!(%error, "download notice failed");
-                    }
-                });
-            }
+    if let Ok(Some(transfer)) = state.transfers.get(id)
+        && let Some(owner) = transfer.owner().map(str::to_string)
+    {
+        let _ = state.db.record_event("transfer.downloaded", &name, &owner);
+        if let (Some(mailer), Ok(Some(user))) = (state.mailer.clone(), state.db.user_by_id(&owner))
+        {
+            let link = mailer.link(&transfer);
+            let file_name = name.clone();
+            let to = user.email.clone();
+            tokio::spawn(async move {
+                let text = format!(
+                    "Guten Tag\n\njemand hat \"{file_name}\" aus Ihrem Transfer heruntergeladen.\n\nDer Transfer: {link}\n"
+                );
+                if let Err(error) =
+                    mail::send_notice(&mailer, &to, "Ihre Datei wurde heruntergeladen", &text).await
+                {
+                    tracing::warn!(%error, "download notice failed");
+                }
+            });
         }
     }
 
@@ -1211,9 +1299,17 @@ async fn download(
     ))
 }
 
-fn attachment_stream(body: axum::body::Body, name: &str, content_type: &str, size: u64) -> Response {
-    let safe = name.replace('"', "").replace('\r', "").replace('\n', "");
-    let disposition = format!("attachment; filename=\"{safe}\"; filename*=UTF-8''{}", encode(&safe));
+fn attachment_stream(
+    body: axum::body::Body,
+    name: &str,
+    content_type: &str,
+    size: u64,
+) -> Response {
+    let safe = name.replace(['"', '\r', '\n'], "");
+    let disposition = format!(
+        "attachment; filename=\"{safe}\"; filename*=UTF-8''{}",
+        encode(&safe)
+    );
     let mut response = body.into_response();
     let headers = response.headers_mut();
     if let Ok(value) = content_type.parse() {
@@ -1227,8 +1323,11 @@ fn attachment_stream(body: axum::body::Body, name: &str, content_type: &str, siz
 }
 
 fn attachment(body: Vec<u8>, name: &str, content_type: &str) -> Response {
-    let safe = name.replace('"', "").replace('\r', "").replace('\n', "");
-    let disposition = format!("attachment; filename=\"{safe}\"; filename*=UTF-8''{}", encode(&safe));
+    let safe = name.replace(['"', '\r', '\n'], "");
+    let disposition = format!(
+        "attachment; filename=\"{safe}\"; filename*=UTF-8''{}",
+        encode(&safe)
+    );
     let mut response = body.into_response();
     let headers = response.headers_mut();
     if let Ok(value) = content_type.parse() {
@@ -1285,7 +1384,11 @@ async fn zip_download(
         archive.add(&name, data);
     }
 
-    Ok(attachment(archive.finish(), &transfer_name, "application/zip"))
+    Ok(attachment(
+        archive.finish(),
+        &transfer_name,
+        "application/zip",
+    ))
 }
 
 pub async fn serve(
@@ -1324,7 +1427,14 @@ pub async fn serve(
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    let app = router(AppState::new(store, db, access_code, chunk_size, mailer, auth_required));
+    let app = router(AppState::new(
+        store,
+        db,
+        access_code,
+        chunk_size,
+        mailer,
+        auth_required,
+    ));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await

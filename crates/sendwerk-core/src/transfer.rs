@@ -56,7 +56,7 @@ impl Default for Validity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DownloadPolicy {
     max_downloads: u32,
 }
@@ -76,12 +76,6 @@ impl DownloadPolicy {
     #[must_use]
     pub fn allows(self, downloads_so_far: u32) -> bool {
         self.max_downloads == 0 || downloads_so_far < self.max_downloads
-    }
-}
-
-impl Default for DownloadPolicy {
-    fn default() -> Self {
-        Self { max_downloads: 0 }
     }
 }
 
@@ -201,7 +195,10 @@ impl FileEntry {
     /// Chunk indices that have not arrived yet, in order.
     #[must_use]
     pub fn missing(&self) -> Vec<u64> {
-        self.grid.indices().filter(|i| !self.received.contains(i)).collect()
+        self.grid
+            .indices()
+            .filter(|i| !self.received.contains(i))
+            .collect()
     }
 
     /// Records that a chunk arrived. An empty chunk is only accepted when the
@@ -241,6 +238,7 @@ pub struct Transfer {
     created_at: OffsetDateTime,
     recipients: Vec<String>,
     owner: Option<String>,
+    lang: Option<String>,
 }
 
 impl Transfer {
@@ -256,11 +254,13 @@ impl Transfer {
             created_at: OffsetDateTime::now_utc(),
             recipients: Vec::new(),
             owner: None,
+            lang: None,
         }
     }
 
     /// Rebuilds a transfer from persisted state.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn restore(
         id: TransferId,
         files: Vec<FileEntry>,
@@ -271,6 +271,7 @@ impl Transfer {
         created_at: OffsetDateTime,
         recipients: Vec<String>,
         owner: Option<String>,
+        lang: Option<String>,
     ) -> Self {
         Self {
             id,
@@ -282,6 +283,7 @@ impl Transfer {
             created_at,
             recipients,
             owner,
+            lang,
         }
     }
 
@@ -336,6 +338,17 @@ impl Transfer {
         self.owner = Some(owner.into());
     }
 
+    /// Language the sender used, so the mail that goes out on completion
+    /// matches it.
+    #[must_use]
+    pub fn lang(&self) -> Option<&str> {
+        self.lang.as_deref()
+    }
+
+    pub fn set_lang(&mut self, lang: impl Into<String>) {
+        self.lang = Some(lang.into());
+    }
+
     /// Addresses the link goes to once the transfer is available. Deliberately
     /// narrow: one `@`, no spaces, no line breaks, which is what keeps a header
     /// injection out of the mail path.
@@ -351,7 +364,10 @@ impl Transfer {
                 && value.matches('@').count() == 1
                 && !value.starts_with('@')
                 && !value.ends_with('@')
-                && value.split('@').nth(1).is_some_and(|domain| domain.contains('.'));
+                && value
+                    .split('@')
+                    .nth(1)
+                    .is_some_and(|domain| domain.contains('.'));
             if !valid {
                 return Err(TransferError::InvalidRecipient(value.to_string()));
             }
@@ -441,8 +457,10 @@ impl Transfer {
 
     /// Applies expiry. Returns true when the state changed.
     pub fn expire_if_due(&mut self, now: OffsetDateTime) -> bool {
-        if matches!(self.state, TransferState::Uploading | TransferState::Available)
-            && now >= self.expires_at()
+        if matches!(
+            self.state,
+            TransferState::Uploading | TransferState::Available
+        ) && now >= self.expires_at()
         {
             self.state = TransferState::Expired;
             return true;
@@ -500,11 +518,21 @@ mod tests {
     #[test]
     fn completion_needs_every_chunk() {
         let (mut t, file) = transfer_with_one_file(10, 4);
-        t.file_mut(file).expect("file").mark_chunk(0).expect("chunk 0");
-        t.file_mut(file).expect("file").mark_chunk(1).expect("chunk 1");
+        t.file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk 0");
+        t.file_mut(file)
+            .expect("file")
+            .mark_chunk(1)
+            .expect("chunk 1");
         assert!(matches!(
             t.complete(),
-            Err(TransferError::IncompleteFile { missing: 1, total: 3, .. })
+            Err(TransferError::IncompleteFile {
+                missing: 1,
+                total: 3,
+                ..
+            })
         ));
         assert_eq!(t.state(), TransferState::Uploading);
     }
@@ -513,7 +541,10 @@ mod tests {
     fn completion_succeeds_once_the_last_chunk_arrives() {
         let (mut t, file) = transfer_with_one_file(10, 4);
         for index in 0..3 {
-            t.file_mut(file).expect("file").mark_chunk(index).expect("ok");
+            t.file_mut(file)
+                .expect("file")
+                .mark_chunk(index)
+                .expect("ok");
         }
         assert!(t.complete().is_ok());
         assert_eq!(t.state(), TransferState::Available);
@@ -551,7 +582,8 @@ mod tests {
         let (mut t, file) = transfer_with_one_file(4, 4);
         t.file_mut(file).expect("file").mark_chunk(0).expect("ok");
         t.complete().expect("complete");
-        t.register_download(OffsetDateTime::now_utc()).expect("first");
+        t.register_download(OffsetDateTime::now_utc())
+            .expect("first");
         assert_eq!(t.downloads(), 1);
     }
 

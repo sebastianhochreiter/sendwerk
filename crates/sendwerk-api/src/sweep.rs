@@ -161,7 +161,11 @@ mod tests {
             .put_chunk(transfer.id(), file, 0, b"abcd")
             .await
             .expect("put");
-        transfer.file_mut(file).expect("file").mark_chunk(0).expect("chunk");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
         transfer.complete().expect("complete");
         repository.insert(&transfer).expect("insert");
 
@@ -172,7 +176,10 @@ mod tests {
 
         assert_eq!(report.expired, 1);
         assert_eq!(report.removed, 1);
-        let loaded = repository.get(transfer.id()).expect("get").expect("present");
+        let loaded = repository
+            .get(transfer.id())
+            .expect("get")
+            .expect("present");
         assert_eq!(loaded.state(), TransferState::Expired);
         assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 0);
 
@@ -190,7 +197,11 @@ mod tests {
             .put_chunk(transfer.id(), file, 0, b"abcd")
             .await
             .expect("put");
-        transfer.file_mut(file).expect("file").mark_chunk(0).expect("chunk");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
         transfer.complete().expect("complete");
         repository.insert(&transfer).expect("insert");
 
