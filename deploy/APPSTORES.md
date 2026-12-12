@@ -30,11 +30,12 @@ copy of one directory and nothing else.
   a `random` field may not be `required`, and `files` is not a category their
   schema knows (`data` and `utilities` are). Their CI waits for a maintainer to
   approve the first run from a new contributor.
-- Umbrel: `#6563` open. The lint asked for four things, all fixed: port 8080
-  belongs to `lnd`, `submitter` and `submission` are expected, `releaseNotes`
-  must be empty for a new app, and the bind mount needs its directory committed.
-  What is left is a real gap: their lint requires a multi-platform manifest for
-  linux/amd64 and linux/arm64, and the image is amd64 only.
+- Umbrel: `#6563` closed on purpose. The lint asked for four things, all fixed:
+  port 8080 belongs to `lnd`, `submitter` and `submission` are expected,
+  `releaseNotes` must be empty for a new app, and the bind mount needs its
+  directory committed. What was left is a real gap: their lint requires a
+  multi-platform manifest for linux/amd64 and linux/arm64, and the image is amd64
+  only. The branch is kept in the fork, so the work is not lost.
 - CasaOS: `#1224` open and green. `x-casaos.id` was missing; added
   `org.icewhale.sendwerk` and checked against their own validator script.
 - Railway: `railway.json` at the repository root sets the healthcheck and restart
