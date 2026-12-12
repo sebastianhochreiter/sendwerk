@@ -50,6 +50,10 @@ pub struct AppState {
     auth_required: bool,
     oidc: bool,
     saml: bool,
+    /// How many chunks may be read from storage at the same time. Without
+    /// this, one download per connection would each hold a chunk and a burst
+    /// of downloads would multiply straight into memory use.
+    read_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -71,6 +75,13 @@ impl AppState {
             auth_required,
             oidc: std::env::var("SENDWERK_OIDC_ISSUER").is_ok(),
             saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
+            read_slots: Arc::new(tokio::sync::Semaphore::new(
+                std::env::var("SENDWERK_READ_SLOTS")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(8),
+            )),
         }
     }
 
@@ -1151,10 +1162,23 @@ async fn download(
         values
     };
 
-    let mut out = Vec::with_capacity(size as usize);
-    for index in 0..chunks {
-        out.extend_from_slice(&state.store.get_chunk(id, file_id, index).await?);
-    }
+    let store = Arc::clone(&state.store);
+    let slots = Arc::clone(&state.read_slots);
+    let body = async_stream::stream! {
+        for index in 0..chunks {
+            let permit = slots.clone().acquire_owned().await;
+            let chunk = store.get_chunk(id, file_id, index).await;
+            drop(permit);
+            match chunk {
+                Ok(bytes) => yield Ok::<Vec<u8>, std::io::Error>(bytes),
+                Err(error) => {
+                    tracing::warn!(%error, "reading a chunk failed mid download");
+                    yield Err(std::io::Error::other(error.to_string()));
+                    break;
+                }
+            }
+        }
+    };
 
     if let Ok(Some(transfer)) = state.transfers.get(id) {
         if let Some(owner) = transfer.owner().map(str::to_string) {
@@ -1179,7 +1203,27 @@ async fn download(
         }
     }
 
-    Ok(attachment(out, &name, "application/octet-stream"))
+    Ok(attachment_stream(
+        axum::body::Body::from_stream(body),
+        &name,
+        "application/octet-stream",
+        size,
+    ))
+}
+
+fn attachment_stream(body: axum::body::Body, name: &str, content_type: &str, size: u64) -> Response {
+    let safe = name.replace('"', "").replace('\r', "").replace('\n', "");
+    let disposition = format!("attachment; filename=\"{safe}\"; filename*=UTF-8''{}", encode(&safe));
+    let mut response = body.into_response();
+    let headers = response.headers_mut();
+    if let Ok(value) = content_type.parse() {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = disposition.parse() {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    headers.insert(header::CONTENT_LENGTH, size.into());
+    response
 }
 
 fn attachment(body: Vec<u8>, name: &str, content_type: &str) -> Response {

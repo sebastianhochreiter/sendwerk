@@ -16,6 +16,7 @@ sendwerk-core = { path = "../sendwerk-core" }
 sendwerk-db = { path = "../sendwerk-db" }
 sendwerk-storage = { path = "../sendwerk-storage" }
 argon2 = { workspace = true }
+async-stream = { workspace = true }
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true }
 rand = { workspace = true }

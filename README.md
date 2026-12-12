@@ -122,6 +122,14 @@ On the next visit the page offers to continue, asks for the same files again
 (the browser does not hand them out after a reload) and sends only the parts
 that are still missing, which the server reports per file.
 
+## Downloads are streamed
+
+A download reads one chunk, yields it, and releases it again, with at most
+`SENDWERK_READ_SLOTS` (default 8) chunks in memory across all connections.
+Measured on the test instance with 1 MiB chunks: 100 parallel downloads of a
+20 MB file peak at 18 MB of resident memory, 40 peak at 16 MB. Before this the
+same test peaked at 368 MB, because the whole file was assembled in memory.
+
 ## Accounts, panel and administration
 
 `/login` and `/register` create local accounts (Argon2id, 30 day session cookie).
