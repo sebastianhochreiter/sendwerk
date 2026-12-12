@@ -116,6 +116,27 @@ database, which is a few megabytes.
 
 ## Install
 
+On a fresh Debian or Ubuntu server with systemd, one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh | sudo bash
+```
+
+It checks the machine, downloads the release binary, verifies its checksum, asks
+for a hostname and a mail address once, sets up the service, nginx and a
+certificate, and prints the address and the access code at the end. Running it
+again upgrades and keeps the data; `--uninstall` removes the program and keeps
+the data; `--check` only prints what it would do.
+
+If you would rather read it before running it, which is the right instinct:
+
+```bash
+curl -fsSL -O https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh
+less install.sh && sudo bash install.sh
+```
+
+## Install
+
 Ten minutes on a Debian or Ubuntu host, no C toolchain needed for the binary:
 
 ```bash

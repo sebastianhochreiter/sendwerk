@@ -4,6 +4,36 @@ One host, one binary, one directory. This is the path that takes ten minutes,
 written for Debian or Ubuntu. Everything here has been run on a real host, not
 copied from a template.
 
+## 0a. The one liner
+
+On a fresh Debian or Ubuntu with systemd:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh | sudo bash
+```
+
+It runs the checks in this document itself: distribution, architecture, systemd,
+free space, memory, then downloads the binary for the release, verifies the
+checksum against the `.sha256` asset, creates the user and the directory, writes
+`/etc/sendwerk/sendwerk.env` with mode 600, installs the unit, starts the
+service, waits until `/status` answers, sets up nginx and a certificate when you
+give it a hostname, and prints the address and the access code.
+
+```
+--domain <name>   public hostname, certificate included
+--email <addr>    certificate and first admin account
+--port <n>        port when there is no hostname (default 8080)
+--version <v>     release to install
+--no-tls          nginx without a certificate
+--yes             no questions
+--check           print the plan, change nothing
+--uninstall       remove program and unit, keep the data
+--purge           with --uninstall: delete the data too
+```
+
+Running it again is the upgrade path: it keeps `sendwerk.env`, the database and
+the chunks, and replaces the binary.
+
 ## 0b. The short way, in a container
 
 If you would rather not touch systemd, the image does the same thing with one

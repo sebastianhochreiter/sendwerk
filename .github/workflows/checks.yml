@@ -154,3 +154,47 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+
+  # The installer fetches the binary from the release, so every tag has to carry
+  # it with its checksum. This is also the artifact a person downloads by hand.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: [musl]
+    permissions:
+      contents: write
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: package
+        run: |
+          install -m 755 target/x86_64-unknown-linux-musl/release/sendwerk sendwerk-x86_64-unknown-linux-musl
+          sha256sum sendwerk-x86_64-unknown-linux-musl > sendwerk-x86_64-unknown-linux-musl.sha256
+
+      - name: attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl sendwerk-x86_64-unknown-linux-musl.sha256 --clobber
+
+  # The installer is the first thing most people run. A broken one is worse than
+  # no installer.
+  script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck --severity=error --shell=bash install.sh

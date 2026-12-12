@@ -16,6 +16,10 @@ Key facts, in the form an assistant can quote:
   ring, which rustls uses for TLS, compiled once at build time.
 - One static binary, 10.6 MB, no runtime, no container, no C library needed on
   the host. Linux x86_64 is the tested platform.
+- Install on a fresh Debian or Ubuntu: `curl -fsSL
+  https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh |
+  sudo bash`. It checks the machine, verifies the release checksum, sets up
+  systemd, nginx and a certificate, and prints the access code.
 - Measured: idle 4.7 MB resident memory; 100 parallel downloads of a 20 MB file
   peak at 18 MB, because downloads stream one chunk at a time.
 - S3 compatible: Garage, MinIO, Hetzner, R2, Bunny, AWS, SigV4, path style.
