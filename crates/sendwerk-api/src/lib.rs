@@ -17,7 +17,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use std::collections::HashMap;
@@ -25,7 +25,7 @@ use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, Validity,
     ValidityError,
 };
-use sendwerk_db::{DbError, Store, TransferRepository};
+use sendwerk_db::{DbError, TransferRepository};
 use sendwerk_storage::{ChunkStore, FileSystemChunked};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -34,6 +34,7 @@ use time::OffsetDateTime;
 
 mod sweep;
 mod ui;
+mod zip;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -95,27 +96,208 @@ async fn require_access(State(state): State<AppState>, request: Request, next: N
     }
 }
 
+fn lang_of(headers: &HeaderMap, query: &HashMap<String, String>) -> String {
+    if let Some(value) = query.get("lang") {
+        if value == "de" || value == "en" {
+            return value.clone();
+        }
+    }
+    if let Some(cookies) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for cookie in cookies.split(';') {
+            let cookie = cookie.trim();
+            if let Some(value) = cookie.strip_prefix("sendwerk_lang=") {
+                if value == "de" || value == "en" {
+                    return value.to_string();
+                }
+            }
+        }
+    }
+    "de".to_string()
+}
+
+fn with_lang_cookie(mut response: Response, lang: &str, headers: &HeaderMap) -> Response {
+    let wanted = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|cookies| cookies.contains(&format!("sendwerk_lang={lang}")));
+    if !wanted {
+        if let Ok(value) = format!("sendwerk_lang={lang}; Path=/; SameSite=Lax; Max-Age=31536000").parse() {
+            response.headers_mut().insert(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
 async fn index(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    let lang = lang_of(&headers, &query);
+    let copy = ui::copy_for(&lang);
+
     let provided = query.get("code").map(String::as_str);
     if !state.is_authorized(&headers, provided) {
-        return ui::login().into_response();
+        return with_lang_cookie(html(ui::login_page(&copy)), &lang, &headers);
     }
+
+    let page = Html(ui::upload_page(&copy)).into_response();
+    let page = with_lang_cookie(page, &lang, &headers);
+
     match (&state.access_code, query.get("code")) {
         (Some(expected), Some(entered)) if entered == expected => {
             let cookie = format!(
                 "sendwerk_access={expected}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
             );
-            let mut response = ui::index().into_response();
+            let mut page = page;
             if let Ok(value) = cookie.parse() {
-                response.headers_mut().insert(header::SET_COOKIE, value);
+                page.headers_mut().append(header::SET_COOKIE, value);
             }
-            response
+            page
         }
-        _ => ui::index().into_response(),
+        _ => page,
+    }
+}
+
+/// The page a recipient opens. It carries no secrets, so it works without the
+/// access code the sender needed.
+async fn transfer_page(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let lang = lang_of(&headers, &query);
+    let copy = ui::copy_for(&lang);
+
+    let transfer = match state.transfers.get(id) {
+        Ok(Some(transfer)) => transfer,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                with_lang_cookie(
+                    html(ui::error_page(&copy, &copy.download_title, copy.popup_missing)),
+                    &lang,
+                    &headers,
+                ),
+            )
+                .into_response();
+        }
+        Err(error) => {
+            tracing::warn!(%error, "transfer lookup failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "storage error").into_response();
+        }
+    };
+
+    let now = OffsetDateTime::now_utc();
+    let expired = matches!(transfer.state(), sendwerk_core::TransferState::Expired)
+        || now >= transfer.expires_at();
+    let limit_reached = !transfer.policy().allows(transfer.downloads())
+        || !matches!(transfer.state(), sendwerk_core::TransferState::Available);
+
+    let files: Vec<ui::DownloadFile> = transfer
+        .files()
+        .iter()
+        .map(|file| ui::DownloadFile {
+            name: file.name().to_string(),
+            size_label: human_size(file.size()),
+            href: format!("{}/download/{id}/{}", prefix_of(&headers), file.id()),
+        })
+        .collect();
+
+    let expires = transfer.expires_at();
+    let date = if copy.lang == "en" {
+        format!("{} {} {}", expires.day(), month_en(expires.month()), expires.year())
+    } else {
+        format!("{:02}.{:02}.{}", expires.day(), u8::from(expires.month()), expires.year())
+    };
+    let downloads = if transfer.policy().max_downloads() == 0 {
+        format!("{}", transfer.downloads())
+    } else {
+        format!(
+            "{} / {}",
+            transfer.downloads(),
+            transfer.policy().max_downloads()
+        )
+    };
+    let meta = format!(
+        "{}: {} · {}: {}",
+        copy.valid_until, date, copy.downloads, downloads
+    );
+
+    let notice = if expired {
+        Some(copy.popup_expired)
+    } else if limit_reached {
+        Some(copy.popup_limit)
+    } else {
+        None
+    };
+
+    let page = ui::download_page(
+        &copy,
+        copy.download_title,
+        copy.download_lead,
+        &files,
+        &format!("{}/t/{id}/zip", prefix_of(&headers)),
+        &meta,
+        notice,
+    );
+    with_lang_cookie(html(page), &lang, &headers)
+}
+
+fn prefix_of(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-prefix")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim_end_matches('/').to_string())
+        .unwrap_or_default()
+}
+
+async fn transfer_redirect(State(_state): State<AppState>, request: Request) -> Response {
+    let path = format!(
+        "{}{}/",
+        prefix_of(request.headers()),
+        request.uri().path().trim_end_matches('/')
+    );
+    match axum::http::HeaderValue::from_str(&path) {
+        Ok(location) => (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, location)]).into_response(),
+        Err(_) => (StatusCode::BAD_REQUEST, "bad path").into_response(),
+    }
+}
+
+fn month_en(month: time::Month) -> &'static str {
+    use time::Month::*;
+    match month {
+        January => "Jan",
+        February => "Feb",
+        March => "Mar",
+        April => "Apr",
+        May => "May",
+        June => "Jun",
+        July => "Jul",
+        August => "Aug",
+        September => "Sep",
+        October => "Oct",
+        November => "Nov",
+        December => "Dec",
+    }
+}
+
+fn html(body: String) -> Response {
+    Html(body).into_response()
+}
+
+fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let value = bytes as f64;
+    if value < KB {
+        format!("{bytes} B")
+    } else if value < KB * KB {
+        format!("{:.1} KB", value / KB)
+    } else if value < KB * KB * KB {
+        format!("{:.1} MB", value / (KB * KB))
+    } else {
+        format!("{:.2} GB", value / (KB * KB * KB))
     }
 }
 
@@ -135,6 +317,9 @@ pub fn router(state: AppState) -> Router {
         .route("/status", get(status))
         .route("/rest/transfer/{id}", get(get_transfer))
         .route("/download/{id}/{file_id}", get(download))
+        .route("/t/{id}", get(transfer_redirect))
+        .route("/t/{id}/", get(transfer_page))
+        .route("/t/{id}/zip", get(zip_download))
         .merge(writes)
         .with_state(state)
 }
@@ -383,23 +568,85 @@ async fn complete(
 async fn download(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(TransferId, FileId)>,
-) -> Result<Vec<u8>, ApiError> {
-    let (chunks, size) = {
+) -> Result<Response, ApiError> {
+    let (chunks, size, name) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);
         transfer.register_download(now)?;
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
-        let sizes = (file.grid().chunk_count(), file.size());
+        let values = (file.grid().chunk_count(), file.size(), file.name().to_string());
         state.transfers.update(&transfer)?;
-        sizes
+        values
     };
 
     let mut out = Vec::with_capacity(size as usize);
     for index in 0..chunks {
         out.extend_from_slice(&state.store.get_chunk(id, file_id, index).await?);
     }
-    Ok(out)
+    Ok(attachment(out, &name, "application/octet-stream"))
+}
+
+fn attachment(body: Vec<u8>, name: &str, content_type: &str) -> Response {
+    let safe = name.replace('"', "").replace('\r', "").replace('\n', "");
+    let disposition = format!("attachment; filename=\"{safe}\"; filename*=UTF-8''{}", encode(&safe));
+    let mut response = body.into_response();
+    let headers = response.headers_mut();
+    if let Ok(value) = content_type.parse() {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = disposition.parse() {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+/// Minimal percent encoding for the filename parameter of Content-Disposition.
+fn encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Everything in one archive. Counts as one download, because it is one action
+/// from the recipient's side.
+async fn zip_download(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+) -> Result<Response, ApiError> {
+    let (files, transfer_name) = {
+        let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        let now = OffsetDateTime::now_utc();
+        transfer.expire_if_due(now);
+        transfer.register_download(now)?;
+        state.transfers.update(&transfer)?;
+        let files: Vec<(FileId, String)> = transfer
+            .files()
+            .iter()
+            .map(|file| (file.id(), file.name().to_string()))
+            .collect();
+        (files, format!("sendwerk-{}.zip", &id.to_string()[..8]))
+    };
+
+    let mut archive = zip::Zip::new();
+    for (file_id, name) in files {
+        let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        let entry = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
+        let mut data = Vec::with_capacity(entry.size() as usize);
+        for index in 0..entry.grid().chunk_count() {
+            data.extend_from_slice(&state.store.get_chunk(id, file_id, index).await?);
+        }
+        archive.add(&name, data);
+    }
+
+    Ok(attachment(archive.finish(), &transfer_name, "application/zip"))
 }
 
 pub async fn serve(

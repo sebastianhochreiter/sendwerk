@@ -66,6 +66,15 @@ Die Stueckelgroesse ist dort auf 1 MiB gesetzt, weil das vorgeordnete
 Proxy-Paar alles ueber etwa 2 MB mit 413 abweist; 2 MB gingen noch durch, 3 MB
 nicht. Auf einem Host ohne diese Grenze bleibt der Standard von 5 MiB richtig.
 
+## Oberflaeche
+
+Zwei Seiten, keine technischen Begriffe. Die Senderseite nimmt mehrere Dateien
+per Ziehen oder Auswahl, zeigt je Datei den Fortschritt, bietet Gueltigkeit und
+Download-Limit als Auswahl und gibt am Ende einen Link zum Kopieren. Die
+Empfaengerseite listet die Dateien mit Groesse, einzeln oder alles als ZIP, dazu
+Gueltigkeit und Download-Zaehler. Deutsch und Englisch umschaltbar, ohne externe
+Schriften oder Assets.
+
 ## Naechste Schritte
 
 1. Aufraeum-Task fuer abgelaufene Transfers, dazu die Postgres-Variante des

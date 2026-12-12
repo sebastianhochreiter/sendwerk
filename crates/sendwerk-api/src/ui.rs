@@ -1,160 +1,507 @@
-//! The one page this build ships.
+//! The user interface.
 //!
-//! It is deliberately small: pick a file, watch it go up, get a link back. The
-//! chunking happens in the browser, the same way the FileSender client does it,
-//! because that is the part that has to be tested against the server and not
-//! hidden behind a form post.
+//! Two pages, because a transfer has two sides: the person sending and the
+//! person receiving. Everything technical stays behind the API. The sender sees
+//! files, progress and a link. The recipient sees files, sizes and a button.
 
-use axum::response::Html;
+const STYLE: &str = r##"
+:root{color-scheme:light;--ink:#151a1f;--muted:#5c6673;--line:#e2e6eb;--bg:#f5f6f8;
+--card:#fff;--accent:#1f5eff;--accent-soft:#eef3ff;--danger:#b3261e;--ok:#137a3f}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+a{color:var(--accent)}
+.wrap{max-width:760px;margin:0 auto;padding:0 20px}
+header.top{padding:22px 0 0}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:-.01em}
+.mark{width:26px;height:26px;border-radius:7px;background:var(--accent);display:grid;place-items:center;color:#fff;font-size:14px;font-weight:700}
+.lang{margin-left:auto;font-size:13px;color:var(--muted)}
+.lang a{color:inherit;text-decoration:none;padding:4px 8px;border-radius:6px}
+.lang a[aria-current]{background:#e9edf2;color:var(--ink)}
+main{padding:28px 0 60px}
+h1{font-size:32px;line-height:1.15;letter-spacing:-.02em;margin:0 0 8px}
+.lead{color:var(--muted);margin:0 0 26px;font-size:17px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
+.drop{border:1.5px dashed #c6ccd4;border-radius:12px;padding:34px 20px;text-align:center;
+background:#fafbfc;transition:.15s;cursor:pointer}
+.drop:hover,.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.drop strong{display:block;font-size:16px;margin-bottom:4px}
+.drop span{color:var(--muted);font-size:14px}
+ul.files{list-style:none;margin:16px 0 0;padding:0}
+ul.files li{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line);font-size:15px}
+ul.files li:first-child{border-top:0}
+.fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fsize{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.fstate{font-size:12px;color:var(--muted);min-width:74px;text-align:right}
+.fstate.done{color:var(--ok)}
+.fstate.fail{color:var(--danger)}
+.rm{border:0;background:none;color:var(--muted);cursor:pointer;font-size:18px;line-height:1;padding:2px 4px}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
+label.field{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-bottom:6px}
+select,input[type=email],input[type=text],input[type=password]{width:100%;padding:10px 11px;font:inherit;
+border:1px solid #d4d9e0;border-radius:9px;background:#fff;color:var(--ink)}
+button.primary{width:100%;margin-top:20px;padding:14px;border:0;border-radius:10px;background:var(--accent);
+color:#fff;font:inherit;font-weight:600;cursor:pointer;transition:.15s}
+button.primary:disabled{background:#a9bcf5;cursor:default}
+button.ghost{padding:10px 16px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit;
+font-weight:600;cursor:pointer;color:var(--ink);text-decoration:none;display:inline-block}
+.progress{height:6px;background:#e8ecf1;border-radius:99px;overflow:hidden;margin-top:18px}
+.progress>i{display:block;height:100%;width:0;background:var(--accent);transition:width .12s linear}
+.hint{margin-top:10px;font-size:14px;color:var(--muted);min-height:20px}
+.hint.err{color:var(--danger)}
+.linkbox{display:flex;gap:8px;margin:12px 0 6px}
+.linkbox input{flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;padding:11px}
+.meta{color:var(--muted);font-size:14px;margin-top:10px}
+.dl{display:flex;align-items:center;gap:14px;padding:13px 0;border-top:1px solid var(--line)}
+.dl:first-of-type{border-top:0}
+.dl .fname{font-weight:500}
+.dl a{font-weight:600;text-decoration:none;white-space:nowrap}
+footer{border-top:1px solid var(--line);padding:18px 0 34px;color:var(--muted);font-size:13px}
+@media(max-width:520px){.opts{grid-template-columns:1fr}h1{font-size:26px}}
+"##;
 
-pub const INDEX: &str = r#"<!doctype html>
-<html lang="de">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sendwerk</title>
-<style>
-  :root { color-scheme: light; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.55 -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f5f7; color: #1b1f24; }
-  main { max-width: 640px; margin: 6vh auto; padding: 0 20px; }
-  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -.01em; }
-  .lead { color: #5a636e; margin: 0 0 28px; }
-  .card { background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 24px; }
-  label { display: block; font-weight: 600; margin-bottom: 8px; }
-  input[type=file] { width: 100%; padding: 14px; border: 1px dashed #c7ccd3; border-radius: 8px; background: #fafbfc; }
-  .row { display: flex; gap: 12px; margin-top: 18px; flex-wrap: wrap; }
-  .row > div { flex: 1 1 160px; }
-  input[type=number] { width: 100%; padding: 9px 10px; border: 1px solid #d6dae0; border-radius: 8px; font: inherit; }
-  button { flex: 1 1 100%; padding: 13px 18px; border: 0; border-radius: 8px; background: #1f5eff; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
-  button:disabled { background: #9bb2f5; cursor: default; }
-  .bar { height: 8px; background: #e7ebf0; border-radius: 99px; overflow: hidden; margin-top: 20px; }
-  .bar > span { display: block; height: 100%; width: 0; background: #1f5eff; transition: width .15s linear; }
-  .state { margin-top: 12px; color: #5a636e; font-size: 14px; min-height: 20px; }
-  .result { margin-top: 18px; padding: 16px; border-radius: 10px; background: #f0f5ff; border: 1px solid #cfdcff; word-break: break-all; }
-  .result a { color: #1f5eff; font-weight: 600; }
-  .err { color: #b3261e; }
-  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px; font-size: 14px; }
-  footer { margin-top: 22px; color: #7a828c; font-size: 13px; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Sendwerk</h1>
-  <p class="lead">Datei hochladen, Link weitergeben, fertig. Der Server schneidet die Datei in Stuecke, nimmt sie einzeln an und setzt sie beim Download wieder zusammen.</p>
+const UPLOAD_JS: &str = r##"
+const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" :
+  n < 1073741824 ? (n/1048576).toFixed(1) + " MB" : (n/1073741824).toFixed(2) + " GB";
+const $ = (s) => document.querySelector(s);
+let picked = [];
+const list = $("#files"), go = $("#go"), hint = $("#hint");
 
-  <div class="card">
-    <label for="file">Datei</label>
-    <input id="file" type="file">
-    <div class="row">
-      <div>
-        <label for="days">Tage gueltig</label>
-        <input id="days" type="number" min="1" max="20" value="7">
-      </div>
-      <div>
-        <label for="limit">Downloads (0 = unbegrenzt)</label>
-        <input id="limit" type="number" min="0" value="0">
-      </div>
-    </div>
-    <div class="row">
-      <button id="go" type="button">Hochladen</button>
-    </div>
-    <div class="bar"><span id="done"></span></div>
-    <p class="state" id="state"></p>
-    <div class="result" id="result" hidden></div>
-  </div>
+function render() {
+  list.innerHTML = "";
+  picked.forEach((item, index) => {
+    const li = document.createElement("li");
+    li.innerHTML = '<span class="fname"></span><span class="fsize">' + fmt(item.file.size) +
+      '</span><span class="fstate"></span><button class="rm" type="button" aria-label="remove">&times;</button>';
+    li.querySelector(".fname").textContent = item.file.name;
+    li.querySelector(".fstate").textContent = item.label || "";
+    li.querySelector(".rm").addEventListener("click", () => {
+      if (item.busy) return;
+      picked.splice(index, 1);
+      render();
+    });
+    list.appendChild(li);
+  });
+  go.disabled = picked.length === 0 || picked.some((i) => i.busy);
+  $("#summary").textContent = picked.length
+    ? picked.length + " · " + fmt(picked.reduce((a, i) => a + i.file.size, 0))
+    : "";
+}
 
-  <footer>Stuecke werden einzeln gesendet, ein zu frueher Abschluss wird abgelehnt und wiederholt.</footer>
-</main>
-<script>
-const CHUNK = 5 * 1024 * 1024;
-const $ = (id) => document.getElementById(id);
-const setState = (text, error) => { const el = $("state"); el.textContent = text; el.className = "state" + (error ? " err" : ""); };
+function add(files) {
+  for (const file of files) {
+    if (picked.some((i) => i.file.name === file.name && i.file.size === file.size)) continue;
+    picked.push({ file, busy: false, label: "" });
+  }
+  render();
+}
 
-$("go").addEventListener("click", async () => {
-  const file = $("file").files[0];
-  if (!file) { setState("Bitte zuerst eine Datei auswaehlen.", true); return; }
+$("#drop").addEventListener("click", () => $("#file").click());
+$("#file").addEventListener("change", (e) => add(e.target.files));
+["dragover", "dragenter"].forEach((t) => $("#drop").addEventListener(t, (e) => {
+  e.preventDefault(); $("#drop").classList.add("over");
+}));
+["dragleave", "drop"].forEach((t) => $("#drop").addEventListener(t, (e) => {
+  e.preventDefault(); $("#drop").classList.remove("over");
+}));
+$("#drop").addEventListener("drop", (e) => add(e.dataTransfer.files));
+$("#drop").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("#file").click(); });
 
-  $("go").disabled = true;
-  $("result").hidden = true;
-  $("done").style.width = "0%";
+go.addEventListener("click", async () => {
+  go.disabled = true;
+  hint.className = "hint";
+  hint.textContent = "";
+  $("#result").hidden = true;
+  $("#progress").hidden = false;
+  $("#bar").style.width = "0%";
+
+  const total = picked.reduce((a, i) => a + i.file.size, 0);
+  let sent = 0;
 
   try {
     const transfer = await post("rest/transfer", {
-      validity_days: Number($("days").value) || 7,
-      max_downloads: Number($("limit").value) || 0,
+      validity_days: Number($("#days").value),
+      max_downloads: Number($("#limit").value),
     });
-    const entry = await post(`rest/transfer/${transfer.id}/file`, { name: file.name, size: file.size });
 
-    const chunks = entry.chunks;
-    for (let index = 0; index < chunks; index++) {
-      const start = index * entry.chunk_size;
-      const blob = file.slice(start, Math.min(start + entry.chunk_size, file.size));
-      await put(`rest/transfer/${transfer.id}/file/${entry.file_id}/chunk/${index}`, blob);
-      $("done").style.width = Math.round(((index + 1) / chunks) * 100) + "%";
-      setState(`Stueck ${index + 1} von ${chunks} angekommen`);
+    const entries = [];
+    for (const item of picked) {
+      entries.push(await post("rest/transfer/" + transfer.id + "/file", {
+        name: item.file.name, size: item.file.size,
+      }));
     }
 
-    await post(`rest/transfer/${transfer.id}/complete`, {});
-    const link = `download/${transfer.id}/${entry.file_id}`;
-    $("result").hidden = false;
-    $("result").innerHTML = `Fertig. <a href="${link}">${file.name} herunterladen</a><br>
-      <small>Gueltig bis ${new Date(transfer.expires_at).toLocaleString("de-AT", { dateStyle: "medium", timeStyle: "short" })}, Transfer <code>${transfer.id}</code></small>`;
-    setState("Transfer ist verfuegbar.");
+    for (let index = 0; index < picked.length; index++) {
+      const item = picked[index], entry = entries[index];
+      item.busy = true;
+      render();
+      for (let part = 0; part < entry.chunks; part++) {
+        const start = part * entry.chunk_size;
+        const blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
+        await put("rest/transfer/" + transfer.id + "/file/" + entry.file_id + "/chunk/" + part, blob);
+        sent += blob.size;
+        $("#bar").style.width = Math.round((sent / total) * 100) + "%";
+        item.label = Math.round(((part + 1) / entry.chunks) * 100) + " %";
+        render();
+      }
+      item.busy = false;
+      item.label = "fertig";
+      render();
+    }
+
+    await post("rest/transfer/" + transfer.id + "/complete", {});
+    show(transfer);
+    hint.textContent = $("#done_text").content.textContent;
+    picked = [];
+    render();
   } catch (error) {
-    setState(String(error.message || error), true);
+    hint.className = "hint err";
+    hint.textContent = error.message;
+    picked.forEach((i) => { if (i.busy) { i.busy = false; i.label = "Fehler"; } });
+    render();
   } finally {
-    $("go").disabled = false;
+    $("#progress").hidden = true;
+    go.disabled = picked.length === 0;
   }
 });
 
+function show(transfer) {
+  const url = new URL("t/" + transfer.id, location.href).href;
+  $("#result").hidden = false;
+  $("#link").value = url;
+  $("#meta").textContent = $("#meta_text").content.textContent
+    .replace("{date}", new Date(transfer.expires_at).toLocaleDateString(document.documentElement.lang));
+  $("#open").href = url;
+  $("#copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(url); $("#copy").textContent = $("#copied").content.textContent; }
+    catch { $("#link").select(); }
+  };
+}
+
 async function post(path, body) {
   const response = await fetch(path, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(await describe(response));
   return response.json();
 }
-
 async function put(path, blob) {
   const response = await fetch(path, { method: "PUT", body: blob });
   if (!response.ok) throw new Error(await describe(response));
 }
-
 async function describe(response) {
-  try {
-    const problem = await response.json();
-    return problem.error ? `${problem.error}: ${problem.message}` : response.statusText;
-  } catch {
-    return `${response.status} ${response.statusText}`;
-  }
+  try { const p = await response.json(); return p.error ? p.error : response.statusText; }
+  catch { return response.status + " " + response.statusText; }
 }
-</script>
+"##;
+
+/// Copy in German and English. The project this replaces serves universities in
+/// both languages, so the interface ships with both from the start.
+pub struct Copy {
+    pub lang: &'static str,
+    pub title: &'static str,
+    pub tagline: &'static str,
+    pub drop_title: &'static str,
+    pub drop_hint: &'static str,
+    pub days: &'static str,
+    pub day: &'static str,
+    pub days_plural: &'static str,
+    pub limit: &'static str,
+    pub unlimited: &'static str,
+    pub send: &'static str,
+    pub done_text: &'static str,
+    pub copy: &'static str,
+    pub copied: &'static str,
+    pub open: &'static str,
+    pub meta_text: &'static str,
+    pub footer: &'static str,
+    pub download_title: &'static str,
+    pub download_lead: &'static str,
+    pub download_all: &'static str,
+    pub valid_until: &'static str,
+    pub downloads: &'static str,
+    pub popup_expired: &'static str,
+    pub popup_limit: &'static str,
+    pub popup_missing: &'static str,
+    pub access_hint: &'static str,
+    pub access_label: &'static str,
+    pub access_button: &'static str,
+    pub download: &'static str,
+    pub link_label: &'static str,
+}
+
+pub fn copy_for(lang: &str) -> Copy {
+    if lang == "en" {
+        Copy {
+            lang: "en",
+            title: "Send files",
+            tagline: "Upload, share a link, done. Files are removed when the transfer expires.",
+            drop_title: "Drop files here",
+            drop_hint: "or click to choose, several at once is fine",
+            days: "Valid for",
+            day: "day",
+            days_plural: "days",
+            limit: "Downloads",
+            unlimited: "unlimited",
+            send: "Create transfer",
+            done_text: "Transfer ready. The link works for the recipients.",
+            copy: "Copy",
+            copied: "Copied",
+            open: "Open download page",
+            meta_text: "Valid until {date}.",
+            footer: "Files are stored on this server and removed when the transfer expires.",
+            download_title: "Files for you",
+            download_lead: "Pick a file, or take all of them as one archive.",
+            download_all: "Download all as ZIP",
+            valid_until: "Valid until",
+            downloads: "Downloads",
+            popup_expired: "This transfer has expired and its files have been deleted.",
+            popup_limit: "The download limit for this transfer has been reached.",
+            popup_missing: "This transfer does not exist.",
+            access_hint: "This instance needs an access code.",
+            access_label: "Access code",
+            access_button: "Continue",
+            download: "Download",
+            link_label: "Link for the recipients",
+        }
+    } else {
+        Copy {
+            lang: "de",
+            title: "Dateien senden",
+            tagline: "Hochladen, Link weitergeben, fertig. Nach Ablauf werden die Dateien gelöscht.",
+            drop_title: "Dateien hierher ziehen",
+            drop_hint: "oder klicken zum Auswählen, mehrere Dateien auf einmal sind kein Problem",
+            days: "Gültig für",
+            day: "Tag",
+            days_plural: "Tage",
+            limit: "Downloads",
+            unlimited: "unbegrenzt",
+            send: "Transfer erstellen",
+            done_text: "Transfer bereit. Der Link funktioniert fuer die Empfaenger.",
+            copy: "Kopieren",
+            copied: "Kopiert",
+            open: "Download-Seite öffnen",
+            meta_text: "Gültig bis {date}.",
+            footer: "Die Dateien liegen nur auf diesem Server und werden nach Ablauf entfernt.",
+            download_title: "Dateien für Sie",
+            download_lead: "Datei auswählen, oder alles zusammen als Archiv.",
+            download_all: "Alle als ZIP herunterladen",
+            valid_until: "Gültig bis",
+            downloads: "Downloads",
+            popup_expired: "Dieser Transfer ist abgelaufen, die Dateien wurden gelöscht.",
+            popup_limit: "Das Download-Limit dieses Transfers ist erreicht.",
+            popup_missing: "Diesen Transfer gibt es nicht.",
+            access_hint: "Diese Instanz ist zugangsbeschränkt.",
+            access_label: "Zugangscode",
+            access_button: "Weiter",
+            download: "Herunterladen",
+            link_label: "Link für die Empfänger",
+        }
+    }
+}
+
+fn shell(copy: &Copy, body: &str, script: &str) -> String {
+    format!(
+        r##"<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{title} · Sendwerk</title>
+<style>{style}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><div class="brand"><span class="mark">S</span>Sendwerk
+<span class="lang"><a href="?lang=de"{de}>DE</a><a href="?lang=en"{en}>EN</a></span></div></div></header>
+<main><div class="wrap">{body}</div></main>
+<footer><div class="wrap">{footer}</div></footer>
+{script}
 </body>
-</html>
-"#;
-
-pub const LOGIN: &str = r#"<!doctype html>
-<html lang="de">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sendwerk</title>
-<style>body{font:16px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f5f7;color:#1b1f24}
-main{max-width:420px;margin:12vh auto;padding:24px;background:#fff;border:1px solid #e3e6ea;border-radius:12px}
-h1{font-size:24px;margin:0 0 14px}input,button{width:100%;padding:11px;font:inherit;border-radius:8px;border:1px solid #d6dae0}
-button{margin-top:12px;border:0;background:#1f5eff;color:#fff;font-weight:600;cursor:pointer}p{color:#5a636e;font-size:14px}</style>
-</head><body><main>
-<h1>Sendwerk</h1>
-<p>Diese Instanz ist zugangsbeschraenkt.</p>
-<form method="get"><input name="code" type="password" placeholder="Zugangscode" autofocus><button>Weiter</button></form>
-</main></body></html>
-"#;
-
-pub fn index() -> Html<&'static str> {
-    Html(INDEX)
+</html>"##,
+        lang = copy.lang,
+        title = copy.title,
+        style = STYLE,
+        body = body,
+        footer = copy.footer,
+        script = script,
+        de = if copy.lang == "de" { r##" aria-current="true""## } else { "" },
+        en = if copy.lang == "en" { r##" aria-current="true""## } else { "" },
+    )
 }
 
-pub fn login() -> Html<&'static str> {
-    Html(LOGIN)
+pub fn upload_page(copy: &Copy) -> String {
+    let mut day_options = String::new();
+    for days in [1u8, 3, 7, 14, 20] {
+        let label = if days == 1 {
+            format!("1 {}", copy.day)
+        } else {
+            format!("{days} {}", copy.days_plural)
+        };
+        let selected = if days == 7 { " selected" } else { "" };
+        day_options.push_str(&format!(
+            r##"<option value="{days}"{selected}>{label}</option>"##
+        ));
+    }
+
+    let mut limit_options = format!(
+        r##"<option value="0" selected>{}</option>"##,
+        copy.unlimited
+    );
+    for limit in [1u32, 5, 10, 25] {
+        limit_options.push_str(&format!(r##"<option value="{limit}">{limit}</option>"##));
+    }
+
+    let body = format!(
+        r##"<h1>{title}</h1>
+<p class="lead">{tagline}</p>
+<div class="card">
+  <div class="drop" id="drop" role="button" tabindex="0">
+    <strong>{drop_title}</strong><span>{drop_hint}</span>
+  </div>
+  <input id="file" type="file" multiple hidden>
+  <ul class="files" id="files"></ul>
+  <p class="fsize" id="summary"></p>
+  <div class="opts">
+    <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
+    <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
+  </div>
+  <button class="primary" id="go" type="button" disabled>{send}</button>
+  <div class="progress" id="progress" hidden><i id="bar"></i></div>
+  <p class="hint" id="hint"></p>
+  <div id="result" hidden>
+    <label class="field" for="link">{link_label}</label>
+    <div class="linkbox">
+      <input id="link" type="text" readonly>
+      <button class="ghost" id="copy" type="button">{copy_label}</button>
+    </div>
+    <p class="meta" id="meta"></p>
+    <p><a id="open" href="#" class="ghost">{open}</a></p>
+  </div>
+</div>"##,
+        title = copy.title,
+        tagline = copy.tagline,
+        drop_title = copy.drop_title,
+        drop_hint = copy.drop_hint,
+        days_label = copy.days,
+        day_options = day_options,
+        limit_label = copy.limit,
+        limit_options = limit_options,
+        send = copy.send,
+        link_label = copy.link_label,
+        copy_label = copy.copy,
+        open = copy.open,
+    );
+
+    let script = format!(
+        r##"<template id="done_text">{done}</template>
+<template id="meta_text">{meta}</template>
+<template id="copied">{copied}</template>
+<script>{js}</script>"##,
+        done = copy.done_text,
+        meta = copy.meta_text,
+        copied = copy.copied,
+        js = UPLOAD_JS,
+    );
+
+    shell(copy, &body, &script)
+}
+
+pub struct DownloadFile {
+    pub name: String,
+    pub size_label: String,
+    pub href: String,
+}
+
+pub fn download_page(
+    copy: &Copy,
+    title: &str,
+    lead: &str,
+    files: &[DownloadFile],
+    zip_href: &str,
+    meta: &str,
+    notice: Option<&str>,
+) -> String {
+    let rows: String = files
+        .iter()
+        .map(|file| {
+            format!(
+                r##"<div class="dl"><span class="fname">{name}</span><span class="fsize">{size}</span>
+<a href="{href}" download>{download}</a></div>"##,
+                name = escape(&file.name),
+                size = escape(&file.size_label),
+                href = file.href,
+                download = copy.download,
+            )
+        })
+        .collect();
+
+    let notice = notice
+        .map(|text| format!(r##"<p class="hint err">{}</p>"##, escape(text)))
+        .unwrap_or_default();
+
+    let zip = if files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r##"<p style="margin-top:20px"><a class="ghost" href="{zip}">{label}</a></p>"##,
+            zip = zip_href,
+            label = escape(copy.download_all),
+        )
+    };
+
+    let body = format!(
+        r##"<h1>{title}</h1>
+<p class="lead">{lead}</p>
+<div class="card">
+  {rows}
+  {zip}
+  <p class="meta">{meta}</p>
+  {notice}
+</div>"##,
+        title = escape(title),
+        lead = escape(lead),
+        rows = rows,
+        zip = zip,
+        meta = escape(meta),
+        notice = notice,
+    );
+
+    shell(copy, &body, "")
+}
+
+pub fn login_page(copy: &Copy) -> String {
+    let body = format!(
+        r##"<h1>Sendwerk</h1>
+<p class="lead">{hint}</p>
+<div class="card">
+  <form method="get">
+    <label class="field" for="code">{label}</label>
+    <input id="code" name="code" type="password" autofocus>
+    <button class="primary" type="submit">{send}</button>
+  </form>
+</div>"##,
+        hint = copy.access_hint,
+        label = copy.access_label,
+        send = copy.access_button,
+    );
+    shell(copy, &body, "")
+}
+
+pub fn error_page(copy: &Copy, title: &str, text: &str) -> String {
+    let body = format!(
+        r##"<h1>{}</h1><p class="lead">{}</p><p><a href="./">Sendwerk</a></p>"##,
+        escape(title),
+        escape(text)
+    );
+    shell(copy, &body, "")
+}
+
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }

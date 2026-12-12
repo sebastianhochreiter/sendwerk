@@ -34,7 +34,7 @@ pub async fn sweep(
 
     let transfers = repository.list().map_err(|e| e.to_string())?;
     for mut transfer in transfers {
-        let mut changed = transfer.expire_if_due(now);
+        let changed = transfer.expire_if_due(now);
         if changed {
             repository.update(&transfer).map_err(|e| e.to_string())?;
             report.expired += 1;
