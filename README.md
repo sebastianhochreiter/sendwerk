@@ -31,6 +31,15 @@
 </p>
 
 <p align="center">
+  <a href="https://files.sebastianhochreiter.at/sendwerk-demo/"><img alt="Live demo" src="https://img.shields.io/badge/live%20demo-open%20it-127a52?style=for-the-badge&logo=firefoxbrowser&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <b><a href="https://files.sebastianhochreiter.at/sendwerk-demo/">Open the demo</a></b> &middot;
+  no account, nothing leaves the instance, 25 MB per transfer, wiped every hour
+</p>
+
+<p align="center">
   <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-108-127a52?style=flat-square">
   <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-74%20in%207%20flows-127a52?style=flat-square">
   <img alt="clippy" src="https://img.shields.io/badge/clippy-D%20warnings-c0392b?style=flat-square">
