@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sicherheit &middot; Sendwerk</title>
+<meta name="description" content="Wie du eine Schwachstelle in Sendwerk meldest, was danach passiert und wo frühere Meldungen nachzulesen sind.">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         max-width: 720px; margin: 0 auto; padding: 48px 20px 96px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+  h2 { font-size: 20px; margin: 40px 0 8px; }
+  p, li { color: #333; }
+  @media (prefers-color-scheme: dark) { p, li { color: #ccc; } body { background: #0f1218; color: #eee; } }
+  .lead { font-size: 18px; color: #555; margin-bottom: 32px; }
+  @media (prefers-color-scheme: dark) { .lead { color: #aaa; } }
+  code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  a { color: #2563eb; }
+  ol, ul { padding-left: 22px; }
+  li { margin: 6px 0; }
+  .box { border-left: 3px solid #2563eb; padding: 4px 0 4px 16px; margin: 24px 0; }
+  footer { margin-top: 56px; font-size: 14px; color: #777; }
+</style>
+</head>
+<body>
+<h1>Sicherheit</h1>
+<p class="lead">Sendwerk bewegt fremde Dateien und hält die Links dazu. Wer einen Weg daran vorbei findet, soll ihn uns sagen, bevor es jemand anderes tut.</p>
+
+<h2>Vertraulich melden</h2>
+<p>Nimm das vertrauliche Meldeformular von GitHub. Es bleibt zwischen dir und dem Maintainer, bis ein Fix existiert:</p>
+<div class="box">
+  <p><a href="https://github.com/sebastianhochreiter/sendwerk/security/advisories/new">Schwachstelle vertraulich melden</a></p>
+</div>
+<p>Wenn GitHub nicht geht, schreib an <code>info@sebastianhochreiter.eu</code> mit dem Betreff <code>Sendwerk security</code>. Beschreib, was du gefunden hast, was ein Angreifer damit tun kann und wie man es nachstellt. Ein Proof of Concept hilft, ein Screenshot eines 500ers nicht.</p>
+<p>Bitte keine öffentliche Meldung. Ein offenes Issue lesen alle, die die Software betreiben, auch die, die es ausnutzen würden.</p>
+
+<h2>Was danach passiert</h2>
+<ol>
+  <li>Eingang bestätigt innerhalb von drei Werktagen.</li>
+  <li>Ein kritischer Fund (Codeausführung aus der Ferne, ein Weg am Passworttor vorbei, ein Ausbruch aus dem Speicherbereich) bekommt innerhalb von sieben Tagen einen Fix.</li>
+  <li>Alles andere bekommt einen Fix innerhalb von 60 Tagen oder eine Erklärung, warum nicht, und was der Workaround ist.</li>
+</ol>
+<p>Du wirst in der Advisory und im Changelog genannt, außer du willst nicht. Details veröffentlichen wir erst, wenn es einen Release mit dem Fix gibt.</p>
+
+<h2>Umfang</h2>
+<p>Der Server, die HTTP-Schnittstelle, das Container-Image und das Installationsskript. Alles, was einem Angreifer eine Datei zeigt, zu der er keinen Link bekommen hat, Uploads ohne Grenze erlaubt, eine Instanz als Relais benutzt oder den Dienst lahmlegt.</p>
+<p>Nicht im Umfang: die Demo-Instanz trägt absichtlich keine echten Daten, das Durchprobieren des Zugangscodes einer fremden Instanz, und Meldungen, die nur ein Scanner produziert hat.</p>
+
+<h2>Archiv früherer Meldungen</h2>
+<p>Issues und ihre Antworten bleiben öffentlich, damit dieselbe Frage nur einmal beantwortet wird: <a href="https://github.com/sebastianhochreiter/sendwerk/issues?q=is%3Aissue">alle Meldungen und Antworten</a>. Veröffentlichte Security Advisories stehen unter <a href="https://github.com/sebastianhochreiter/sendwerk/security/advisories">Advisories</a>.</p>
+
+<h2>Die vollständige Richtlinie</h2>
+<p>Ausgeschrieben in <a href="https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md">SECURITY.md</a>, inklusive dem, was wir zusagen, und dem, was nicht.</p>
+
+<footer>Sendwerk ist AGPL-3.0-or-later. <a href="./">Zurück zum Projekt</a> &middot; <a href="../security.html">English</a></footer>
+</body>
+</html>
