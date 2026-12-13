@@ -1,0 +1,19 @@
+# Der Sprachbalken auf GitHub zaehlt Bytes, nicht Bedeutung. Ohne diese Zeilen
+# stehen dort die Testwerkzeuge und die Landingpage neben dem Produkt, und ein
+# Besucher liest "78 % Rust, 14 % HTML, 7 % Python" und fragt sich, wovon die
+# Rede ist. Hier wird nichts versteckt, was zum Bauen gebraucht wird: es wird
+# gesagt, welche Dateien Beiwerk sind.
+#
+# Nicht betroffen und weiter sichtbar: der Installer, die Workflows, der ganze
+# Rust-Code. Der Balken soll die Sprache des Dienstes zeigen.
+
+# Die Durchlaeufe sind Testwerkzeug in Python. Sie laufen gegen die Binary,
+# sie sind nicht Teil von ihr.
+tests/e2e/* linguist-detectable=false
+
+# Landingpage und Sprachdateien: HTML und SVG, damit Menschen es lesen,
+# nicht damit ein Compiler es baut.
+docs/** linguist-detectable=false
+
+# Vorlagen fuer fremde Kataloge (Easypanel, Elestio, Compose, systemd).
+deploy/** linguist-detectable=false
