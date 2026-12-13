@@ -589,6 +589,21 @@ async fn login_page(
     ))
 }
 
+/// In der Demo gibt es keinen eigenen Zugang: Registrierung ist zu, und die
+/// Seite nennt den einen Zugang, der da ist.
+pub(crate) fn demo_account_page(headers: &HeaderMap, lang: &str) -> Response {
+    let copy = ui::copy_for(lang);
+    let text = if copy.lang == "en" {
+        "This is a demo, so there is nothing to sign up for. Use the demo account:<br><br><b>demo@sendwerk.local</b><br><b>demo</b>"
+    } else {
+        "Das ist eine Demo, es gibt nichts zu registrieren. Nehmen Sie den Demo-Zugang:<br><br><b>demo@sendwerk.local</b><br><b>demo</b>"
+    };
+    let mut response = html(ui::error_page(&copy, copy.provider_title, text));
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    let _ = headers;
+    response
+}
+
 async fn register_page(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -596,6 +611,9 @@ async fn register_page(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
+    if state.demo {
+        return demo_account_page(&headers, &lang);
+    }
     // An instance that hands out an access code hands out accounts with it.
     // Without this, registering would be the open back door next to a locked
     // front door, and every account can fill the disk.
@@ -708,6 +726,10 @@ async fn register_submit(
 ) -> Response {
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
+
+    if state.demo {
+        return demo_account_page(&headers, &lang);
+    }
 
     if !state.is_authorized(&headers, None) {
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
@@ -2584,6 +2606,34 @@ pub async fn serve(
     // page is behind the gate. So the first start writes a random code next to the
     // database and prints it once, and every later start reads it back. Removing
     // the file and dropping the flag is the way back to an open instance.
+    // Eine Demo hat einen fertigen Zugang, keinen offenen. Wer ihn teilt, teilt
+    // eine Instanz, die jede Stunde leer ist, also nichts, was jemandem gehoert.
+    let demo = matches!(
+        std::env::var("SENDWERK_DEMO").as_deref(),
+        Ok("1" | "true" | "yes")
+    );
+    if demo {
+        let email =
+            std::env::var("SENDWERK_DEMO_EMAIL").unwrap_or_else(|_| "demo@sendwerk.local".into());
+        let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_else(|_| "demo".into());
+        match db.user_by_email(&email) {
+            Ok(Some(mut user)) => {
+                if let Ok(hash) = auth::hash_password(&password) {
+                    user.password_hash = Some(hash);
+                    let _ = db.upsert_user(&user);
+                }
+            }
+            _ => {
+                if let Ok(hash) = auth::hash_password(&password) {
+                    let mut user = sendwerk_db::User::new(&email, "Demo", Some(hash));
+                    user.admin = true;
+                    let _ = db.upsert_user(&user);
+                    tracing::info!(%email, "demo account created");
+                }
+            }
+        }
+    }
+
     let auth_required_early = std::env::var("SENDWERK_AUTH_REQUIRED")
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false);

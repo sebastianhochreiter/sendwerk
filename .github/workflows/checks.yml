@@ -177,6 +177,63 @@ jobs:
           ldd target/x86_64-unknown-linux-musl/release/sendwerk 2>&1 \
             | tee /dev/stderr | grep -qE "not a dynamic executable|statically linked"
 
+  # Wie viel des Codes ein Test ueberhaupt erreicht. Nicht als Note, sondern als
+  # Zahl, die man in der Pull-Request-Ansicht sieht und mit dem Badge im README
+  # uebereinstimmt. Schwelle bewusst niedrig angesetzt, damit sie nicht zwingt,
+  # Tests zu schreiben, die nichts pruefen.
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: line coverage
+        run: |
+          set -o pipefail
+          cargo llvm-cov --workspace --all-targets --summary-only --fail-under-lines 72 2>&1 | tee cov.txt
+          PCT=$(grep -oE '^TOTAL[^0-9]*[0-9]+\.[0-9]+' cov.txt | grep -oE '[0-9]+\.[0-9]+' | head -1)
+          echo "### Line coverage: ${PCT}%" >> "$GITHUB_STEP_SUMMARY"
+
+      # Das Badge soll die Zahl zeigen, die der Lauf gerade gemessen hat, nicht
+      # eine, die jemand im README eingetippt hat. Der Endpunkt-Badge liest sie
+      # aus einer kleinen Datei auf einem eigenen Branch, damit main sauber bleibt.
+      - name: publish the number for the badge
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PCT=$(grep -oE '^TOTAL[^0-9]*[0-9]+\.[0-9]+' cov.txt | grep -oE '[0-9]+\.[0-9]+' | head -1)
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"127a52"}\n' "$PCT" > coverage.json
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch --depth=1 origin badges 2>/dev/null || true
+          git checkout -B badges
+          git add coverage.json
+          git commit -m "coverage: ${PCT}%" || true
+          git push --force origin badges
+
+  # Ein Software-Stueckliste im Release: was genau in der Binary steckt, mit
+  # Version und Lizenz, damit eine Beschaffungsstelle es pruefen kann ohne zu
+  # bauen. CycloneDX, weil jedes Tool es liest.
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: taiki-e/install-action@cargo-cyclonedx
+      - name: build the list
+        run: cargo cyclonedx --format json --all-features
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: "**/*.cdx.json"
+          if-no-files-found: error
+
   audit:
     runs-on: ubuntu-latest
     steps:
