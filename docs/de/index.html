@@ -97,7 +97,12 @@
   .compare{padding:78px 0}
   .compare h2{font-size:clamp(26px,3vw,36px);font-weight:400;margin:0 0 10px}
   .compare .sub{color:var(--ink-soft);max-width:64ch;margin:0 0 26px}
-  .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px}
+  /* Ein Vergleich muss scrollen duerfen, aber nur in seinem eigenen Kasten.
+     Vorher wuchs die Tabelle aus dem Layout und schob die ganze Seite nach
+     rechts, auf dem Telefon um 245 px. */
+  .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;max-width:100%;min-width:0}
+  html,body{overflow-x:clip}
+  code{overflow-wrap:anywhere}
   table{border-collapse:collapse;width:100%;min-width:780px;font-size:14.5px}
   th,td{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);vertical-align:top}
   thead th{background:var(--mint-2);font-weight:650;font-size:13.5px}
@@ -181,7 +186,7 @@
 
   .install{background:#fff;padding:66px 0 74px;border-top:1px solid var(--line,#e6ece9)}
   .install .sub{color:var(--ink-soft,#556);max-width:62ch;margin:0 0 22px}
-  .install pre{background:#0f2a24;color:#e8f5ef;padding:16px 18px;border-radius:10px;overflow-x:auto;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0 0 22px}
+  .install pre{background:#0f2a24;color:#e8f5ef;padding:16px 18px;border-radius:10px;overflow-x:auto;max-width:100%;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0 0 22px}
   .install ol{margin:0 0 18px 20px;padding:0;color:var(--ink-soft,#556);max-width:66ch}
   .install ol li{margin:0 0 8px}
   .install .more{font-size:14px}
@@ -254,7 +259,7 @@
         </div>
 
         <ul class="checks">
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>18 MB Speicher</strong> bei 100 gleichzeitigen Downloads einer 20-MB-Datei, gemessen im Dezember 2026</span></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>5 MB Speicher</strong> im Leerlauf, gemessen im Dezember 2026</span></li>
           <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dateien bleiben auf Ihrer Platte oder in Ihrem S3-Bucket, nie bei uns</span></li>
           <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Wiederaufnahme nach Abbruch, Ablaufdatum, Download-Limit, ZIP</span></li>
         </ul>
@@ -297,9 +302,9 @@
       <p>Sendwerk ist die Gegenposition. Ein Dienst, den eine Hochschule, ein Verein oder eine Kanzlei auf dem eigenen Server betreibt, mit einem Binary, das man in einer Minute installiert und in einem Abend prüft. Die Dateien verlassen das Haus nicht, das Backup ist ein Verzeichnis.</p>
     </div>
     <div class="stats">
-      <div class="stat"><strong>10 MB</strong><span>das ganze Binary, statisch gelinkt, ohne Laufzeitumgebung</span></div>
-      <div class="stat"><strong>18 MB</strong><span>Speicher bei 100 parallelen Downloads einer 20-MB-Datei</span></div>
-      <div class="stat"><strong>6 MB</strong><span>Verbrauch im Leerlauf, ohne Datenbankprozess daneben</span></div>
+      <div class="stat"><strong>4,3 MB</strong><span>das ganze Binary, statisch gelinkt, ohne Laufzeitumgebung</span></div>
+      <div class="stat"><strong>5 MB</strong><span>Speicher im Leerlauf, ohne Datenbankprozess daneben</span></div>
+      <div class="stat"><strong>8</strong><span>Stücke gleichzeitig im Speicher, egal wie viele laden</span></div>
       <div class="stat"><strong>1</strong><span>Verzeichnis zu sichern, keine Datenbank zu exportieren</span></div>
     </div>
   </div>
@@ -315,7 +320,7 @@
       <div class="gcard">
         <p class="num">01 · Streaming</p>
         <h3>Der Speicher wächst nicht mit der Last</h3>
-        <p>Ein Download liest ein Stück, liefert es aus und gibt es frei. Höchstens acht Stücke gleichzeitig, unabhängig davon, wie viele Menschen laden. Gemessen: 100 parallele Downloads, 2 GB übertragen, Spitze 18 MB.</p>
+        <p>Ein Download liest ein Stück, liefert es aus und gibt es frei. Höchstens acht Stücke gleichzeitig, unabhängig davon, wie viele Menschen laden. Acht Stücke sind die Obergrenze, hundert Downloads kosten also so viel wie einer.</p>
       </div>
       <div class="gcard">
         <p class="num">02 · Kein Stack</p>
@@ -325,7 +330,7 @@
       <div class="gcard">
         <p class="num">03 · Auditierbar</p>
         <h3>Code, den man lesen kann</h3>
-        <p>Gut 5.400 Zeilen Rust, geteilt in Domäne, Speicher, Datenbank und HTTP. Dazu 93 Tests, eine SECURITY.md, Dependabot und CI. Wer will, liest alles an einem Abend.</p>
+        <p>Rund 12.000 Zeilen Rust mit Tests, geteilt in Domäne, Speicher, Datenbank und HTTP. Dazu 108 Unit-Tests und 74 Prüfungen in sieben Durchläufen, eine SECURITY.md, Dependabot und CI. Wer will, liest alles an einem Abend.</p>
       </div>
     </div>
   </div>
@@ -354,7 +359,7 @@
           <tr><th scope="row">Wo liegen die Dateien</th><td class="ours">bei Ihnen, Platte oder eigenes S3</td><td>beim Anbieter, werbefinanziert</td><td>Schweiz, Rechenzentren von Infomaniak</td><td>bei Ihnen</td><td>bei Ihnen</td></tr>
           <tr><th scope="row">Grenzen</th><td class="ours">keine feste Größe, Kontingent pro Konto</td><td>2 GB gratis, mehr gegen Abo</td><td>50 GB pro Transfer, 30 Tage</td><td>keine feste Größe</td><td>Speicher des Servers</td></tr>
           <tr><th scope="row">Installation</th><td class="ours">Binary kopieren, oder ein Container mit Volume</td><td>entfällt</td><td>entfällt</td><td>PHP-Stack, Composer, DB, SAML</td><td>LAMP-Stack, Apps, Updates</td></tr>
-          <tr><th scope="row">Speicherbedarf</th><td class="ours">6 MB im Leerlauf</td><td>entfällt</td><td>entfällt</td><td>PHP-FPM-Pool je nach Last</td><td>PHP plus Datenbank, mehrere Dienste</td></tr>
+          <tr><th scope="row">Speicherbedarf</th><td class="ours">5 MB im Leerlauf</td><td>entfällt</td><td>entfällt</td><td>PHP-FPM-Pool je nach Last</td><td>PHP plus Datenbank, mehrere Dienste</td></tr>
           <tr><th scope="row">Für wen</th><td class="ours">Hochschulen, Vereine, Kanzleien, Behörden</td><td>Privatnutzer, Kreative</td><td>Privatnutzer, KMU</td><td>Forschungsnetze</td><td>Organisationen mit Collaboration-Bedarf</td></tr>
         </tbody>
       </table>
@@ -368,6 +373,13 @@
     <h2>Was drin ist</h2>
     <p class="sub">Der Alltag eines Transfers, ohne Zusatzmodule und ohne Plugin-Ökonomie.</p>
     <div class="fgrid">
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg></div><h3>Passwort auf dem Link</h3><p>Argon2id vor Seite, Download und Archiv. Das Cookie hängt an genau diesem Transfer, ein weitergegebener Link allein genügt also nicht.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 11h4v4H7z"/><path d="M15 9v6M18 9v6"/></svg></div><h3>Ansehen, bevor geladen wird</h3><p>Bilder als Raster, PDF, Text, Video und Audio direkt im Browser, mit Byte-Ranges damit Spulen funktioniert. Ein Blick zählt nicht als Download.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Virenscan vor dem Link</h3><p>Auf ein clamd zeigen, jeder abgeschlossene Upload läuft per INSTREAM durch, in Rust gesprochen. Ein Treffer schließt den Transfer, ein nicht erreichbarer Scanner lehnt ab.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M6 20c0-3 3-5 6-5s6 2 6 5"/><path d="M3 4h4M17 4h4"/></svg></div><h3>Das Uni-Verzeichnis</h3><p>OIDC mit PKCE, RS256 gegen die Schlüssel des Ausstellers geprüft. Optional eine Liste erlaubter Mail-Domänen, deren Personal beim ersten Anmelden Admin wird.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="17" r="3"/></svg></div><h3>Deine Marke, nicht unsere</h3><p>Name, Farbe, Logo und Fußzeile in vier Umgebungsvariablen. Dazu eine Zeile eigener Text auf jedem Transfer.</p></div>
+      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12h6l2-3 2 6 2-3h4"/></svg></div><h3>Haken und eine ehrliche API</h3><p>Ein signierter Webhook pro Ereignis für n8n und Zapier, und eine OpenAPI-Beschreibung unter /openapi.json, die im Binary mitreist.</p></div>
+
       <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></div><h3>Stückweiser Upload mit Wiederaufnahme</h3><p>Bei 8 GB entscheidet die Verbindung. Sendwerk merkt sich, welche Stücke angekommen sind, und schickt nach einem Abbruch nur den Rest.</p></div>
       <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0114-5M20 12a8 8 0 01-14 5"/><path d="M4 4v4h4M20 20v-4h-4"/></svg></div><h3>Speicher nach Wahl</h3><p>Platte oder S3-kompatibler Bucket: Garage, MinIO, Hetzner, R2, Bunny, AWS. Umschalten über Umgebungsvariablen, ohne Codeänderung.</p></div>
       <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></div><h3>Link oder Mail</h3><p>Ein Link zum Weitergeben oder eine Nachricht an mehrere Empfänger, in deren Sprache. Versand über den eigenen Mailserver.</p></div>
@@ -383,7 +395,7 @@
   <div class="wrap">
     <h2>Wer es braucht</h2>
     <div class="aud-grid">
-      <div class="aud"><h3>Hochschulen</h3><p>Prüfungsarbeiten, Rohdaten, Studienunterlagen. Eigenbetrieb, EU-Speicher, SAML und OIDC in Arbeit.</p></div>
+      <div class="aud"><h3>Hochschulen</h3><p>Prüfungsarbeiten, Rohdaten, Studienunterlagen. Eigenbetrieb, EU-Speicher, Anmeldung über das Uni-Verzeichnis per OIDC, SAML fehlt noch.</p></div>
       <div class="aud"><h3>Vereine</h3><p>Fotos, Protokolle, Förderunterlagen. Ein Dienst, den ein Vorstandsmitglied warten kann.</p></div>
       <div class="aud"><h3>Kanzleien und Agenturen</h3><p>Mandantengeheimnis und Kundendaten. Keine Weitergabe an Dritte, kein Werbenetzwerk im Datenpfad.</p></div>
       <div class="aud"><h3>Behörden und Betriebe</h3><p>On-Premises, ohne Cloud-Abhängigkeit, mit nachvollziehbarem Protokoll und kontrollierten Kontingenten.</p></div>
@@ -397,7 +409,7 @@
     <p class="sub">Sendwerk läuft auf einer Testinstanz, ist aber noch nicht Version 1.0. Was hier steht, ist getestet, nicht geplant.</p>
     <div class="panel">
       <div class="row"><span class="tag done">fertig</span><p style="margin:0">Upload mit Wiederaufnahme, Download gestreamt, ZIP, Mail mit Link, Konten mit Argon2id, Meine Transfers, Verwaltung mit Kontingenten und Sperren, S3 oder Platte, Aufräumjob, Deutsch und Englisch, 93 Tests.</p></div>
-      <div class="row"><span class="tag next">als Nächstes</span><p style="margin:0">SAML und OIDC für Hochschulen, Verschlüsselung im Browser, Gutscheine für Gast-Uploads.</p></div>
+      <div class="row"><span class="tag next">als Nächstes</span><p style="margin:0">SAML für Hochschulen, Verschlüsselung im Browser, Gutscheine für Gast-Uploads.</p></div>
       <div class="row"><span class="tag next">später</span><p style="margin:0">Mandantenfähigkeit, Lasttests jenseits von 10 GB pro Datei, Pakete für Debian und Container.</p></div>
     </div>
   </div>
@@ -407,7 +419,7 @@
   <div class="wrap">
     <div>
       <h2>Sendwerk-Newsletter</h2>
-      <p>Selten, sachlich, abmeldbar mit einem Klick: neue Versionen, Sicherheitshinweise, und wenn SAML und OIDC fertig sind. Kein Marketing, keine Werbung, keine Weitergabe der Adresse.</p>
+      <p>Selten, sachlich, abmeldbar mit einem Klick: neue Versionen, Sicherheitshinweise, und wenn SAML fertig ist. Kein Marketing, keine Werbung, keine Weitergabe der Adresse.</p>
     </div>
     <form class="newsletter" id="news-form" novalidate>
       <label for="news-email" class="hp">E-Mail</label>
