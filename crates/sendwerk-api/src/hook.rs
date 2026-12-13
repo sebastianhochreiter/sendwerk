@@ -5,7 +5,7 @@
 //! Haken ist ein verlorener Haken, und wer mehr braucht, baut sich das hinter
 //! dem Empfaenger. Was nicht ankommt, steht im Log.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
 use sha2::Sha256;
 use std::sync::OnceLock;
@@ -39,7 +39,7 @@ fn hook() -> Option<&'static Hook> {
 /// schlimmer als keine.
 fn signature(secret: &str, body: &str) -> String {
     let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key");
+        <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key");
     mac.update(body.as_bytes());
     let bytes = mac.finalize().into_bytes();
     let mut out = String::with_capacity(7 + bytes.len() * 2);

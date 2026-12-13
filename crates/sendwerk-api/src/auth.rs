@@ -12,7 +12,7 @@
 
 use argon2::Argon2;
 use argon2::password_hash::{
-    PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
+    phc::PasswordHash, PasswordHasher, PasswordVerifier,
 };
 use axum::extract::FromRequestParts;
 use axum::http::header;
@@ -133,9 +133,11 @@ fn v4_block(address: std::net::Ipv4Addr) -> String {
 }
 
 pub fn hash_password(password: &str) -> Result<String, String> {
-    let salt = SaltString::generate(&mut OsRng);
+    // Seit password-hash 0.6 erzeugt der Hasher das Salz selbst und zieht es aus
+    // seiner eigenen Zufallsquelle. Ein Salz von Hand zu setzen ist nicht mehr
+    // noetig, und damit auch kein OsRng im Aufrufer.
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|e| e.to_string())
 }
