@@ -2137,7 +2137,9 @@ fn wants_html(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
-        .is_none_or(|accept| accept.contains("text/html") || accept.contains("*/*"))
+        // Ohne Accept-Kopf ist es ein Skript oder curl, und die wollen JSON.
+        // Nur was ausdruecklich HTML will, bekommt eine Seite.
+        .is_some_and(|accept| accept.contains("text/html"))
 }
 
 fn error_for(error: ApiError, copy: &ui::Copy, headers: &HeaderMap) -> Response {
