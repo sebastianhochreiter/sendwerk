@@ -530,9 +530,9 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         .map_or_else(|| copy.footer.to_string(), str::to_string);
     let demo = if demo_mode() {
         if copy.lang == "en" {
-            r##"<div class="demobar"><strong>Demo.</strong> Nothing leaves this instance, and everything is deleted within the hour. Files are capped, so a big transfer is refused on purpose.</div>"##
+            r##"<div class="demobar"><strong>Demo.</strong> Sign in with <b>demo@sendwerk.local</b> / <b>demo</b>. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##
         } else {
-            r##"<div class="demobar"><strong>Demo.</strong> Nichts verlässt diese Instanz, und alles wird innerhalb einer Stunde gelöscht. Dateien sind begrenzt, ein großer Transfer wird absichtlich abgelehnt.</div>"##
+            r##"<div class="demobar"><strong>Demo.</strong> Anmelden mit <b>demo@sendwerk.local</b> / <b>demo</b>. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##
         }
     } else {
         ""

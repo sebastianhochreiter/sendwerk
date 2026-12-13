@@ -78,6 +78,12 @@ pub struct AppState {
     max_transfer_bytes: u64,
     /// Demo mode: one day, no mail, everything is temporary and says so.
     demo: bool,
+    /// Wie oft und wie viel ein Netzbereich in einer Stunde hochladen darf.
+    /// Die Dateianfrage hat das laengst; der normale Weg hatte es nicht, und
+    /// damit war eine offene Instanz eine offene Leitung. Die Zahlen gelten fuer
+    /// beide Wege, weil das Limit am Netz haengt und nicht am Formular.
+    upload_begins: u32,
+    upload_bytes: u64,
     upload_limit: Arc<requests::UploadLimiter>,
 }
 
@@ -90,19 +96,17 @@ impl AppState {
         mailer: Option<mail::MailerConfig>,
         auth_required: bool,
     ) -> Self {
-        let demo_mode = || {
-            matches!(
-                std::env::var("SENDWERK_DEMO").as_deref(),
-                Ok("1" | "true" | "yes")
-            )
-        };
+        let demo_flag = matches!(
+            std::env::var("SENDWERK_DEMO").as_deref(),
+            Ok("1" | "true" | "yes")
+        );
         Self {
             transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
             db,
             store,
             access_code,
             chunk_size,
-            mailer: if demo_mode() { None } else { mailer },
+            mailer: if demo_flag { None } else { mailer },
             scanner: scan::from_env(),
             auth_required,
             oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
@@ -125,6 +129,18 @@ impl AppState {
                 std::env::var("SENDWERK_DEMO").as_deref(),
                 Ok("1" | "true" | "yes")
             ),
+            upload_begins: std::env::var("SENDWERK_UPLOADS_PER_HOUR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(if demo_flag { 12 } else { 60 }),
+            upload_bytes: std::env::var("SENDWERK_UPLOAD_BYTES_PER_HOUR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(if demo_flag {
+                    300 * 1024 * 1024
+                } else {
+                    2 * 1024 * 1024 * 1024
+                }),
             request_cap: std::env::var("SENDWERK_REQUEST_MAX_BYTES")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
@@ -589,6 +605,21 @@ async fn login_page(
     ))
 }
 
+/// In der Demo gibt es keinen eigenen Zugang: Registrierung ist zu, und die
+/// Seite nennt den einen Zugang, der da ist.
+pub(crate) fn demo_account_page(headers: &HeaderMap, lang: &str) -> Response {
+    let copy = ui::copy_for(lang);
+    let text = if copy.lang == "en" {
+        "This is a demo, so there is nothing to sign up for. Use the demo account:<br><br><b>demo@sendwerk.local</b><br><b>demo</b>"
+    } else {
+        "Das ist eine Demo, es gibt nichts zu registrieren. Nehmen Sie den Demo-Zugang:<br><br><b>demo@sendwerk.local</b><br><b>demo</b>"
+    };
+    let mut response = html(ui::error_page(&copy, copy.provider_title, text));
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    let _ = headers;
+    response
+}
+
 async fn register_page(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -596,6 +627,9 @@ async fn register_page(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
+    if state.demo {
+        return demo_account_page(&headers, &lang);
+    }
     // An instance that hands out an access code hands out accounts with it.
     // Without this, registering would be the open back door next to a locked
     // front door, and every account can fill the disk.
@@ -708,6 +742,10 @@ async fn register_submit(
 ) -> Response {
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
+
+    if state.demo {
+        return demo_account_page(&headers, &lang);
+    }
 
     if !state.is_authorized(&headers, None) {
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
@@ -1560,6 +1598,7 @@ enum ApiError {
     ScanUnavailable(String),
     #[error("this instance takes at most {0} files per transfer")]
     TooManyFiles(usize),
+
     #[error("this instance takes at most {limit} bytes per transfer, this one is {wanted}")]
     TransferTooLarge { limit: u64, wanted: u64 },
     #[error("not allowed")]
@@ -1617,6 +1656,7 @@ impl ApiError {
             Self::Infected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "infected"),
             Self::ScanUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "scan_unavailable"),
             Self::TooManyFiles(_) => (StatusCode::UNPROCESSABLE_ENTITY, "too_many_files"),
+
             Self::TransferTooLarge { .. } => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "transfer_too_large")
             }
@@ -1884,9 +1924,26 @@ struct AddFileResponse {
 async fn add_file(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    headers: HeaderMap,
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
     let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
+
+    // Die Bremse sitzt beim Anlegen, nicht beim ersten Byte: wer zu viel will,
+    // erfaehrt es, bevor er etwas hochlaedt.
+    if let Some(ip) = auth::client_ip(&headers) {
+        let block = auth::net_block(&ip);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if let Err(retry) = state.upload_limit.reserve_with(
+            &block,
+            body.size,
+            now,
+            state.upload_begins,
+            state.upload_bytes,
+        ) {
+            return Err(ApiError::TooManyRequests { retry });
+        }
+    }
 
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
 
@@ -2584,6 +2641,34 @@ pub async fn serve(
     // page is behind the gate. So the first start writes a random code next to the
     // database and prints it once, and every later start reads it back. Removing
     // the file and dropping the flag is the way back to an open instance.
+    // Eine Demo hat einen fertigen Zugang, keinen offenen. Wer ihn teilt, teilt
+    // eine Instanz, die jede Stunde leer ist, also nichts, was jemandem gehoert.
+    let demo = matches!(
+        std::env::var("SENDWERK_DEMO").as_deref(),
+        Ok("1" | "true" | "yes")
+    );
+    if demo {
+        let email =
+            std::env::var("SENDWERK_DEMO_EMAIL").unwrap_or_else(|_| "demo@sendwerk.local".into());
+        let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_else(|_| "demo".into());
+        match db.user_by_email(&email) {
+            Ok(Some(mut user)) => {
+                if let Ok(hash) = auth::hash_password(&password) {
+                    user.password_hash = Some(hash);
+                    let _ = db.upsert_user(&user);
+                }
+            }
+            _ => {
+                if let Ok(hash) = auth::hash_password(&password) {
+                    let mut user = sendwerk_db::User::new(&email, "Demo", Some(hash));
+                    user.admin = true;
+                    let _ = db.upsert_user(&user);
+                    tracing::info!(%email, "demo account created");
+                }
+            }
+        }
+    }
+
     let auth_required_early = std::env::var("SENDWERK_AUTH_REQUIRED")
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
