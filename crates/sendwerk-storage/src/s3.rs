@@ -7,7 +7,7 @@
 
 use crate::{ChunkStore, StoreError};
 use async_trait::async_trait;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sendwerk_core::{FileId, TransferId};
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
