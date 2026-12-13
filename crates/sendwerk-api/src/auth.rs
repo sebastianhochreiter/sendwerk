@@ -11,9 +11,7 @@
 //! nothing to guess.
 
 use argon2::Argon2;
-use argon2::password_hash::{
-    phc::PasswordHash, PasswordHasher, PasswordVerifier,
-};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
