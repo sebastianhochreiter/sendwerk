@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security &middot; Sendwerk</title>
+<meta name="description" content="How to report a vulnerability in Sendwerk, what happens after you do, and where past reports are archived.">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         max-width: 720px; margin: 0 auto; padding: 48px 20px 96px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+  h2 { font-size: 20px; margin: 40px 0 8px; }
+  p, li { color: #333; }
+  @media (prefers-color-scheme: dark) { p, li { color: #ccc; } body { background: #0f1218; color: #eee; } }
+  .lead { font-size: 18px; color: #555; margin-bottom: 32px; }
+  code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  a { color: #2563eb; }
+  ol, ul { padding-left: 22px; }
+  li { margin: 6px 0; }
+  .box { border-left: 3px solid #2563eb; padding: 4px 0 4px 16px; margin: 24px 0; }
+  footer { margin-top: 56px; font-size: 14px; color: #777; }
+</style>
+</head>
+<body>
+<h1>Security</h1>
+<p class="lead">Sendwerk moves other people's files and holds the links to them. If you find a way past that, we want to know before anyone else does.</p>
+
+<h2>Report privately</h2>
+<p>Use GitHub's private vulnerability report form. It stays between you and the maintainer until a fix exists:</p>
+<div class="box">
+  <p><a href="https://github.com/sebastianhochreiter/sendwerk/security/advisories/new">Report a vulnerability privately</a></p>
+</div>
+<p>If you cannot use GitHub, write to <code>info@sebastianhochreiter.eu with the subject line `Sendwerk security`</code>. Say what you found, what it allows an attacker to do, and how to reproduce it. A proof of concept helps, a screenshot of a 500 does not.</p>
+<p>Do not open a public issue for a vulnerability. A public issue is readable by everyone who runs the software, including the ones who would use it.</p>
+
+<h2>What happens next</h2>
+<ol>
+  <li>We confirm receipt within three working days.</li>
+  <li>A critical issue (remote code execution, a way past the password gate, a break out of the storage boundary) gets a fix within seven days.</li>
+  <li>Everything else gets a fix within 60 days, or an explanation of why it will not be fixed and what the workaround is.</li>
+</ol>
+<p>You get credit in the advisory and the changelog unless you ask us not to. We will not publish details before a release with the fix exists.</p>
+
+<h2>Scope</h2>
+<p>The server, the HTTP API, the container image and the installer. Anything that lets an attacker read a file they were not given a link to, upload without limits, use an instance as a relay, or take the service down.</p>
+<p>Out of scope: the demo instance carries no real data on purpose, brute forcing the access code of a private instance you do not own, and reports produced only by a scanner.</p>
+
+<h2>Archive of past reports</h2>
+<p>Issues and their answers stay public, so the same question is answered once: <a href="https://github.com/sebastianhochreiter/sendwerk/issues?q=is%3Aissue">all reports and responses</a>. Security advisories, once published, are listed under <a href="https://github.com/sebastianhochreiter/sendwerk/security/advisories">advisories</a>.</p>
+
+<h2>The full policy</h2>
+<p>Written out in <a href="https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md">SECURITY.md</a>, including what we promise and what we do not.</p>
+
+<footer>Sendwerk is AGPL-3.0-or-later. <a href="./">Back to the project</a> &middot; <a href="./de/security.html">Deutsch</a></footer>
+</body>
+</html>

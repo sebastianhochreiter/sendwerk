@@ -50,10 +50,10 @@ Basis-URL für Belege: https://github.com/sebastianhochreiter/sendwerk
 | report_tracker | Met | GitHub issues, https://github.com/sebastianhochreiter/sendwerk/issues |
 | report_responses | Met | Committed in CONTRIBUTING.md: an initial response within two weeks, usually within days. |
 | enhancement_responses | Met | Feature requests are answered with a decision, not left open: built, declined with a reason, or parked. |
-| report_archive | Met | Issues stay public and are closed with a comment, not deleted. |
-| vulnerability_report_process | Met | SECURITY.md describes the private channel and what to include. |
-| vulnerability_report_private | Met | SECURITY.md names the private route (GitHub private vulnerability reporting) instead of a public issue. |
-| vulnerability_report_response | Met | SECURITY.md commits to confirming receipt within three working days. |
+| report_archive | Met | Public archive of reports and answers: https://github.com/sebastianhochreiter/sendwerk/issues?q=is%3Aissue . Published advisories: https://github.com/sebastianhochreiter/sendwerk/security/advisories . Nothing is deleted, issues are closed with a comment. |
+| vulnerability_report_process | Met | The process is published on the project site: https://sebastianhochreiter.github.io/sendwerk/security.html (also in SECURITY.md). |
+| vulnerability_report_private | Met | Private reports go through https://github.com/sebastianhochreiter/sendwerk/security/advisories/new , which is enabled on the repository and documented at https://sebastianhochreiter.github.io/sendwerk/security.html . |
+| vulnerability_report_response | Met | Three working days to confirm receipt, seven for a critical fix, 60 for the rest, stated at https://sebastianhochreiter.github.io/sendwerk/security.html . |
 
 ## Quality
 
