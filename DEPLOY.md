@@ -238,6 +238,22 @@ A backup is only a backup once it has been restored somewhere. Restoring means:
 stop the service, put the directory back, start it, download a transfer that
 existed before the backup.
 
+## 7b. Why this stays on redb 2.6
+
+The database file has a format version, and redb 5 only opens version 3. A
+database written by Sendwerk v0.5.x is version 2, so an upgrade to redb 5 would
+leave every existing installation unable to read its own transfers:
+
+```
+store: Manual upgrade required. Expected file format version 3, but file is version 2
+```
+
+The code change is one import, the data change is a migration nobody asked for.
+redb 2.6 has no known vulnerability and no feature we are missing, so the honest
+choice is to stay where the files already are. If a reason to move appears, the
+route is an export to JSONL with the old binary, then a fresh database and an
+import, with a checked backup before it.
+
 ## 8. Going live checklist
 
 - [ ] `SENDWERK_AUTH_REQUIRED=1` or a long `SENDWERK_ACCESS_CODE`
