@@ -35,6 +35,7 @@ use time::OffsetDateTime;
 
 mod abuse;
 mod auth;
+mod hook;
 mod mail;
 mod oidc;
 mod requests;
@@ -385,6 +386,16 @@ async fn transfer_page(
         notice,
     );
     with_lang_cookie(html(page), &lang, &headers)
+}
+
+/// Die Beschreibung der API, mitgeliefert statt irgendwo gehostet. Sie liegt als
+/// Datei im Binary, weil sie sich mit dem Code aendern soll und nicht daneben.
+async fn openapi() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        include_str!("../openapi.json"),
+    )
+        .into_response()
 }
 
 /// Ein Pfad unter dem Prefix, unter dem die Instanz haengt.
@@ -1464,6 +1475,7 @@ pub fn router(state: AppState) -> Router {
         .route("/register", get(register_page))
         .route("/auth/login", post(login_submit))
         .route("/abuse", get(abuse::page_get).post(abuse::page_post))
+        .route("/openapi.json", get(openapi))
         .route("/auth/oidc/login", get(oidc::start))
         .route("/auth/oidc/start", get(oidc::start))
         .route("/auth/saml/login", get(provider_not_ready))
@@ -1789,6 +1801,14 @@ async fn create_transfer(
     let _ = state
         .db
         .record_event("transfer.created", &actor, transfer.id().as_ref());
+    hook::send(
+        "transfer.created",
+        serde_json::json!({
+            "id": transfer.id().as_ref(),
+            "files": transfer.files().len(),
+            "expires_at": transfer.expires_at().unix_timestamp(),
+        }),
+    );
     Ok(Json(view(&transfer)))
 }
 
@@ -1907,6 +1927,16 @@ async fn complete(
                 }
             }
             state.transfers.update(&transfer)?;
+
+            hook::send(
+                "transfer.completed",
+                serde_json::json!({
+                    "id": id.as_ref(),
+                    "files": transfer.files().len(),
+                    "bytes": transfer.files().iter().map(sendwerk_core::FileEntry::size).sum::<u64>(),
+                    "expires_at": transfer.expires_at().unix_timestamp(),
+                }),
+            );
 
             if let Some(mailer) = state.mailer.clone() {
                 let snapshot = transfer.clone();
@@ -2110,6 +2140,16 @@ async fn serve_file(
         // Ein Absender, der nie erfaehrt, dass es angekommen ist, ruft an. Genau
         // einmal, beim ersten Download, damit hinterher niemand zugeschuettet wird.
         let first = transfer.downloads() == 1 && !transfer.notified_download();
+        if first {
+            hook::send(
+                "transfer.downloaded",
+                serde_json::json!({
+                    "id": id.as_ref(),
+                    "downloads": transfer.downloads(),
+                    "max_downloads": transfer.policy().max_downloads(),
+                }),
+            );
+        }
         if first
             && let (Some(mailer), Some(owner)) = (state.mailer.clone(), transfer.owner())
             && let Ok(Some(user)) = state.db.user_by_id(owner)

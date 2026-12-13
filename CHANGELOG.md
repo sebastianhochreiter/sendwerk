@@ -3,6 +3,39 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.5.0
+
+### Added
+
+- OIDC sign in, the authorisation code flow with PKCE, written here rather than
+  pulled in. Discovery with a one hour cache, state and nonce with a ten minute
+  life and spent on first use, S256 challenge, one form post to the token
+  endpoint, RS256 verified through `ring` (already linked for TLS). `iss`, `aud`,
+  `exp` and the nonce are checked, and an address the provider calls unverified
+  is refused unless `SENDWERK_OIDC_REQUIRE_VERIFIED=0`. Optional domain allow
+  list and admin domains. A test provider signs real tokens with openssl and
+  plays the whole dance: 15 checks, six of them refusal.
+- `/abuse`: a report form with no account and no tracker. The report becomes one
+  mail to `SENDWERK_ABUSE_EMAIL` (or the first admin address) and goes nowhere
+  else. Without an address, or without a mailer, the page says which of the two
+  is missing.
+- `install.sh --check-mail`: reads SPF, DKIM for a given selector, DMARC, MX and
+  STARTTLS of the sending domain, through dig, host or DNS over HTTPS. Exits
+  non-zero when something is missing, so a rollout can gate on it.
+- webhooks: `SENDWERK_WEBHOOK_URL` gets one JSON POST per event
+  (`transfer.created`, `transfer.completed`, `transfer.downloaded`), signed with
+  HMAC-SHA256 in `X-Sendwerk-Signature`. No queue and no retry, deliberately.
+- `/openapi.json`: the API description, shipped inside the binary so it cannot
+  drift away from the code.
+
+### Changed
+
+- the release profile optimises for size: `opt-level = "z"`, fat LTO, one codegen
+  unit, `panic = "abort"`, symbols stripped. 11.0 MB became 4.24 MB, and the
+  binary still starts in milliseconds because the work is in the pages it serves,
+  not in the startup.
+
+
 ## 0.4.0
 
 Four things the paid plans of the others are built on, built so that they do not

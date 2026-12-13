@@ -51,11 +51,22 @@ A link can also be more than a link:
   spoken directly, so there is no C library and no daemon in the image.
 - the name, colour, logo and footer of your own brand, in four variables.
 
+Single sign on:
+
+- OIDC, the authorisation code flow with PKCE, written in the crate instead of
+  pulled in. Set `SENDWERK_OIDC_ISSUER`, `SENDWERK_OIDC_CLIENT_ID` and, for a
+  confidential client, the secret. `SENDWERK_OIDC_ALLOWED_DOMAINS` keeps it to
+  the universities you mean, `SENDWERK_OIDC_ADMIN_DOMAINS` makes their staff
+  admins on first sign in. An address the provider calls unverified is refused.
+- webhooks for n8n and Zapier: one signed POST per event.
+- an OpenAPI description under `/openapi.json`, shipped inside the binary.
+- `/abuse` with `SENDWERK_ABUSE_EMAIL`, and `install.sh --check-mail` which reads
+  the zone of your sending domain and names what is missing.
+
 Not there yet, and not pretending to be:
 
-- SAML and OIDC. The login page shows the buttons as soon as
-  `SENDWERK_OIDC_ISSUER` or `SENDWERK_SAML_IDP_METADATA` is set, and both answer
-  501 with an explanation. The flows themselves are the next piece of work.
+- SAML. The button answers 501 with an explanation.
+- a QR code for handing a link over on a phone
 - client side encryption, guest vouchers, multi tenancy, deduplication
 - packages beyond the container image and the one-line installer
 
