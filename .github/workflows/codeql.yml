@@ -1,0 +1,38 @@
+name: codeql
+
+# Statische Analyse als eigener Job: der Scorecard-Punkt "SAST" zaehlt nur, wenn
+# im Repo eine Analyse eingerichtet ist, und ein Fund hier landet in Code
+# Scanning statt in einem Log, das niemand liest.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 3 * * 2"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a3267 # v4
+
+      - uses: github/codeql-action/init@bd1677e6543e # v3
+        with:
+          languages: rust
+          queries: security-extended
+
+      - uses: github/codeql-action/autobuild@bd1677e6543e # v3
+
+      - uses: github/codeql-action/analyze@bd1677e6543e # v3
+        with:
+          category: "/language:rust"
