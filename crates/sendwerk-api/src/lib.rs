@@ -33,8 +33,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
+mod abuse;
 mod auth;
 mod mail;
+mod oidc;
 mod requests;
 mod scan;
 mod sweep;
@@ -52,7 +54,7 @@ pub struct AppState {
     /// Address of a clamd, when the instance was told to scan uploads.
     scanner: Option<String>,
     auth_required: bool,
-    oidc: bool,
+    oidc: Option<oidc::Config>,
     saml: bool,
     /// How many chunks may be read from storage at the same time. Without
     /// this, one download per connection would each hold a chunk and a burst
@@ -90,7 +92,7 @@ impl AppState {
             mailer,
             scanner: scan::from_env(),
             auth_required,
-            oidc: std::env::var("SENDWERK_OIDC_ISSUER").is_ok(),
+            oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
             saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
             news_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             base_url: std::env::var("SENDWERK_BASE_URL")
@@ -385,6 +387,32 @@ async fn transfer_page(
     with_lang_cookie(html(page), &lang, &headers)
 }
 
+/// Ein Pfad unter dem Prefix, unter dem die Instanz haengt.
+fn prefixed(headers: &HeaderMap, path: &str) -> String {
+    format!("{}{path}", prefix_of(headers))
+}
+
+/// Warum eine Anmeldung nicht geklappt hat, in der Sprache der Seite und ohne
+/// Interna. Der Grund fuer den Betrieb steht im Log, nicht auf dem Schirm.
+fn oidc_failure_page(lang: &str, kind: &str, detail: &str) -> String {
+    let copy = ui::copy_for(lang);
+    let text = if copy.lang == "de" {
+        format!(
+            "Die Anmeldung über den Identitätsanbieter hat nicht geklappt. Bitte versuchen Sie es noch einmal oder melden Sie sich mit Passwort an.\n\nStelle: {kind}"
+        )
+    } else {
+        format!(
+            "Signing in through the identity provider did not work. Try again, or sign in with a password.\n\nStep: {kind}"
+        )
+    };
+    let _ = detail; // steht im Log, nicht auf dem Schirm
+    ui::error_page(&copy, copy.provider_title, &text)
+}
+
+fn oidc_unverified_text(email: &str) -> String {
+    format!("{email} is not confirmed by the provider, so it is not taken as proof")
+}
+
 fn prefix_of(headers: &HeaderMap) -> String {
     headers
         .get("x-forwarded-prefix")
@@ -519,7 +547,7 @@ async fn login_page(
     let copy = ui::copy_for(&lang);
     html(ui::sign_in_page(
         &copy,
-        state.oidc,
+        state.oidc.is_some(),
         state.saml,
         None,
         &prefix_of(&headers),
@@ -577,7 +605,7 @@ async fn login_submit(
             .replace("{n}", &((wait + 59) / 60).to_string());
         let mut response = html(ui::sign_in_page(
             &copy,
-            state.oidc,
+            state.oidc.is_some(),
             state.saml,
             Some(&text),
             &prefix_of(&headers),
@@ -594,7 +622,7 @@ async fn login_submit(
         _ => {
             return html(ui::sign_in_page(
                 &copy,
-                state.oidc,
+                state.oidc.is_some(),
                 state.saml,
                 Some(copy.err_bad_credentials),
                 &prefix_of(&headers),
@@ -605,7 +633,7 @@ async fn login_submit(
     let Some(hash) = user.password_hash.clone() else {
         return html(ui::sign_in_page(
             &copy,
-            state.oidc,
+            state.oidc.is_some(),
             state.saml,
             Some(copy.err_no_password),
             &prefix_of(&headers),
@@ -615,7 +643,7 @@ async fn login_submit(
     if !auth::verify_password(&form.password, &hash) {
         return html(ui::sign_in_page(
             &copy,
-            state.oidc,
+            state.oidc.is_some(),
             state.saml,
             Some(copy.err_bad_credentials),
             &prefix_of(&headers),
@@ -630,7 +658,7 @@ async fn login_submit(
         }
         Err(_) => html(ui::sign_in_page(
             &copy,
-            state.oidc,
+            state.oidc.is_some(),
             state.saml,
             Some(copy.err_session),
             &prefix_of(&headers),
@@ -1435,9 +1463,11 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(login_page))
         .route("/register", get(register_page))
         .route("/auth/login", post(login_submit))
-        .route("/auth/oidc/login", get(provider_not_ready))
+        .route("/abuse", get(abuse::page_get).post(abuse::page_post))
+        .route("/auth/oidc/login", get(oidc::start))
+        .route("/auth/oidc/start", get(oidc::start))
         .route("/auth/saml/login", get(provider_not_ready))
-        .route("/auth/oidc/callback", get(provider_not_ready))
+        .route("/auth/oidc/callback", get(oidc::callback))
         .route("/auth/saml/acs", post(provider_not_ready))
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))

@@ -23,6 +23,8 @@
 #   --check           only run the checks and print the plan
 #   --uninstall       stop the service and remove program files, keep the data
 #   --purge           together with --uninstall: delete the data and the config too
+#   --check-mail      only look at SPF, DKIM and DMARC of the sending domain
+#   --dkim-selector   selector for the DKIM check (default: mail)
 
 set -Eeuo pipefail
 
@@ -42,8 +44,10 @@ RELEASE=""
 TLS=1
 ASSUME_YES=0
 CHECK_ONLY=0
+CHECK_MAIL=0
 UNINSTALL=0
 PURGE=0
+DKIM_SELECTOR="mail"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -54,6 +58,8 @@ while [ $# -gt 0 ]; do
     --no-tls) TLS=0; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
+    --check-mail) CHECK_MAIL=1; shift ;;
+    --dkim-selector) DKIM_SELECTOR="${2:-}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
     --help|-h) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -123,6 +129,145 @@ need_root() {
     die "run this as root, for example: sudo bash install.sh"
   fi
 }
+
+# ---------------------------------------------------------------- mail check
+#
+# Jede Instanz trifft dieselbe Wand: die Einladungsmails landen im Spam, weil
+# die Zone nicht sagt, wer fuer sie senden darf. Das hier liest die Zone und
+# sagt, was fehlt, statt es spaeter an einer Bounce-Meldung zu erraten.
+
+# Drei Wege zu denselben Daten: dig, host, und wenn beides fehlt eine Abfrage
+# ueber HTTPS, weil curl auf so einer Maschine ohnehin vorhanden ist.
+dns_records() {
+  local name="$1" type="$2"
+  if command -v dig >/dev/null 2>&1; then
+    dig +short "$type" "$name" 2>/dev/null | tr -d '"'
+  elif command -v host >/dev/null 2>&1; then
+    host -t "$type" "$name" 2>/dev/null | sed -n 's/.*descriptive text "\([^"]*\)".*/\1/p;s/.*mail is handled by [0-9]* //p;s/.*domain name pointer //p'
+  else
+    # Answer von Authority trennen, sonst kommt bei einem fehlenden MX der
+    # SOA-Record zurueck und sieht aus wie eine Antwort.
+    curl -fsS --max-time 8 -H 'accept: application/dns-json' \
+      "https://cloudflare-dns.com/dns-query?name=$name&type=$type" 2>/dev/null \
+      | sed 's/"Authority".*//; s/"Additional".*//' | tr '{' '\n' \
+      | sed -n 's/.*"data":"\(.*\)"[,}].*$/\1/p' | sed 's/\\"//g; s/^"//; s/"$//' || true
+  fi
+  return 0
+}
+
+# Je Record eine Zeile. Ein TXT-Wert darf Leerzeichen enthalten, ein DMARC-Wert
+# hat Semikolons: deshalb wird hier nichts an Leerzeichen zerlegt.
+dns_txt() {
+  dns_records "$1" TXT
+}
+
+check_mail() {
+  local from="" domain="" problems=0 warnings=0
+  if [ -r "$ENV_FILE" ]; then
+    from="$(sed -n 's/^SENDWERK_SMTP_FROM=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    SMTP_HOST="$(sed -n 's/^SENDWERK_SMTP_HOST=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    SMTP_PORT="$(sed -n 's/^SENDWERK_SMTP_PORT=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    [ -n "$SMTP_PORT" ] || SMTP_PORT=587
+  fi
+  [ -n "$from" ] || from="${SENDWERK_SMTP_FROM:-}"
+  if [ -z "$from" ] && [ -n "$DOMAIN" ]; then
+    from="noreply@$DOMAIN"
+  fi
+  if [ -z "$from" ]; then
+    say "  no sending address found."
+    say "  give one: bash install.sh --check-mail --domain example.org"
+    say "  or set SENDWERK_SMTP_FROM in $ENV_FILE"
+    return 2
+  fi
+  domain="${from##*@}"
+  say ""
+  say "  Domain: $domain    Absender: $from"
+  say ""
+
+  if ! command -v dig >/dev/null 2>&1 && ! command -v host >/dev/null 2>&1 \
+    && ! command -v curl >/dev/null 2>&1; then
+    say "  need dig, host or curl to look at DNS"
+    return 2
+  fi
+
+  # SPF: sagt, welche Server fuer diese Domain senden duerfen.
+  local spf
+  spf="$(dns_txt "$domain" | grep -i '^v=spf1' | head -1 || true)"
+  if [ -z "$spf" ]; then
+    warn "SPF fehlt: ein TXT-Record auf $domain mit v=spf1 include:<smtp-anbieter> ~all"
+    problems=$((problems + 1))
+  else
+    ok "SPF: $spf"
+    case "$spf" in
+      *-all*) : ;;
+      *~all*) warn "SPF endet auf ~all (Softfail); -all ist strenger" ;;
+      *+all*) warn "SPF endet auf +all, damit darf jeder fuer die Domain senden"; problems=$((problems + 1)) ;;
+      *) warn "SPF endet ohne all-Mechanismus" ;;
+    esac
+  fi
+
+  # DMARC: sagt, was mit gefaelschten Mails passieren soll, und wohin Berichte gehen.
+  local dmarc
+  dmarc="$(dns_txt "_dmarc.$domain" | grep -i '^v=DMARC1' | head -1 || true)"
+  if [ -z "$dmarc" ]; then
+    warn "DMARC fehlt: ein TXT-Record auf _dmarc.$domain mit v=DMARC1; p=quarantine; rua=mailto:postmaster@$domain"
+    problems=$((problems + 1))
+  else
+    ok "DMARC: $dmarc"
+    case "$dmarc" in
+      *p=none*) warn "DMARC steht auf p=none, also nur beobachten" ;;
+    esac
+  fi
+
+  # DKIM: der Schluessel, mit dem die Mails signiert werden.
+  local dkim
+  dkim="$(dns_txt "${DKIM_SELECTOR}._domainkey.$domain" | grep -i 'p=' | head -1 || true)"
+  if [ -z "$dkim" ]; then
+    warn "DKIM fehlt: kein Record auf ${DKIM_SELECTOR}._domainkey.$domain (Selector mit --dkim-selector aendern, wenn er anders heisst)"
+    problems=$((problems + 1))
+  elif printf '%s' "$dkim" | grep -qE 'p=$|p=""'; then
+    warn "DKIM-Record da, aber der oeffentliche Schluessel ist leer (p=)"
+    problems=$((problems + 1))
+  else
+    ok "DKIM: Schluessel auf ${DKIM_SELECTOR}._domainkey.$domain vorhanden"
+  fi
+
+  # MX: die Domain muss Post annehmen koennen, sonst kommt auch keine Antwort an.
+  local mx
+  mx="$(dns_records "$domain" MX | head -1 || true)"
+  if [ -z "$mx" ]; then
+    warn "kein MX fuer $domain: Antworten auf Einladungen koennen nicht ankommen"
+    warnings=$((warnings + 1))
+  else
+    ok "MX: $mx"
+  fi
+
+  # Der Weg zum SMTP-Server, mit STARTTLS. Ohne TLS geht das Passwort im Klartext.
+  if [ -n "${SMTP_HOST:-}" ] && command -v openssl >/dev/null 2>&1; then
+    if timeout 8 openssl s_client -starttls smtp -connect "$SMTP_HOST:${SMTP_PORT:-587}" -brief </dev/null 2>&1 | grep -qi "Verification: OK\|Protocol"; then
+      ok "STARTTLS auf $SMTP_HOST:${SMTP_PORT:-587}"
+    else
+      warn "STARTTLS auf $SMTP_HOST:${SMTP_PORT:-587} antwortet nicht wie erwartet"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
+  say ""
+  if [ "$problems" -gt 0 ]; then
+    say "  $problems Punkt(e) fehlen. Ohne sie landen Einladungen im Spam oder gar nicht."
+    return 1
+  fi
+  say "  Die Zone sieht gut aus. $warnings Hinweis(e) ohne Handlungsbedarf."
+  return 0
+}
+
+if [ "$CHECK_MAIL" = 1 ]; then
+  trap - ERR
+  set +e
+  check_mail
+  CODE=$?
+  exit "$CODE"
+fi
 
 # ---------------------------------------------------------------- uninstall
 

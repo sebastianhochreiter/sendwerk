@@ -37,3 +37,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }
+
+# Size before speed: this binary ships as a release artefact and runs on a
+# 1-USD pod. LTO across the four crates, one codegen unit, no unwinding tables,
+# no symbol names. The cost is build time, which CI pays once.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

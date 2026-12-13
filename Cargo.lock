@@ -1098,6 +1098,7 @@ dependencies = [
  "lettre",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "sendwerk-core",
  "sendwerk-db",
  "sendwerk-storage",
