@@ -81,6 +81,9 @@ const UPLOAD_JS: &str = r##"
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" :
   n < 1073741824 ? (n/1048576).toFixed(1) + " MB" : (n/1073741824).toFixed(2) + " GB";
 const $ = (s) => document.querySelector(s);
+// Text aus einem <template>. Ein fehlendes Template darf die Seite nicht
+// mit einer Ausnahme anhalten, es faellt nur auf einen leeren Text zurueck.
+const tpl = (id) => { const el = document.getElementById(id); return el ? el.content.textContent : ""; };
 const KEY = "sendwerk-pending";
 let picked = [];
 const list = $("#files"), go = $("#go"), hint = $("#hint");
@@ -165,14 +168,14 @@ async function send(transferId, entries) {
     }
 
     item.busy = false;
-    item.label = $("label_done").content.textContent;
+    item.label = tpl("label_done");
     render();
   }
 
   const done = await post("rest/transfer/" + transferId + "/complete", {});
   forget();
   show(done);
-  hint.textContent = $("#done_text").content.textContent;
+  hint.textContent = tpl("done_text");
   picked = [];
   render();
 }
@@ -225,13 +228,13 @@ async function offerResume() {
     if (view.state !== "uploading") { forget(); return; }
     const banner = $("#resume");
     banner.hidden = false;
-    $("#resume-text").textContent = $("#resume_text").content.textContent
+    $("#resume-text").textContent = tpl("resume_text")
       .replace("{n}", String(saved.entries.length));
     $("#resume-pick").addEventListener("change", async (event) => {
       const files = [...event.target.files];
       const matching = files.filter((file) =>
         saved.entries.some((e) => e.name === file.name && e.size === file.size));
-      if (!matching.length) { hint.className = "hint err"; hint.textContent = $("files_mismatch").content.textContent; return; }
+      if (!matching.length) { hint.className = "hint err"; hint.textContent = tpl("files_mismatch"); return; }
       picked = matching.map((file) => ({ file, busy: false, label: "" }));
       render();
       banner.hidden = true;
@@ -248,11 +251,11 @@ function show(transfer) {
   const url = new URL("t/" + transfer.id, location.href).href;
   $("#result").hidden = false;
   $("#link").value = url;
-  $("#meta").textContent = $("#meta_text").content.textContent
+  $("#meta").textContent = tpl("meta_text")
     .replace("{date}", new Date(transfer.expires_at).toLocaleDateString(document.documentElement.lang));
   $("#open").href = url;
   $("#copy").onclick = async () => {
-    try { await navigator.clipboard.writeText(url); $("#copy").textContent = $("#copied").content.textContent; }
+    try { await navigator.clipboard.writeText(url); $("#copy").textContent = tpl("copied"); }
     catch { $("#link").select(); }
   };
 }
@@ -1271,5 +1274,55 @@ fn human(bytes: u64) -> String {
         format!("{} {}", bytes, UNITS[0])
     } else {
         format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ein Template wird ueber seine Id gelesen, und wenn es fehlt, gibt es
+    /// einen leeren Text statt einer Ausnahme. Der Fehler, der dazu gefuehrt
+    /// hat: `$("label_done")` ohne Raute sucht ein Element mit diesem Tag,
+    /// findet nichts, und `.content` warf "Cannot read properties of null".
+    #[test]
+    fn templates_are_read_through_the_helper_and_never_directly() {
+        assert!(
+            UPLOAD_JS.contains("tpl(\"label_done\")"),
+            "the done label goes through tpl()"
+        );
+        for broken in [
+            "$(\"label_done\")",
+            "$(\"files_mismatch\")",
+            "$(\"done_text\")",
+        ] {
+            assert!(
+                !UPLOAD_JS.contains(broken),
+                "a template read without a leading # or without the helper: {broken}"
+            );
+        }
+        assert!(
+            UPLOAD_JS.contains("const tpl = (id) =>"),
+            "the helper itself is defined"
+        );
+    }
+
+    #[test]
+    fn every_page_that_uses_the_helper_ships_the_templates() {
+        let copy = copy_for("de");
+        let page = upload_page(&copy);
+        for id in [
+            "done_text",
+            "meta_text",
+            "copied",
+            "resume_text",
+            "label_done",
+            "files_mismatch",
+        ] {
+            assert!(
+                page.contains(&format!("<template id=\"{id}\">")),
+                "template {id} is missing from the upload page"
+            );
+        }
     }
 }
