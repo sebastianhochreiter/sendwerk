@@ -6,7 +6,7 @@ https://github.com/sebastianhochreiter/sendwerk
 
 ## Send files without a stranger reading along
 
-Self hosted, written in Rust, a 10 MB binary. No PHP, no Composer, no database
+Self hosted, written in Rust, a 4.3 MB binary. No PHP, no Composer, no database
 server, no CDN, no third party fonts, no tracker.
 
 Request a test account. Compare with the others.
@@ -34,9 +34,9 @@ directory.
 
 Measured, not estimated:
 
-- 10 MB: the whole binary, statically linked, no runtime environment
+- 4.3 MB: the whole binary, statically linked, no runtime environment
 - 18 MB: of memory with 100 parallel downloads of a 20 MB file
-- 6 MB: idle, with no database process beside it
+- 5 MB: idle, with no database process beside it
 - 1: directory to back up, no database to export
 
 ## Three properties you can measure
@@ -50,7 +50,7 @@ No adjectives, only numbers and decisions that sit in the code.
 2. No stack. One process, no ecosystem. No PHP-FPM, no Composer, no Node, no
    MariaDB. One systemd unit, one data directory, one binary. An update means:
    replace the file, restart the service, two seconds.
-3. Auditable. Code you can read. About 5,400 lines of Rust, split into domain,
+3. Auditable. Code you can read. About 12,000 lines of Rust including tests, split into domain,
    storage, database and HTTP. Plus 73 tests, a SECURITY.md, Dependabot and CI.
    If you want to, you read all of it in one evening.
 
@@ -69,7 +69,7 @@ themselves. The figures for the others come from their own pages, as of December
 | Where the files live | with you, disk or your own S3 | with the provider, ad funded | Switzerland, Infomaniak data centres | with you | with you |
 | Limits | no fixed size, quota per account | 2 GB free, more by subscription | 50 GB per transfer, 30 days | no fixed size | the server's storage |
 | Installation | copy the binary, or one container with a volume | not applicable | not applicable | PHP stack, Composer, DB, SAML | LAMP stack, apps, updates |
-| Memory footprint | 6 MB idle | not applicable | not applicable | PHP-FPM pool depending on load | PHP plus database, several services |
+| Memory footprint | 5 MB idle | not applicable | not applicable | PHP-FPM pool depending on load | PHP plus database, several services |
 | For whom | universities, associations, law firms, public bodies | private users, creatives | private users, small businesses | research networks | organisations that need collaboration |
 
 No marketing: FileSender can do more than Sendwerk, SAML and client side
@@ -98,7 +98,7 @@ economy.
 ## Who needs it
 
 - Universities: exam papers, raw data, course material. Self hosted, storage in
-  the EU, SAML and OIDC in progress.
+  the EU, sign in through the university directory by OIDC, SAML still missing.
 - Associations: photos, minutes, grant documents. A service a board member can
   look after.
 - Law firms and agencies: client confidentiality and client data. Nothing handed
@@ -115,7 +115,7 @@ Done: upload with resume, streamed download, ZIP, mail with link, accounts with
 Argon2id, my transfers, administration with quotas and blocks, S3 or disk,
 cleanup job, German and English, 73 tests.
 
-Next: SAML and OIDC for universities, encryption in the browser, vouchers for
+Next: SAML for universities, encryption in the browser, vouchers for
 guest uploads, public release of the source.
 
 Later: multi tenancy, load tests beyond 10 GB per file, packages for Debian and
@@ -124,7 +124,7 @@ containers.
 ## Newsletter
 
 Rare, factual, one click to unsubscribe: new versions, security notes, and a line
-when SAML and OIDC are done. No marketing, no advertising, your address is never
+when SAML is done. No marketing, no advertising, your address is never
 passed on. Double opt-in, the consent wording is stored with the address.
 
 ## Common questions

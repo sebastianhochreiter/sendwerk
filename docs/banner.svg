@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-label="Sendwerk, a file transfer service in Rust">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a2038"/>
+      <stop offset="55%" stop-color="#123449"/>
+      <stop offset="100%" stop-color="#0d2b33"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b4a5c"/>
+      <stop offset="100%" stop-color="#0b2530"/>
+    </linearGradient>
+    <linearGradient id="ridge2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c6b63"/>
+      <stop offset="100%" stop-color="#123a3a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.62" r="0.42">
+      <stop offset="0" stop-color="#5fe0b0" stop-opacity=".30"/>
+      <stop offset="100%" stop-color="#5fe0b0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="340" fill="url(#bg)"/>
+  <rect width="1280" height="340" fill="url(#glow)"/>
+
+  <!-- Berge: dieselbe Szene wie auf der Landingpage, nur ruhiger -->
+  <path d="M0 250 L150 160 L280 225 L400 150 L520 240 L650 175 L780 250 L910 190 L1040 255 L1160 200 L1280 260 L1280 340 L0 340 Z" fill="url(#ridge)" opacity=".55"/>
+  <path d="M0 340 L0 285 L210 230 L400 290 L560 245 L740 300 L920 255 L1100 305 L1280 265 L1280 340 Z" fill="url(#ridge2)"/>
+
+  <g font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="72" y="126" fill="#eaf6f1" font-size="64" font-weight="600" letter-spacing="-1.5">Sendwerk</text>
+    <text x="74" y="164" fill="#a8c6c0" font-size="21" font-weight="400">Send files without a stranger reading along.</text>
+
+    <g fill="#0f2a24" opacity=".55">
+      <rect x="74" y="196" width="150" height="30" rx="15"/>
+      <rect x="234" y="196" width="132" height="30" rx="15"/>
+      <rect x="376" y="196" width="120" height="30" rx="15"/>
+      <rect x="506" y="196" width="104" height="30" rx="15"/>
+    </g>
+    <g fill="#b9dcd2" font-size="14" font-weight="500">
+      <text x="92" y="216">Rust, no runtime</text>
+      <text x="252" y="216">4.3 MB binary</text>
+      <text x="394" y="216">AGPL-3.0</text>
+      <text x="524" y="216">self hosted</text>
+    </g>
+  </g>
+
+  <g transform="translate(1120 112)" opacity=".9">
+    <circle cx="0" cy="0" r="46" fill="#0f2a24" opacity=".5"/>
+    <path d="M0 -22 V14 M-11 3 L0 14 L11 3" stroke="#5fe0b0" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M-17 22 H17" stroke="#5fe0b0" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+  </g>
+</svg>

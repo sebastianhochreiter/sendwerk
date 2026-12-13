@@ -72,6 +72,18 @@ pub struct AppState {
     login_limit: Arc<auth::LoginLimiter>,
     /// Deckel fuer oeffentliche Anfragen: Gesamtkontingent und Drossel je Netzbereich.
     request_cap: u64,
+    /// Limits that apply to this instance, not to an account: a demo has no
+    /// accounts, and an open door still needs a maximum.
+    max_files: usize,
+    max_transfer_bytes: u64,
+    /// Demo mode: one day, no mail, everything is temporary and says so.
+    demo: bool,
+    /// Wie oft und wie viel ein Netzbereich in einer Stunde hochladen darf.
+    /// Die Dateianfrage hat das laengst; der normale Weg hatte es nicht, und
+    /// damit war eine offene Instanz eine offene Leitung. Die Zahlen gelten fuer
+    /// beide Wege, weil das Limit am Netz haengt und nicht am Formular.
+    upload_begins: u32,
+    upload_bytes: u64,
     upload_limit: Arc<requests::UploadLimiter>,
 }
 
@@ -84,13 +96,17 @@ impl AppState {
         mailer: Option<mail::MailerConfig>,
         auth_required: bool,
     ) -> Self {
+        let demo_flag = matches!(
+            std::env::var("SENDWERK_DEMO").as_deref(),
+            Ok("1" | "true" | "yes")
+        );
         Self {
             transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
             db,
             store,
             access_code,
             chunk_size,
-            mailer,
+            mailer: if demo_flag { None } else { mailer },
             scanner: scan::from_env(),
             auth_required,
             oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
@@ -101,6 +117,30 @@ impl AppState {
                 .trim_end_matches('/')
                 .to_string(),
             login_limit: Arc::new(auth::LoginLimiter::new()),
+            max_files: std::env::var("SENDWERK_MAX_FILES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
+            max_transfer_bytes: std::env::var("SENDWERK_MAX_TRANSFER_BYTES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
+            demo: matches!(
+                std::env::var("SENDWERK_DEMO").as_deref(),
+                Ok("1" | "true" | "yes")
+            ),
+            upload_begins: std::env::var("SENDWERK_UPLOADS_PER_HOUR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(if demo_flag { 12 } else { 60 }),
+            upload_bytes: std::env::var("SENDWERK_UPLOAD_BYTES_PER_HOUR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(if demo_flag {
+                    300 * 1024 * 1024
+                } else {
+                    2 * 1024 * 1024 * 1024
+                }),
             request_cap: std::env::var("SENDWERK_REQUEST_MAX_BYTES")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
@@ -565,6 +605,21 @@ async fn login_page(
     ))
 }
 
+/// In der Demo gibt es keinen eigenen Zugang: Registrierung ist zu, und die
+/// Seite nennt den einen Zugang, der da ist.
+pub(crate) fn demo_account_page(headers: &HeaderMap, lang: &str) -> Response {
+    let copy = ui::copy_for(lang);
+    let text = if copy.lang == "en" {
+        "This is a demo, so there is nothing to sign up for. Use the demo account:<br><br><b>demo@sendwerk.local</b><br><b>demo</b>"
+    } else {
+        "Das ist eine Demo, es gibt nichts zu registrieren. Nehmen Sie den Demo-Zugang:<br><br><b>demo@sendwerk.local</b><br><b>demo</b>"
+    };
+    let mut response = html(ui::error_page(&copy, copy.provider_title, text));
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    let _ = headers;
+    response
+}
+
 async fn register_page(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -572,6 +627,9 @@ async fn register_page(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
+    if state.demo {
+        return demo_account_page(&headers, &lang);
+    }
     // An instance that hands out an access code hands out accounts with it.
     // Without this, registering would be the open back door next to a locked
     // front door, and every account can fill the disk.
@@ -684,6 +742,10 @@ async fn register_submit(
 ) -> Response {
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
+
+    if state.demo {
+        return demo_account_page(&headers, &lang);
+    }
 
     if !state.is_authorized(&headers, None) {
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
@@ -1534,6 +1596,11 @@ enum ApiError {
     Infected(String),
     #[error("the scanner is not reachable, so this upload was not taken: {0}")]
     ScanUnavailable(String),
+    #[error("this instance takes at most {0} files per transfer")]
+    TooManyFiles(usize),
+
+    #[error("this instance takes at most {limit} bytes per transfer, this one is {wanted}")]
+    TransferTooLarge { limit: u64, wanted: u64 },
     #[error("not allowed")]
     Forbidden,
     #[error("storage quota exceeded")]
@@ -1574,14 +1641,25 @@ impl From<ValidityError> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, code) = match &self {
+impl ApiError {
+    /// Derselbe Code, den die JSON-Antwort traegt, fuer die HTML-Seite.
+    fn status(&self) -> StatusCode {
+        let (status, _) = self.parts();
+        status
+    }
+
+    fn parts(&self) -> (StatusCode, &'static str) {
+        match self {
             Self::TransferNotFound => (StatusCode::NOT_FOUND, "transfer_not_found"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required"),
             Self::Locked => (StatusCode::UNAUTHORIZED, "link_locked"),
             Self::Infected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "infected"),
             Self::ScanUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "scan_unavailable"),
+            Self::TooManyFiles(_) => (StatusCode::UNPROCESSABLE_ENTITY, "too_many_files"),
+
+            Self::TransferTooLarge { .. } => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "transfer_too_large")
+            }
             Self::Forbidden => (StatusCode::FORBIDDEN, "not_allowed"),
             Self::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             Self::ArchiveTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "archive_too_large"),
@@ -1630,7 +1708,13 @@ impl IntoResponse for ApiError {
             Self::Store(StoreError::NotFound { .. }) => (StatusCode::GONE, "chunks_gone"),
             Self::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
             Self::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "database_error"),
-        };
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = self.parts();
 
         let body = match &self {
             Self::Incomplete { pending } => json!({
@@ -1759,9 +1843,12 @@ async fn create_transfer(
     }
     let validity = match body.validity_days {
         Some(days) => match u8::try_from(days) {
-            Ok(days) => Validity::new(days)?,
+            // In der Demo gibt es keine langen Fristen: was hier liegt, ist zum
+            // Anschauen da und wird ohnehin regelmaessig geloescht.
+            Ok(days) => Validity::new(if state.demo { days.min(1) } else { days })?,
             Err(_) => return Err(ApiError::InvalidValidity(u8::MAX)),
         },
+        None if state.demo => Validity::new(1)?,
         None => Validity::default(),
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
@@ -1837,9 +1924,26 @@ struct AddFileResponse {
 async fn add_file(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    headers: HeaderMap,
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
     let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
+
+    // Die Bremse sitzt beim Anlegen, nicht beim ersten Byte: wer zu viel will,
+    // erfaehrt es, bevor er etwas hochlaedt.
+    if let Some(ip) = auth::client_ip(&headers) {
+        let block = auth::net_block(&ip);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if let Err(retry) = state.upload_limit.reserve_with(
+            &block,
+            body.size,
+            now,
+            state.upload_begins,
+            state.upload_bytes,
+        ) {
+            return Err(ApiError::TooManyRequests { retry });
+        }
+    }
 
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
 
@@ -1858,6 +1962,24 @@ async fn add_file(
             return Err(ApiError::QuotaExceeded);
         }
     }
+    if state.max_files > 0 && transfer.files().len() >= state.max_files {
+        return Err(ApiError::TooManyFiles(state.max_files));
+    }
+    if state.max_transfer_bytes > 0 {
+        let wanted: u64 = transfer
+            .files()
+            .iter()
+            .map(sendwerk_core::FileEntry::size)
+            .sum::<u64>()
+            .saturating_add(body.size);
+        if wanted > state.max_transfer_bytes {
+            return Err(ApiError::TransferTooLarge {
+                limit: state.max_transfer_bytes,
+                wanted,
+            });
+        }
+    }
+
     let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
     state.transfers.update(&transfer)?;
     let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
@@ -2057,8 +2179,41 @@ async fn download(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(TransferId, FileId)>,
     headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    serve_file(state, id, file_id, headers, true).await
+) -> Response {
+    let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    match serve_file(state, id, file_id, headers.clone(), true).await {
+        Ok(response) => response,
+        Err(error) => error_for(error, &copy, &headers),
+    }
+}
+
+/// Ein Browser, der auf einen Link klickt, will eine Seite sehen, kein JSON.
+/// Vorher stand nach dem erreichten Downloadlimit ein roher JSON-Rumpf im
+/// Fenster, waehrend dieselbe Lage auf der Seite als Satz stand.
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        // Ohne Accept-Kopf ist es ein Skript oder curl, und die wollen JSON.
+        // Nur was ausdruecklich HTML will, bekommt eine Seite.
+        .is_some_and(|accept| accept.contains("text/html"))
+}
+
+fn error_for(error: ApiError, copy: &ui::Copy, headers: &HeaderMap) -> Response {
+    if !wants_html(headers) {
+        return error.into_response();
+    }
+    let text = match &error {
+        ApiError::Locked => copy.popup_locked,
+        ApiError::Transfer(sendwerk_core::TransferError::DownloadLimitReached) => copy.popup_limit,
+        ApiError::Transfer(sendwerk_core::TransferError::Expired) => copy.popup_expired,
+        ApiError::Transfer(sendwerk_core::TransferError::NotAvailable) => copy.popup_closed,
+        ApiError::TransferNotFound => copy.popup_missing,
+        _ => copy.popup_failed,
+    };
+    let mut response = html(ui::error_page(copy, copy.download_title, text));
+    *response.status_mut() = error.status();
+    response
 }
 
 /// GET /t/{id}/view/{file_id}: ansehen statt herunterladen. Zaehlt nicht als
@@ -2067,8 +2222,12 @@ async fn view_file(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(TransferId, FileId)>,
     headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    serve_file(state, id, file_id, headers, false).await
+) -> Response {
+    let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    match serve_file(state, id, file_id, headers.clone(), false).await {
+        Ok(response) => response,
+        Err(error) => error_for(error, &copy, &headers),
+    }
 }
 
 async fn serve_file(
@@ -2367,6 +2526,18 @@ async fn zip_download(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
     headers: HeaderMap,
+) -> Response {
+    let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    match zip_inner(state, id, headers.clone()).await {
+        Ok(response) => response,
+        Err(error) => error_for(error, &copy, &headers),
+    }
+}
+
+async fn zip_inner(
+    state: AppState,
+    id: TransferId,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (files, transfer_name, length) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
@@ -2470,6 +2641,34 @@ pub async fn serve(
     // page is behind the gate. So the first start writes a random code next to the
     // database and prints it once, and every later start reads it back. Removing
     // the file and dropping the flag is the way back to an open instance.
+    // Eine Demo hat einen fertigen Zugang, keinen offenen. Wer ihn teilt, teilt
+    // eine Instanz, die jede Stunde leer ist, also nichts, was jemandem gehoert.
+    let demo = matches!(
+        std::env::var("SENDWERK_DEMO").as_deref(),
+        Ok("1" | "true" | "yes")
+    );
+    if demo {
+        let email =
+            std::env::var("SENDWERK_DEMO_EMAIL").unwrap_or_else(|_| "demo@sendwerk.local".into());
+        let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_else(|_| "demo".into());
+        match db.user_by_email(&email) {
+            Ok(Some(mut user)) => {
+                if let Ok(hash) = auth::hash_password(&password) {
+                    user.password_hash = Some(hash);
+                    let _ = db.upsert_user(&user);
+                }
+            }
+            _ => {
+                if let Ok(hash) = auth::hash_password(&password) {
+                    let mut user = sendwerk_db::User::new(&email, "Demo", Some(hash));
+                    user.admin = true;
+                    let _ = db.upsert_user(&user);
+                    tracing::info!(%email, "demo account created");
+                }
+            }
+        }
+    }
+
     let auth_required_early = std::env::var("SENDWERK_AUTH_REQUIRED")
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false);

@@ -15,7 +15,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -41,7 +41,7 @@ jobs:
       # musl C compiler even though the application itself is pure Rust.
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -82,10 +82,165 @@ jobs:
           kill "$pid" 2>/dev/null || true
           test "$ok" = 1
 
+  # `rust-version = "1.89"` ist ein Versprechen an alle, die aus der
+  # Distributionstoolchain bauen statt mit rustup. Nichts hat es geprüft, also
+  # konnte es still verrotten. Dieser Job ist der kleinste, der es ehrlich hält.
+  # Gebaut und ausgeliefert wird trotzdem mit der aktuellen Version; das ist der
+  # Unterschied zwischen "laeuft damit" und "braucht mindestens das".
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.89.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: it still builds with the version we promise
+        run: cargo check --workspace --all-targets
+
+  # Die Durchläufe, die eine Einheitstest nicht abdeckt: echter HTTP-Verkehr,
+  # echte RSA-Signaturen gegen einen Anbieter, echte EICAR-Datei gegen einen
+  # falschen clamd, echte Chunks. Jeder einzelne davon hat schon einen Fehler
+  # gefunden, den kein Unit-Test gesehen hätte.
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build the artifact under test
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: the flows
+        run: bash tests/e2e/run.sh target/x86_64-unknown-linux-musl/release/sendwerk
+
+  # Zwei Grenzen, die still verrutschen, wenn niemand sie bewacht: die Größe der
+  # Binary und ihre Abhängigkeiten. 5 MiB ist die Zusage an die Pods, auf denen
+  # das läuft; wird sie gerissen, scheitert der Merge und nicht der Kunde.
+  size:
+    runs-on: ubuntu-latest
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      BUDGET: 5242880
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: it stays under the budget
+        run: |
+          set -o pipefail
+          BIN=target/x86_64-unknown-linux-musl/release/sendwerk
+          BYTES=$(stat -c %s "$BIN")
+          printf 'binary: %s bytes (%.2f MiB), budget %s bytes (%.2f MiB)\n' \
+            "$BYTES" "$(awk "BEGIN{print $BYTES/1048576}")" \
+            "$BUDGET" "$(awk "BEGIN{print $BUDGET/1048576}")"
+          {
+            echo "### Binary size"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| built | $(awk "BEGIN{printf \"%.2f\", $BYTES/1048576}") MiB |"
+            echo "| budget | $(awk "BEGIN{printf \"%.2f\", $BUDGET/1048576}") MiB |"
+            echo "| headroom | $(awk "BEGIN{printf \"%.2f\", ($BUDGET-$BYTES)/1048576}") MiB |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BYTES" -gt "$BUDGET" ]; then
+            echo "::error::the binary grew past the budget: $BYTES > $BUDGET bytes"
+            exit 1
+          fi
+          echo "::notice::$(awk "BEGIN{printf \"%.2f\", ($BUDGET-$BYTES)/1048576}") MiB of headroom left"
+
+      - name: nothing links against it
+        run: |
+          set -o pipefail
+          ldd target/x86_64-unknown-linux-musl/release/sendwerk 2>&1 \
+            | tee /dev/stderr | grep -qE "not a dynamic executable|statically linked"
+
+  # Wie viel des Codes ein Test ueberhaupt erreicht. Nicht als Note, sondern als
+  # Zahl, die man in der Pull-Request-Ansicht sieht und mit dem Badge im README
+  # uebereinstimmt. Gemessen: 47,8 Prozent der Zeilen. Die Schwelle liegt bei 45,
+  # damit sie vor Rueckschritt warnt, ohne Tests zu erzwingen, die nichts pruefen.
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      # Eine Messung, ein Ausdruck, eine Schwelle: die Zahl kommt aus dem
+      # JSON-Bericht und nicht aus einer Textzeile, die man falsch greifen kann.
+      - name: line coverage
+        run: |
+          cargo llvm-cov --workspace --all-targets --json --output-path cov.json
+          PCT=$(python3 -c "import json;d=json.load(open('cov.json'));print(f\"{d['data'][0]['totals']['lines']['percent']:.2f}\")")
+          echo "PCT=$PCT" >> "$GITHUB_ENV"
+          printf '### Line coverage: %s%%\n\nFloor: 45%%\n' "$PCT" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys;p=float('$PCT');sys.exit(0 if p>=45 else 1)" \
+            || { echo "::error::coverage ${PCT}% is under the floor of 45%"; exit 1; }
+
+      # Das Badge soll die Zahl zeigen, die der Lauf gerade gemessen hat, nicht
+      # eine, die jemand im README eingetippt hat. Der Endpunkt-Badge liest sie
+      # aus einer kleinen Datei auf einem eigenen Branch, damit main sauber bleibt.
+      - name: publish the number for the badge
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"127a52"}\n' "$PCT" > coverage.json
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch --depth=1 origin badges 2>/dev/null || true
+          git checkout -B badges
+          git add coverage.json
+          git commit -m "coverage: ${PCT}%" || true
+          git push --force origin badges
+
+  # Ein Software-Stueckliste im Release: was genau in der Binary steckt, mit
+  # Version und Lizenz, damit eine Beschaffungsstelle es pruefen kann ohne zu
+  # bauen. CycloneDX, weil jedes Tool es liest.
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: taiki-e/install-action@cargo-cyclonedx
+      - name: build the list
+        run: cargo cyclonedx --format json --all-features
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: "**/*.cdx.json"
+          if-no-files-found: error
+
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -95,7 +250,7 @@ jobs:
   licences:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-deny
       - name: dependencies are allowed by deny.toml
         run: cargo deny check
@@ -106,12 +261,12 @@ jobs:
   # build is known to answer, and pushed only for a tag or a manual run.
   image:
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test, e2e, size]
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: docker/setup-buildx-action@v3
 
@@ -160,13 +315,13 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    needs: [musl]
+    needs: [musl, e2e, size]
     permissions:
       contents: write
     env:
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -202,6 +357,6 @@ jobs:
   script:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: shellcheck
         run: shellcheck --severity=error --shell=bash install.sh

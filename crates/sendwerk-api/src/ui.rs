@@ -6,6 +6,8 @@
 
 const STYLE: &str = r##"
 .logo{height:26px;width:auto;display:block}
+.demobar{background:#0f2a24;color:#d8f0e6;font-size:13.5px;padding:9px 16px;text-align:center}
+.demobar strong{color:#7fe3bb}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:10px}
 .shot{display:block;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
 .shot img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
@@ -79,6 +81,9 @@ const UPLOAD_JS: &str = r##"
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" :
   n < 1073741824 ? (n/1048576).toFixed(1) + " MB" : (n/1073741824).toFixed(2) + " GB";
 const $ = (s) => document.querySelector(s);
+// Text aus einem <template>. Ein fehlendes Template darf die Seite nicht
+// mit einer Ausnahme anhalten, es faellt nur auf einen leeren Text zurueck.
+const tpl = (id) => { const el = document.getElementById(id); return el ? el.content.textContent : ""; };
 const KEY = "sendwerk-pending";
 let picked = [];
 const list = $("#files"), go = $("#go"), hint = $("#hint");
@@ -163,14 +168,14 @@ async function send(transferId, entries) {
     }
 
     item.busy = false;
-    item.label = $("label_done").content.textContent;
+    item.label = tpl("label_done");
     render();
   }
 
   const done = await post("rest/transfer/" + transferId + "/complete", {});
   forget();
   show(done);
-  hint.textContent = $("#done_text").content.textContent;
+  hint.textContent = tpl("done_text");
   picked = [];
   render();
 }
@@ -223,13 +228,13 @@ async function offerResume() {
     if (view.state !== "uploading") { forget(); return; }
     const banner = $("#resume");
     banner.hidden = false;
-    $("#resume-text").textContent = $("#resume_text").content.textContent
+    $("#resume-text").textContent = tpl("resume_text")
       .replace("{n}", String(saved.entries.length));
     $("#resume-pick").addEventListener("change", async (event) => {
       const files = [...event.target.files];
       const matching = files.filter((file) =>
         saved.entries.some((e) => e.name === file.name && e.size === file.size));
-      if (!matching.length) { hint.className = "hint err"; hint.textContent = $("files_mismatch").content.textContent; return; }
+      if (!matching.length) { hint.className = "hint err"; hint.textContent = tpl("files_mismatch"); return; }
       picked = matching.map((file) => ({ file, busy: false, label: "" }));
       render();
       banner.hidden = true;
@@ -246,11 +251,11 @@ function show(transfer) {
   const url = new URL("t/" + transfer.id, location.href).href;
   $("#result").hidden = false;
   $("#link").value = url;
-  $("#meta").textContent = $("#meta_text").content.textContent
+  $("#meta").textContent = tpl("meta_text")
     .replace("{date}", new Date(transfer.expires_at).toLocaleDateString(document.documentElement.lang));
   $("#open").href = url;
   $("#copy").onclick = async () => {
-    try { await navigator.clipboard.writeText(url); $("#copy").textContent = $("#copied").content.textContent; }
+    try { await navigator.clipboard.writeText(url); $("#copy").textContent = tpl("copied"); }
     catch { $("#link").select(); }
   };
 }
@@ -308,6 +313,8 @@ pub struct Copy {
     pub popup_limit: &'static str,
     pub popup_closed: &'static str,
     pub popup_missing: &'static str,
+    pub popup_locked: &'static str,
+    pub popup_failed: &'static str,
     pub access_hint: &'static str,
     pub access_label: &'static str,
     pub access_button: &'static str,
@@ -371,6 +378,8 @@ pub fn copy_for(lang: &str) -> Copy {
             popup_limit: "The download limit for this transfer has been reached.",
             popup_closed: "The sender closed this link. Nothing is left to download.",
             popup_missing: "This transfer does not exist.",
+            popup_locked: "This link is protected. Ask the sender for the password.",
+            popup_failed: "That did not work. Reload the page and try again.",
             access_hint: "This instance needs an access code.",
             access_label: "Access code",
             access_button: "Continue",
@@ -432,6 +441,8 @@ pub fn copy_for(lang: &str) -> Copy {
             popup_limit: "Das Download-Limit dieses Transfers ist erreicht.",
             popup_closed: "Der Absender hat diesen Link geschlossen. Es gibt nichts mehr zu laden.",
             popup_missing: "Diesen Transfer gibt es nicht.",
+            popup_locked: "Dieser Link ist geschützt. Fragen Sie den Absender nach dem Passwort.",
+            popup_failed: "Das hat nicht geklappt. Laden Sie die Seite neu, und versuchen Sie es noch einmal.",
             access_hint: "Diese Instanz ist zugangsbeschränkt.",
             access_label: "Zugangscode",
             access_button: "Weiter",
@@ -495,6 +506,17 @@ fn brand() -> &'static Brand {
     })
 }
 
+/// Ist diese Instanz eine Demo? Dann sagt die Seite das, statt es zu verstecken.
+fn demo_mode() -> bool {
+    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| {
+        matches!(
+            std::env::var("SENDWERK_DEMO").as_deref(),
+            Ok("1" | "true" | "yes")
+        )
+    })
+}
+
 fn shell(copy: &Copy, body: &str, script: &str) -> String {
     let brand = brand();
     let style = format!("{STYLE}\n:root{{--accent:{}}}\n", brand.color);
@@ -506,6 +528,15 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         .footer
         .as_deref()
         .map_or_else(|| copy.footer.to_string(), str::to_string);
+    let demo = if demo_mode() {
+        if copy.lang == "en" {
+            r##"<div class="demobar"><strong>Demo.</strong> Sign in with <b>demo@sendwerk.local</b> / <b>demo</b>. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##
+        } else {
+            r##"<div class="demobar"><strong>Demo.</strong> Anmelden mit <b>demo@sendwerk.local</b> / <b>demo</b>. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##
+        }
+    } else {
+        ""
+    };
     format!(
         r##"<!doctype html>
 <html lang="{lang}">
@@ -517,6 +548,7 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 <style>{style}</style>
 </head>
 <body>
+{demo}
 <header class="top"><div class="wrap"><div class="brand">{mark}{name}
 <span class="lang"><a href="?lang=de"{de}>DE</a><a href="?lang=en"{en}>EN</a></span></div></div></header>
 <main><div class="wrap">{body}</div></main>
@@ -528,6 +560,7 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         title = copy.title,
         name = escape(&brand.name),
         mark = mark,
+        demo = demo,
         style = style,
         body = body,
         footer = escape(&footer),
@@ -1247,5 +1280,55 @@ fn human(bytes: u64) -> String {
         format!("{} {}", bytes, UNITS[0])
     } else {
         format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ein Template wird ueber seine Id gelesen, und wenn es fehlt, gibt es
+    /// einen leeren Text statt einer Ausnahme. Der Fehler, der dazu gefuehrt
+    /// hat: `$("label_done")` ohne Raute sucht ein Element mit diesem Tag,
+    /// findet nichts, und `.content` warf "Cannot read properties of null".
+    #[test]
+    fn templates_are_read_through_the_helper_and_never_directly() {
+        assert!(
+            UPLOAD_JS.contains("tpl(\"label_done\")"),
+            "the done label goes through tpl()"
+        );
+        for broken in [
+            "$(\"label_done\")",
+            "$(\"files_mismatch\")",
+            "$(\"done_text\")",
+        ] {
+            assert!(
+                !UPLOAD_JS.contains(broken),
+                "a template read without a leading # or without the helper: {broken}"
+            );
+        }
+        assert!(
+            UPLOAD_JS.contains("const tpl = (id) =>"),
+            "the helper itself is defined"
+        );
+    }
+
+    #[test]
+    fn every_page_that_uses_the_helper_ships_the_templates() {
+        let copy = copy_for("de");
+        let page = upload_page(&copy);
+        for id in [
+            "done_text",
+            "meta_text",
+            "copied",
+            "resume_text",
+            "label_done",
+            "files_mismatch",
+        ] {
+            assert!(
+                page.contains(&format!("<template id=\"{id}\">")),
+                "template {id} is missing from the upload page"
+            );
+        }
     }
 }

@@ -76,6 +76,19 @@ impl UploadLimiter {
 
     /// Meldet eine geplante Ladung an. `Err(seconds)` heißt warten.
     pub fn reserve(&self, block: &str, bytes: u64, now: i64) -> Result<(), i64> {
+        self.reserve_with(block, bytes, now, UPLOAD_BEGINS, UPLOAD_BYTES)
+    }
+
+    /// Dasselbe mit Grenzen, die die Instanz vorgibt. Ein offener Demo-Pfad
+    /// braucht andere Zahlen als eine Kanzlei, die ihre eigenen Leute bedient.
+    pub fn reserve_with(
+        &self,
+        block: &str,
+        bytes: u64,
+        now: i64,
+        begins_cap: u32,
+        bytes_cap: u64,
+    ) -> Result<(), i64> {
         let mut seen = match self.seen.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -88,10 +101,10 @@ impl UploadLimiter {
             *entry = (now, 0, 0);
         }
         let retry = (entry.0 + UPLOAD_WINDOW_SECONDS - now).max(1);
-        if entry.1 + 1 > UPLOAD_BEGINS {
+        if entry.1 + 1 > begins_cap {
             return Err(retry);
         }
-        if entry.2.saturating_add(bytes) > UPLOAD_BYTES {
+        if entry.2.saturating_add(bytes) > bytes_cap {
             return Err(retry);
         }
         entry.1 += 1;

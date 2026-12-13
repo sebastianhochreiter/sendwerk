@@ -113,10 +113,21 @@ a{{color:var(--accent)}}
 }
 
 /// GET /abuse
-pub async fn page_get(State(_state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn page_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let lang = lang_of(&headers, &HashMap::new());
     let t = texts(&lang);
     let pre = prefix_of(&headers);
+
+    // Eine Demo nimmt keine Meldungen an, sie ist selbst nur ein Schaufenster.
+    // Statt eines toten Formulars steht hier, wo eine Meldung hingehoert.
+    if state.demo {
+        let text = if lang == "en" {
+            r#"This is a demo instance: it keeps nothing and answers nobody. If something here is used for abuse, or if you want to report a problem with the software, write to the project: <a href="https://github.com/sebastianhochreiter/sendwerk/issues">github.com/sebastianhochreiter/sendwerk</a>."#
+        } else {
+            r#"Dies ist eine Demo-Instanz: sie behält nichts und antwortet niemandem. Wenn hier etwas missbraucht wird oder Sie ein Problem mit der Software melden wollen, schreiben Sie an das Projekt: <a href="https://github.com/sebastianhochreiter/sendwerk/issues">github.com/sebastianhochreiter/sendwerk</a>."#
+        };
+        return Html(page(&lang, &pre, &format!(r##"<p>{text}</p>"##))).into_response();
+    }
 
     let Some(address) = contact() else {
         return (

@@ -1,3 +1,52 @@
+<p align="center">
+  <img src="docs/banner.svg" alt="Sendwerk, a file transfer service in Rust" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sebastianhochreiter/sendwerk?style=flat-square&color=127a52"></a>
+  <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/sebastianhochreiter/sendwerk/checks.yml?branch=main&label=checks&style=flat-square"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-127a52?style=flat-square"></a>
+  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.3%20MB-127a52?style=flat-square">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64-4a5568?style=flat-square&logo=linux&logoColor=white">
+</p>
+
+<p align="center">
+  <b>Where it runs</b><br>
+  <img alt="Docker" src="https://img.shields.io/badge/ghcr.io-sebastianhochreiter%2Fsendwerk-2496ed?style=flat-square&logo=docker&logoColor=white">
+  <img alt="systemd" src="https://img.shields.io/badge/one--line%20installer-systemd-4a5568?style=flat-square&logo=linux&logoColor=white">
+  <img alt="storage" src="https://img.shields.io/badge/storage-disk%20or%20S3-4a5568?style=flat-square">
+  <img alt="Easypanel" src="https://img.shields.io/badge/Easypanel-template%20PR%20open-c9a227?style=flat-square">
+  <img alt="PikaPods" src="https://img.shields.io/badge/PikaPods-request%20sent-c9a227?style=flat-square">
+</p>
+
+<p align="center">
+  <b>Built with</b><br>
+  <img alt="axum" src="https://img.shields.io/badge/axum-http-4a5568?style=flat-square">
+  <img alt="tokio" src="https://img.shields.io/badge/tokio-async-4a5568?style=flat-square">
+  <img alt="redb" src="https://img.shields.io/badge/redb-embedded%20db-4a5568?style=flat-square">
+  <img alt="rustls" src="https://img.shields.io/badge/rustls-tls-4a5568?style=flat-square">
+  <img alt="lettre" src="https://img.shields.io/badge/lettre-smtp-4a5568?style=flat-square">
+  <img alt="no C" src="https://img.shields.io/badge/C%20dependencies-ring%20only-127a52?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="https://files.sebastianhochreiter.at/sendwerk-demo/"><img alt="Live demo" src="https://img.shields.io/badge/live%20demo-open%20it-127a52?style=for-the-badge&logo=firefoxbrowser&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <b><a href="https://files.sebastianhochreiter.at/sendwerk-demo/">Open the demo</a></b> &middot;
+  no account, nothing leaves the instance, 25 MB per transfer, wiped every hour
+</p>
+
+<p align="center">
+  <a href="https://securityscorecards.dev/viewer/?uri=github.com/sebastianhochreiter/sendwerk"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/sebastianhochreiter/sendwerk/badge"></a>
+  <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
+  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-108-127a52?style=flat-square">
+  <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-74%20in%207%20flows-127a52?style=flat-square">
+  <img alt="clippy" src="https://img.shields.io/badge/clippy-D%20warnings-c0392b?style=flat-square">
+</p>
+
 # Sendwerk
 
 A file transfer service in Rust: one static binary, no PHP, no database server,

@@ -28,9 +28,18 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all
 cargo test --target x86_64-unknown-linux-musl   # the target that ships
 cargo deny check                                 # vulnerabilities and licences
+tests/e2e/run.sh                                 # real HTTP, real signatures
 ```
 
 All of them run in CI. A pull request with a red check is not reviewed.
+
+`tests/e2e/run.sh` starts real instances and talks to them over HTTP: a password
+on a link, a gallery that must not count as a download, an EICAR file against a
+fake clamd, an OIDC provider that signs with a throwaway RSA key, a webhook whose
+signature is recomputed. It takes about a minute and it has caught things the
+unit tests could not see, including a closed transfer that still served files.
+The `size` job fails the build when the binary grows past 5 MiB, because that
+budget is the promise the small pods rely on.
 
 The musl target matters: that is the binary an operator runs, and a test that
 passes on glibc proves nothing about it. `deny.toml` lists the licences we can
