@@ -87,6 +87,12 @@ struct Row {
     owner: Option<String>,
     #[serde(default)]
     lang: Option<String>,
+    #[serde(default)]
+    password_hash: Option<String>,
+    #[serde(default)]
+    notified_download: bool,
+    #[serde(default)]
+    last_download_at: Option<i64>,
     files: Vec<FileRow>,
 }
 
@@ -111,6 +117,11 @@ impl Row {
             recipients: transfer.recipients().to_vec(),
             owner: transfer.owner().map(str::to_string),
             lang: transfer.lang().map(str::to_string),
+            password_hash: transfer.password_hash().map(str::to_string),
+            notified_download: transfer.notified_download(),
+            last_download_at: transfer
+                .last_download_at()
+                .map(OffsetDateTime::unix_timestamp),
             files: transfer
                 .files()
                 .iter()
@@ -172,6 +183,10 @@ impl Row {
             self.recipients,
             self.owner,
             self.lang,
+            self.password_hash,
+            self.notified_download,
+            self.last_download_at
+                .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
         ))
     }
 }

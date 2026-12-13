@@ -183,6 +183,7 @@ go.addEventListener("click", async () => {
       validity_days: Number($("#days").value),
       max_downloads: Number($("#limit").value),
       recipients: recipients,
+      password: ($("#password").value || "").trim() || null,
       lang: document.documentElement.lang,
     });
 
@@ -544,6 +545,11 @@ pub fn upload_page(copy: &Copy) -> String {
     <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
     <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
   </div>
+  <div class="opts" style="margin-top:14px">
+    <div><label class="field" for="password">{password_label}</label>
+      <input id="password" type="password" autocomplete="new-password" placeholder="{password_hint}"></div>
+    <div></div>
+  </div>
   <div style="margin-top:14px"><label class="field" for="recipients">{recipients_label}</label>
     <input id="recipients" type="text" placeholder="name@example.org" autocomplete="off">
     <p class="fsize" style="margin:6px 0 0">{recipients_hint}</p>
@@ -574,6 +580,16 @@ pub fn upload_page(copy: &Copy) -> String {
         resume_discard = copy.resume_discard,
         recipients_label = copy.recipients,
         recipients_hint = copy.recipients_hint,
+        password_label = if copy.lang == "de" {
+            "Passwort für den Link"
+        } else {
+            "Password for the link"
+        },
+        password_hint = if copy.lang == "de" {
+            "leer heißt, der Link genügt"
+        } else {
+            "empty means the link is enough"
+        },
         send = copy.send,
         link_label = copy.link_label,
         copy_label = copy.copy,
@@ -686,6 +702,46 @@ pub fn error_page(copy: &Copy, title: &str, text: &str) -> String {
         r##"<h1>{}</h1><p class="lead">{}</p><p><a href="./">Sendwerk</a></p>"##,
         escape(title),
         escape(text)
+    );
+    shell(copy, &body, "")
+}
+
+/// The page that asks for the password of a protected link.
+pub fn lock_page(copy: &Copy, prefix: &str, id: &str, wrong: bool) -> String {
+    let de = copy.lang != "en";
+    let note = if wrong {
+        if de {
+            "<p class=\"hint\">Das Passwort stimmt nicht.</p>"
+        } else {
+            "<p class=\"hint\">That password is not right.</p>"
+        }
+    } else {
+        ""
+    };
+    let body = format!(
+        r##"<h1>{title}</h1><p class="lead">{lead}</p>{note}
+<div class="card">
+<form method="post" action="{prefix}/t/{id}/unlock">
+  <label for="pw">{label}</label>
+  <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>
+  <p style="margin-top:16px"><button class="button" type="submit">{open}</button></p>
+</form>
+</div>"##,
+        title = if de {
+            "Dieser Link ist geschützt"
+        } else {
+            "This link is protected"
+        },
+        lead = if de {
+            "Der Link allein genügt nicht. Fragen Sie die Person, die ihn geschickt hat, nach dem Passwort."
+        } else {
+            "The link alone is not enough. Ask the person who sent it for the password."
+        },
+        note = note,
+        prefix = prefix,
+        id = escape(id),
+        label = if de { "Passwort" } else { "Password" },
+        open = if de { "Öffnen" } else { "Open" },
     );
     shell(copy, &body, "")
 }

@@ -281,6 +281,23 @@ async fn transfer_page(
         }
     };
 
+    if !share_unlocked(&headers, &transfer) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            with_lang_cookie(
+                html(ui::lock_page(
+                    &copy,
+                    &prefix_of(&headers),
+                    id.as_ref(),
+                    false,
+                )),
+                &lang,
+                &headers,
+            ),
+        )
+            .into_response();
+    }
+
     let now = OffsetDateTime::now_utc();
     let expired = matches!(transfer.state(), sendwerk_core::TransferState::Expired)
         || now >= transfer.expires_at();
@@ -353,6 +370,89 @@ fn prefix_of(headers: &HeaderMap) -> String {
         .and_then(|value| value.to_str().ok())
         .map(|value| value.trim_end_matches('/').to_string())
         .unwrap_or_default()
+}
+
+/// Cookie eines entsperrten Links. Der Wert haengt an Transfer und Hash, gilt
+/// also nur fuer diesen einen Transfer.
+const SHARE_COOKIE: &str = "sendwerk_share";
+
+fn share_value(id: TransferId, hash: &str) -> String {
+    sendwerk_core::sha256_hex(format!("{id}:{hash}").as_bytes())
+}
+
+fn share_unlocked(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
+    match transfer.password_hash() {
+        None => true,
+        Some(hash) => {
+            let wanted = share_value(transfer.id(), hash);
+            headers
+                .get(header::COOKIE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|cookies| {
+                    cookies.split(';').any(|cookie| {
+                        cookie
+                            .trim()
+                            .strip_prefix(SHARE_COOKIE)
+                            .and_then(|rest| rest.strip_prefix('='))
+                            .is_some_and(|value| value == wanted)
+                    })
+                })
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct UnlockForm {
+    password: String,
+}
+
+/// POST /t/{id}/unlock: das Passwort vor dem Link.
+async fn unlock_transfer(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+    headers: HeaderMap,
+    Form(form): Form<UnlockForm>,
+) -> Response {
+    use axum::response::IntoResponse as _;
+    let lang = lang_of(&headers, &HashMap::new());
+    let copy = ui::copy_for(&lang);
+    let prefix = prefix_of(&headers);
+    let Ok(Some(transfer)) = state.transfers.get(id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            html(ui::error_page(
+                &copy,
+                copy.download_title,
+                copy.popup_missing,
+            )),
+        )
+            .into_response();
+    };
+    let Some(hash) = transfer.password_hash() else {
+        return axum::response::Redirect::to(&format!("{prefix}/t/{id}/")).into_response();
+    };
+    if !auth::verify_password(&form.password, hash) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            html(ui::lock_page(&copy, &prefix, id.as_ref(), true)),
+        )
+            .into_response();
+    }
+    let cookie = format!(
+        "{SHARE_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        share_value(id, hash),
+        30 * 24 * 3600,
+        if auth::is_https(&headers) {
+            "; Secure"
+        } else {
+            ""
+        }
+    );
+    let mut response = axum::response::Redirect::to(&format!("{prefix}/t/{id}/")).into_response();
+    if let Ok(value) = cookie.parse() {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 async fn transfer_redirect(State(_state): State<AppState>, request: Request) -> Response {
@@ -1309,6 +1409,7 @@ pub fn router(state: AppState) -> Router {
         .route("/t/{id}", get(transfer_redirect))
         .route("/t/{id}/", get(transfer_page))
         .route("/t/{id}/zip", get(zip_download))
+        .route("/t/{id}/unlock", post(unlock_transfer))
         .route("/login", get(login_page))
         .route("/register", get(register_page))
         .route("/auth/login", post(login_submit))
@@ -1363,6 +1464,8 @@ enum ApiError {
     TransferNotFound,
     #[error("this instance needs a signed in user")]
     Unauthorized,
+    #[error("this link is protected, ask the sender for the password")]
+    Locked,
     #[error("not allowed")]
     Forbidden,
     #[error("storage quota exceeded")]
@@ -1408,6 +1511,7 @@ impl IntoResponse for ApiError {
         let (status, code) = match &self {
             Self::TransferNotFound => (StatusCode::NOT_FOUND, "transfer_not_found"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required"),
+            Self::Locked => (StatusCode::UNAUTHORIZED, "link_locked"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "not_allowed"),
             Self::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             Self::ArchiveTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "archive_too_large"),
@@ -1506,6 +1610,8 @@ struct CreateTransfer {
     #[serde(default)]
     recipients: Vec<String>,
     lang: Option<String>,
+    /// Optional. With a password the link alone is not enough.
+    password: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1595,6 +1701,22 @@ async fn create_transfer(
 
     if let Some(user) = &user.0 {
         transfer.set_owner(user.id.clone());
+    }
+    if let Some(password) = body
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        if password.len() < 4 {
+            return Err(ApiError::BadRequest(
+                "the password needs at least four characters",
+            ));
+        }
+        match auth::hash_password(password) {
+            Ok(hash) => transfer.set_password_hash(Some(hash)),
+            Err(_) => return Err(ApiError::BadRequest("the password could not be stored")),
+        }
     }
 
     state.transfers.insert(&transfer)?;
@@ -1826,6 +1948,9 @@ async fn download(
 ) -> Result<Response, ApiError> {
     let (size, name, chunk_size) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        if !share_unlocked(&headers, &transfer) {
+            return Err(ApiError::Locked);
+        }
         transfer.expire_if_due(OffsetDateTime::now_utc());
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
         (
@@ -1874,6 +1999,26 @@ async fn download(
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);
         transfer.register_download(now)?;
+
+        // Ein Absender, der nie erfaehrt, dass es angekommen ist, ruft an. Genau
+        // einmal, beim ersten Download, damit hinterher niemand zugeschuettet wird.
+        let first = transfer.downloads() == 1 && !transfer.notified_download();
+        if first
+            && let (Some(mailer), Some(owner)) = (state.mailer.clone(), transfer.owner())
+            && let Ok(Some(user)) = state.db.user_by_id(owner)
+        {
+            transfer.mark_download_notified();
+            let snapshot = transfer.clone();
+            let to = user.email.clone();
+            let lang = mail::Lang::parse(transfer.lang().unwrap_or("de"));
+            tokio::spawn(async move {
+                let text = mail::download_notice(&snapshot, &lang);
+                let subject = mail::download_subject(&lang);
+                if let Err(error) = mail::send_notice(&mailer, &to, &subject, &text).await {
+                    tracing::warn!(%error, "download notice failed");
+                }
+            });
+        }
         state.transfers.update(&transfer)?;
     }
 
@@ -2019,9 +2164,13 @@ fn encode(value: &str) -> String {
 async fn zip_download(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (files, transfer_name, length) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        if !share_unlocked(&headers, &transfer) {
+            return Err(ApiError::Locked);
+        }
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);
 

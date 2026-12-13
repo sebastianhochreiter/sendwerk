@@ -243,6 +243,45 @@ fn human(bytes: u64) -> String {
 }
 
 /// One short message, same shape as the others: text plus minimal HTML.
+/// Meldung an den Absender, dass der erste Download passiert ist.
+#[must_use]
+pub fn download_subject(lang: &Lang) -> String {
+    match lang {
+        Lang::De => "Ihre Dateien wurden heruntergeladen".to_string(),
+        Lang::En => "Your files were downloaded".to_string(),
+    }
+}
+
+#[must_use]
+pub fn download_notice(transfer: &Transfer, lang: &Lang) -> String {
+    let files = transfer
+        .files()
+        .iter()
+        .map(sendwerk_core::FileEntry::name)
+        .collect::<Vec<_>>();
+    let list = files.join(", ");
+    let when = transfer
+        .last_download_at()
+        .map(|moment| {
+            let format =
+                time::macros::format_description!("[day].[month].[year] [hour]:[minute] UTC");
+            moment.format(&format).unwrap_or_default()
+        })
+        .unwrap_or_default();
+    match lang {
+        Lang::De => format!(
+            "Guten Tag\n\nIhr Transfer wurde zum ersten Mal heruntergeladen ({when}).\n\n{list}\n\nBisher {count} von {limit} erlaubten Downloads.\n",
+            count = transfer.downloads(),
+            limit = transfer.policy().max_downloads(),
+        ),
+        Lang::En => format!(
+            "Hello\n\nyour transfer was downloaded for the first time ({when}).\n\n{list}\n\nSo far {count} of {limit} allowed downloads.\n",
+            count = transfer.downloads(),
+            limit = transfer.policy().max_downloads(),
+        ),
+    }
+}
+
 pub async fn send_notice(
     config: &MailerConfig,
     to: &str,

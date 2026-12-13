@@ -239,6 +239,11 @@ pub struct Transfer {
     recipients: Vec<String>,
     owner: Option<String>,
     lang: Option<String>,
+    /// Argon2 hash of the password for the share link, empty when there is none.
+    password_hash: Option<String>,
+    /// Set once the owner was told that the first download happened.
+    notified_download: bool,
+    last_download_at: Option<OffsetDateTime>,
 }
 
 impl Transfer {
@@ -255,6 +260,9 @@ impl Transfer {
             recipients: Vec::new(),
             owner: None,
             lang: None,
+            password_hash: None,
+            notified_download: false,
+            last_download_at: None,
         }
     }
 
@@ -272,6 +280,9 @@ impl Transfer {
         recipients: Vec<String>,
         owner: Option<String>,
         lang: Option<String>,
+        password_hash: Option<String>,
+        notified_download: bool,
+        last_download_at: Option<OffsetDateTime>,
     ) -> Self {
         Self {
             id,
@@ -284,7 +295,35 @@ impl Transfer {
             recipients,
             owner,
             lang,
+            password_hash,
+            notified_download,
+            last_download_at,
         }
+    }
+
+    /// The hash of the password that protects the link, if there is one.
+    #[must_use]
+    pub fn password_hash(&self) -> Option<&str> {
+        self.password_hash.as_deref()
+    }
+
+    pub fn set_password_hash(&mut self, hash: Option<String>) {
+        self.password_hash = hash;
+    }
+
+    #[must_use]
+    pub fn notified_download(&self) -> bool {
+        self.notified_download
+    }
+
+    /// Marks that the owner was told, so the next download does not mail again.
+    pub fn mark_download_notified(&mut self) {
+        self.notified_download = true;
+    }
+
+    #[must_use]
+    pub fn last_download_at(&self) -> Option<OffsetDateTime> {
+        self.last_download_at
     }
 
     #[must_use]
@@ -452,6 +491,7 @@ impl Transfer {
             return Err(TransferError::DownloadLimitReached);
         }
         self.downloads += 1;
+        self.last_download_at = Some(now);
         Ok(())
     }
 
@@ -643,5 +683,33 @@ mod tests {
         let entry = t.file_mut(file).expect("file");
         entry.mark_chunk(0).expect("0");
         assert!(entry.digest(&[b"abc".to_vec()]).is_none());
+    }
+
+    #[test]
+    fn a_password_and_the_download_notice_live_on_the_transfer() {
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        assert!(transfer.password_hash().is_none(), "no password by default");
+        transfer.set_password_hash(Some("$argon2id$hash".to_string()));
+        assert_eq!(transfer.password_hash(), Some("$argon2id$hash"));
+
+        let file = transfer.add_file("a.bin", 2, 2).expect("file");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
+        transfer.complete().expect("complete");
+
+        assert!(!transfer.notified_download(), "nothing to tell yet");
+        assert!(transfer.last_download_at().is_none());
+
+        let now = OffsetDateTime::now_utc();
+        transfer.register_download(now).expect("download");
+        assert_eq!(transfer.last_download_at(), Some(now));
+        assert_eq!(transfer.downloads(), 1);
+        assert!(!transfer.notified_download());
+
+        transfer.mark_download_notified();
+        assert!(transfer.notified_download(), "told once, and only once");
     }
 }
