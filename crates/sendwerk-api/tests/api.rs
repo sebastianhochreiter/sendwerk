@@ -999,3 +999,65 @@ async fn only_the_marked_files_go_into_the_archive() {
     let (status, _, _) = raw(&app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+// Ordner kommen mit, Ausbrueche nicht.
+#[tokio::test]
+async fn a_folder_comes_along_but_a_path_upward_does_not() {
+    let (app, _dir) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+
+    let (status, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "urlaub/strand.png", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a folder in the name is allowed");
+    let file_id = file["file_id"].as_str().expect("file_id").to_string();
+    let (status, _) = send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"aaaa",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Ein Pfad nach oben ist keine Datei, sondern ein Versuch.
+    for name in ["../evil.png", "urlaub/../../evil.png", "..", ""] {
+        let (status, _) = send(
+            &app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": name, "size": 4, "chunk_size": 4 }),
+            ),
+        )
+        .await;
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "{name:?} must be refused, got {status}"
+        );
+    }
+
+    let (status, _) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = Request::builder()
+        .uri(format!("/t/{id}/"))
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, page) = raw(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = String::from_utf8_lossy(&page);
+    assert!(
+        page.contains(r#"class="group">urlaub"#),
+        "the folder heads the group"
+    );
+}

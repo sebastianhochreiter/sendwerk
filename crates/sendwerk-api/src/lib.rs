@@ -1980,7 +1980,10 @@ async fn add_file(
         }
     }
 
-    let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
+    // Ein Name aus dem Browser ist eine Behauptung. Ein Ordner darf mitkommen
+    // ("urlaub/strand.jpg"), ein Pfad nach oben nicht.
+    let name = sanitise_file_name(&body.name)?;
+    let file_id = transfer.add_file(name, body.size, chunk_size)?;
     state.transfers.update(&transfer)?;
     let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
     Ok(Json(AddFileResponse {
@@ -1988,6 +1991,26 @@ async fn add_file(
         chunk_size,
         chunks: file.grid().chunk_count(),
     }))
+}
+
+/// Nimmt an, was ein Browser schickt, und gibt zurueck, was wir speichern:
+/// Ordner ja, Ausbruch aus dem eigenen Verzeichnis nein.
+fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
+    let cleaned = raw.trim().replace('\\', "/");
+    let parts: Vec<&str> = cleaned
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let joined = parts.join("/");
+    let usable = !parts.is_empty()
+        && parts.len() <= 16
+        && !parts.contains(&"..")
+        && joined.chars().count() <= 255
+        && !parts.iter().any(|part| part.contains('\0'));
+    if !usable {
+        return Err(ApiError::BadRequest("the file name is not usable"));
+    }
+    Ok(joined)
 }
 
 async fn put_chunk(
