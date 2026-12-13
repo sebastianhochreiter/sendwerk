@@ -181,6 +181,32 @@ jobs:
   # Zahl, die man in der Pull-Request-Ansicht sieht und mit dem Badge im README
   # uebereinstimmt. Gemessen: 47,8 Prozent der Zeilen. Die Schwelle liegt bei 45,
   # damit sie vor Rueckschritt warnt, ohne Tests zu erzwingen, die nichts pruefen.
+  # Der Waechter gegen einen Fehler, den kein Test findet: eine neue
+  # redb-Hauptversion kann die Datenbankdatei nicht mehr oeffnen (Format 3 statt
+  # 2), und dann startet jede bestehende Instanz nicht mehr. Die Entscheidung
+  # steht in DEPLOY.md; hier wird sie durchgesetzt.
+  database-format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: the file format we ship is still the one on disk
+        run: |
+          python3 - <<'PY'
+          import re, sys, pathlib
+          lock = pathlib.Path("Cargo.lock").read_text()
+          block = re.search(r'name = "redb"\nversion = "([^"]+)"', lock)
+          if not block:
+              sys.exit("redb not found in Cargo.lock")
+          version = block.group(1)
+          major = version.split(".")[0]
+          print(f"redb {version}")
+          if major != "2":
+              sys.exit(
+                  f"redb {version} cannot open the format 2 database every installation "
+                  "has (see DEPLOY.md, Why this stays on redb 2.6)"
+              )
+          PY
+
   coverage:
     runs-on: ubuntu-latest
     permissions:
