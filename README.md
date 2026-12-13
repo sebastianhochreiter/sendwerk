@@ -36,7 +36,8 @@
 
 <p align="center">
   <b><a href="https://files.sebastianhochreiter.at/sendwerk-demo/">Open the demo</a></b> &middot;
-  no account, nothing leaves the instance, 25 MB per transfer, wiped every hour
+  sign in with <code>demo@sendwerk.local</code> / <code>sendwerk-demo</code> &middot;
+  nothing leaves the instance, 25 MB per transfer, wiped every hour
 </p>
 
 <p align="center">
