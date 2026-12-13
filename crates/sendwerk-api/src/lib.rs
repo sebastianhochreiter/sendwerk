@@ -78,6 +78,12 @@ pub struct AppState {
     max_transfer_bytes: u64,
     /// Demo mode: one day, no mail, everything is temporary and says so.
     demo: bool,
+    /// Wie oft und wie viel ein Netzbereich in einer Stunde hochladen darf.
+    /// Die Dateianfrage hat das laengst; der normale Weg hatte es nicht, und
+    /// damit war eine offene Instanz eine offene Leitung. Die Zahlen gelten fuer
+    /// beide Wege, weil das Limit am Netz haengt und nicht am Formular.
+    upload_begins: u32,
+    upload_bytes: u64,
     upload_limit: Arc<requests::UploadLimiter>,
 }
 
@@ -90,19 +96,17 @@ impl AppState {
         mailer: Option<mail::MailerConfig>,
         auth_required: bool,
     ) -> Self {
-        let demo_mode = || {
-            matches!(
-                std::env::var("SENDWERK_DEMO").as_deref(),
-                Ok("1" | "true" | "yes")
-            )
-        };
+        let demo_flag = matches!(
+            std::env::var("SENDWERK_DEMO").as_deref(),
+            Ok("1" | "true" | "yes")
+        );
         Self {
             transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
             db,
             store,
             access_code,
             chunk_size,
-            mailer: if demo_mode() { None } else { mailer },
+            mailer: if demo_flag { None } else { mailer },
             scanner: scan::from_env(),
             auth_required,
             oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
@@ -125,6 +129,18 @@ impl AppState {
                 std::env::var("SENDWERK_DEMO").as_deref(),
                 Ok("1" | "true" | "yes")
             ),
+            upload_begins: std::env::var("SENDWERK_UPLOADS_PER_HOUR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(if demo_flag { 12 } else { 60 }),
+            upload_bytes: std::env::var("SENDWERK_UPLOAD_BYTES_PER_HOUR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(if demo_flag {
+                    300 * 1024 * 1024
+                } else {
+                    2 * 1024 * 1024 * 1024
+                }),
             request_cap: std::env::var("SENDWERK_REQUEST_MAX_BYTES")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
@@ -1582,6 +1598,7 @@ enum ApiError {
     ScanUnavailable(String),
     #[error("this instance takes at most {0} files per transfer")]
     TooManyFiles(usize),
+
     #[error("this instance takes at most {limit} bytes per transfer, this one is {wanted}")]
     TransferTooLarge { limit: u64, wanted: u64 },
     #[error("not allowed")]
@@ -1639,6 +1656,7 @@ impl ApiError {
             Self::Infected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "infected"),
             Self::ScanUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "scan_unavailable"),
             Self::TooManyFiles(_) => (StatusCode::UNPROCESSABLE_ENTITY, "too_many_files"),
+
             Self::TransferTooLarge { .. } => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "transfer_too_large")
             }
@@ -1906,9 +1924,26 @@ struct AddFileResponse {
 async fn add_file(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    headers: HeaderMap,
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
     let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
+
+    // Die Bremse sitzt beim Anlegen, nicht beim ersten Byte: wer zu viel will,
+    // erfaehrt es, bevor er etwas hochlaedt.
+    if let Some(ip) = auth::client_ip(&headers) {
+        let block = auth::net_block(&ip);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if let Err(retry) = state.upload_limit.reserve_with(
+            &block,
+            body.size,
+            now,
+            state.upload_begins,
+            state.upload_bytes,
+        ) {
+            return Err(ApiError::TooManyRequests { retry });
+        }
+    }
 
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
 

@@ -192,12 +192,16 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
+      # Eine Messung, ein Ausdruck, eine Schwelle: die Zahl kommt aus dem
+      # JSON-Bericht und nicht aus einer Textzeile, die man falsch greifen kann.
       - name: line coverage
         run: |
-          set -o pipefail
-          cargo llvm-cov --workspace --all-targets --summary-only --fail-under-lines 45 2>&1 | tee cov.txt
-          PCT=$(grep -oE '^TOTAL[^0-9]*[0-9]+\.[0-9]+' cov.txt | grep -oE '[0-9]+\.[0-9]+' | head -1)
-          echo "### Line coverage: ${PCT}%" >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov --workspace --all-targets --json --output-path cov.json
+          PCT=$(python3 -c "import json;d=json.load(open('cov.json'));print(f\"{d['data'][0]['totals']['lines']['percent']:.2f}\")")
+          echo "PCT=$PCT" >> "$GITHUB_ENV"
+          printf '### Line coverage: %s%%\n\nFloor: 45%%\n' "$PCT" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys;p=float('$PCT');sys.exit(0 if p>=45 else 1)" \
+            || { echo "::error::coverage ${PCT}% is under the floor of 45%"; exit 1; }
 
       # Das Badge soll die Zahl zeigen, die der Lauf gerade gemessen hat, nicht
       # eine, die jemand im README eingetippt hat. Der Endpunkt-Badge liest sie
@@ -207,7 +211,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          PCT=$(grep -oE '^TOTAL[^0-9]*[0-9]+\.[0-9]+' cov.txt | grep -oE '[0-9]+\.[0-9]+' | head -1)
           printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"127a52"}\n' "$PCT" > coverage.json
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
