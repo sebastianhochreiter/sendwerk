@@ -268,9 +268,25 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: did anything the image is made of change
+        id: code
+        run: |
+          # Ein Doku-Fix braucht kein neues Abbild. Der Job bleibt trotzdem
+          # gruen, damit die Pflicht-Checks nicht auf "erwartet" haengen.
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          git fetch --no-tags --depth=1 origin "$base" 2>/dev/null || true
+          if git diff --quiet FETCH_HEAD HEAD -- crates Cargo.toml Cargo.lock Dockerfile .dockerignore; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::nothing the image is built from changed, skipping the build"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: steps.code.outputs.changed == 'true'
 
       - name: build
+        if: steps.code.outputs.changed == 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -280,6 +296,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: the image answers
+        if: steps.code.outputs.changed == 'true'
         run: |
           docker run -d --name sw -p 8080:8080 sendwerk:ci
           ok=0
