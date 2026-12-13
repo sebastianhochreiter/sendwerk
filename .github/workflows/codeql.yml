@@ -18,6 +18,10 @@ jobs:
   analyze:
     name: CodeQL
     runs-on: ubuntu-latest
+    # Rust ist bei CodeQL noch Vorschau. Solange die Analyse nicht durchlaeuft,
+    # soll sie den Merge nicht blockieren: der Job bleibt sichtbar und meldet
+    # sich, sobald GitHub die Sprache kann.
+    continue-on-error: true
     permissions:
       security-events: write
       packages: read
