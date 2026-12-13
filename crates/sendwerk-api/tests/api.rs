@@ -918,3 +918,146 @@ async fn the_file_view_carries_the_same_id_twice() {
 
     tokio::fs::remove_dir_all(&root).await.ok();
 }
+
+// Die Auswahl auf der Downloadseite: was angehakt ist, geht ins Archiv, alles
+// andere bleibt draussen. Ohne Auswahl bleibt es beim ganzen Transfer.
+#[tokio::test]
+async fn only_the_marked_files_go_into_the_archive() {
+    let (app, _dir) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+
+    let mut ids = Vec::new();
+    for (name, body) in [
+        ("eins.png", b"aaaa".as_slice()),
+        ("zwei.png", b"bbbb".as_slice()),
+    ] {
+        let (_, file) = send(
+            &app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": name, "size": body.len(), "chunk_size": body.len() }),
+            ),
+        )
+        .await;
+        let file_id = file["file_id"].as_str().expect("file_id").to_string();
+        let (status, _) = send(
+            &app,
+            put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        ids.push(file_id);
+    }
+    let (status, _) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Die Seite selbst: Masonry-Kasten, Haken, Leiste.
+    let request = Request::builder()
+        .uri(format!("/t/{id}/"))
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, page) = raw(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = String::from_utf8_lossy(&page);
+    assert!(
+        page.contains("class=\"shots\" data-zipbase"),
+        "the gallery is a masonry box"
+    );
+    assert!(
+        page.contains("type=\"checkbox\""),
+        "every picture can be marked"
+    );
+    assert!(
+        page.contains("data-zip"),
+        "there is a button for the selection"
+    );
+
+    // Nur eins angehakt: nur eins im Archiv.
+    let request = Request::builder()
+        .uri(format!("/t/{id}/zip?files={}", ids[0]))
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, archive) = raw(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8_lossy(&archive);
+    assert!(
+        text.contains("eins.png"),
+        "the marked file is in the archive"
+    );
+    assert!(!text.contains("zwei.png"), "the unmarked file is not");
+
+    // Eine Auswahl, die nichts trifft, ist ein Fehler und kein leeres Archiv.
+    let request = Request::builder()
+        .uri(format!("/t/{id}/zip?files=gibtesnicht"))
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, _) = raw(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+// Ordner kommen mit, Ausbrueche nicht.
+#[tokio::test]
+async fn a_folder_comes_along_but_a_path_upward_does_not() {
+    let (app, _dir) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+
+    let (status, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "urlaub/strand.png", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a folder in the name is allowed");
+    let file_id = file["file_id"].as_str().expect("file_id").to_string();
+    let (status, _) = send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"aaaa",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Ein Pfad nach oben ist keine Datei, sondern ein Versuch.
+    for name in ["../evil.png", "urlaub/../../evil.png", "..", ""] {
+        let (status, _) = send(
+            &app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": name, "size": 4, "chunk_size": 4 }),
+            ),
+        )
+        .await;
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "{name:?} must be refused, got {status}"
+        );
+    }
+
+    let (status, _) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = Request::builder()
+        .uri(format!("/t/{id}/"))
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, page) = raw(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = String::from_utf8_lossy(&page);
+    assert!(
+        page.contains(r#"class="group">urlaub"#),
+        "the folder heads the group"
+    );
+}

@@ -1980,7 +1980,10 @@ async fn add_file(
         }
     }
 
-    let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
+    // Ein Name aus dem Browser ist eine Behauptung. Ein Ordner darf mitkommen
+    // ("urlaub/strand.jpg"), ein Pfad nach oben nicht.
+    let name = sanitise_file_name(&body.name)?;
+    let file_id = transfer.add_file(name, body.size, chunk_size)?;
     state.transfers.update(&transfer)?;
     let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
     Ok(Json(AddFileResponse {
@@ -1988,6 +1991,26 @@ async fn add_file(
         chunk_size,
         chunks: file.grid().chunk_count(),
     }))
+}
+
+/// Nimmt an, was ein Browser schickt, und gibt zurueck, was wir speichern:
+/// Ordner ja, Ausbruch aus dem eigenen Verzeichnis nein.
+fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
+    let cleaned = raw.trim().replace('\\', "/");
+    let parts: Vec<&str> = cleaned
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let joined = parts.join("/");
+    let usable = !parts.is_empty()
+        && parts.len() <= 16
+        && !parts.contains(&"..")
+        && joined.chars().count() <= 255
+        && !parts.iter().any(|part| part.contains('\0'));
+    if !usable {
+        return Err(ApiError::BadRequest("the file name is not usable"));
+    }
+    Ok(joined)
 }
 
 async fn put_chunk(
@@ -2526,9 +2549,22 @@ async fn zip_download(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
     headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    // Ohne Auswahl ist es der ganze Transfer, mit Auswahl nur das Angehakte.
+    // Die Reihenfolge bleibt die des Transfers, nicht die der Klicks.
+    let wanted: Option<Vec<String>> = query
+        .get("files")
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|ids: &Vec<String>| !ids.is_empty());
     let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
-    match zip_inner(state, id, headers.clone()).await {
+    match zip_inner(state, id, headers.clone(), wanted).await {
         Ok(response) => response,
         Err(error) => error_for(error, &copy, &headers),
     }
@@ -2538,6 +2574,7 @@ async fn zip_inner(
     state: AppState,
     id: TransferId,
     headers: HeaderMap,
+    wanted: Option<Vec<String>>,
 ) -> Result<Response, ApiError> {
     let (files, transfer_name, length) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
@@ -2555,6 +2592,10 @@ async fn zip_inner(
         let files: Vec<(FileId, String, u64, u64)> = transfer
             .files()
             .iter()
+            .filter(|file| match &wanted {
+                Some(ids) => ids.iter().any(|id| id == &file.id().to_string()),
+                None => true,
+            })
             .map(|file| {
                 (
                     file.id(),
@@ -2564,6 +2605,14 @@ async fn zip_inner(
                 )
             })
             .collect();
+
+        // Eine Auswahl, die nichts trifft, ist ein Tippfehler in der URL und
+        // keine leere Datei: lieber ein Fehler als ein Archiv mit nichts drin.
+        if files.is_empty() {
+            return Err(ApiError::BadRequest(
+                "the selection matches no file in this transfer",
+            ));
+        }
 
         // Refuse before the download is counted: an archive that cannot be
         // written correctly should not cost the sender one of their downloads.

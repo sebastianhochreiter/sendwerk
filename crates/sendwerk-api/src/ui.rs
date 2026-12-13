@@ -8,9 +8,18 @@ const STYLE: &str = r##"
 .logo{height:26px;width:auto;display:block}
 .demobar{background:#0f2a24;color:#d8f0e6;font-size:13.5px;padding:9px 16px;text-align:center}
 .demobar strong{color:#7fe3bb}
-.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:10px}
-.shot{display:block;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
-.shot img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+.shots{column-count:3;column-gap:10px;margin-top:10px}
+@media(max-width:820px){.shots{column-count:2}}
+.shot{display:block;position:relative;break-inside:avoid;margin:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
+.shot img{width:100%;height:auto;display:block}
+.shot .tick{position:absolute;top:8px;left:8px;width:24px;height:24px;margin:0;appearance:none;border:1px solid #fff;border-radius:7px;background:rgba(0,0,0,.45);cursor:pointer}
+.shot .tick:checked{background:#127a52;border-color:#127a52}
+.shot .tick:checked::after{content:"\2713";color:#fff;font-size:15px;line-height:22px;display:block;text-align:center}
+.shot.picked{outline:2px solid #127a52;outline-offset:-2px}
+.group{break-inside:avoid;margin:12px 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#666}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.bar .ghost,.bar .primary{margin:0}
+.bar .picked-count{font-size:13px;color:#666}
 :root{color-scheme:light;--ink:#151a1f;--muted:#5c6673;--line:#e2e6eb;--bg:#f5f6f8;
 --card:#fff;--accent:#1f5eff;--accent-soft:#eef3ff;--danger:#b3261e;--ok:#137a3f}
 *{box-sizing:border-box}
@@ -94,7 +103,7 @@ function render() {
     const li = document.createElement("li");
     li.innerHTML = '<span class="fname"></span><span class="fsize">' + fmt(item.file.size) +
       '</span><span class="fstate"></span><button class="rm" type="button" aria-label="remove">&times;</button>';
-    li.querySelector(".fname").textContent = item.file.name;
+    li.querySelector(".fname").textContent = pathOf(item.file);
     li.querySelector(".fstate").textContent = item.label || "";
     li.querySelector(".rm").addEventListener("click", () => {
       if (item.busy) return;
@@ -109,15 +118,22 @@ function render() {
     : "";
 }
 
+// Ein Ordner kommt als webkitRelativePath ("urlaub/strand.jpg"), einzelne
+// Dateien ohne. Der Pfad ist der Name, damit Gruppen auf der Downloadseite
+// wiedererkennbar sind.
+const pathOf = (file) => file.webkitRelativePath || file.name;
+
 function add(files) {
   for (const file of files) {
-    if (picked.some((i) => i.file.name === file.name && i.file.size === file.size)) continue;
+    if (picked.some((i) => pathOf(i.file) === pathOf(file) && i.file.size === file.size)) continue;
     picked.push({ file, busy: false, label: "" });
   }
   render();
 }
 
 $("#drop").addEventListener("click", () => $("#file").click());
+$("#pickdir").addEventListener("click", (e) => { e.preventDefault(); $("#dir").click(); });
+$("#dir").addEventListener("change", (e) => add(e.target.files));
 $("#file").addEventListener("change", (e) => add(e.target.files));
 ["dragover", "dragenter"].forEach((t) => $("#drop").addEventListener(t, (e) => {
   e.preventDefault(); $("#drop").classList.add("over");
@@ -145,8 +161,8 @@ async function send(transferId, entries) {
 
   for (let index = 0; index < picked.length; index++) {
     const item = picked[index];
-    const entry = entries.find((e) => e.name === item.file.name && e.size === item.file.size) ||
-      view.files.find((f) => f.name === item.file.name);
+    const entry = entries.find((e) => e.name === pathOf(item.file) && e.size === item.file.size) ||
+      view.files.find((f) => f.name === pathOf(item.file));
     if (!entry) continue;
 
     item.busy = true;
@@ -199,9 +215,9 @@ go.addEventListener("click", async () => {
     const entries = [];
     for (const item of picked) {
       const entry = await post("rest/transfer/" + transfer.id + "/file", {
-        name: item.file.name, size: item.file.size,
+        name: pathOf(item.file), size: item.file.size,
       });
-      entries.push({ ...entry, name: item.file.name, size: item.file.size });
+      entries.push({ ...entry, name: pathOf(item.file), size: item.file.size });
     }
     remember(transfer.id, entries);
 
@@ -233,7 +249,7 @@ async function offerResume() {
     $("#resume-pick").addEventListener("change", async (event) => {
       const files = [...event.target.files];
       const matching = files.filter((file) =>
-        saved.entries.some((e) => e.name === file.name && e.size === file.size));
+        saved.entries.some((e) => e.name === pathOf(file) && e.size === file.size));
       if (!matching.length) { hint.className = "hint err"; hint.textContent = tpl("files_mismatch"); return; }
       picked = matching.map((file) => ({ file, busy: false, label: "" }));
       render();
@@ -292,6 +308,8 @@ pub struct Copy {
     pub tagline: &'static str,
     pub drop_title: &'static str,
     pub drop_hint: &'static str,
+    /// Der Weg zum Ordner-Upload, direkt unter dem Feld.
+    pub folder_hint: &'static str,
     pub days: &'static str,
     pub day: &'static str,
     pub days_plural: &'static str,
@@ -357,6 +375,7 @@ pub fn copy_for(lang: &str) -> Copy {
             tagline: "Upload, share a link, done. Files are removed when the transfer expires.",
             drop_title: "Drop files here",
             drop_hint: "or click to choose, several at once is fine",
+            folder_hint: "or take a whole folder, the structure comes along",
             days: "Valid for",
             day: "day",
             days_plural: "days",
@@ -420,6 +439,7 @@ pub fn copy_for(lang: &str) -> Copy {
             tagline: "Hochladen, Link weitergeben, fertig. Nach Ablauf werden die Dateien gelöscht.",
             drop_title: "Dateien hierher ziehen",
             drop_hint: "oder klicken zum Auswählen, mehrere Dateien auf einmal sind kein Problem",
+            folder_hint: "oder einen ganzen Ordner nehmen, die Struktur kommt mit",
             days: "Gültig für",
             day: "Tag",
             days_plural: "Tage",
@@ -617,6 +637,8 @@ pub fn upload_page(copy: &Copy) -> String {
     <strong>{drop_title}</strong><span>{drop_hint}</span>
   </div>
   <input id="file" type="file" multiple hidden>
+  <input id="dir" type="file" webkitdirectory directory multiple hidden>
+  <p class="fsize" style="margin:8px 0 0"><a href="#" id="pickdir">{folder_hint}</a></p>
   <ul class="files" id="files"></ul>
   <p class="fsize" id="summary"></p>
   <p style="margin:16px 0 0;text-align:right"><a href="my" style="margin-right:16px">Meine Transfers</a><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>
@@ -650,6 +672,7 @@ pub fn upload_page(copy: &Copy) -> String {
         tagline = copy.tagline,
         drop_title = copy.drop_title,
         drop_hint = copy.drop_hint,
+        folder_hint = copy.folder_hint,
         days_label = copy.days,
         day_options = day_options,
         limit_label = copy.limit,
@@ -738,28 +761,71 @@ pub fn download_page(
 
     // Die Galerie: was ein Browser zeigen kann, wird gezeigt. Das ist der
     // Unterschied zwischen "ZIP herunterladen und schauen" und "ansehen".
-    let pictures: String = files
+    let tiles: Vec<(Option<String>, String)> = files
         .iter()
         .filter(|file| file.is_image)
         .filter_map(|file| file.view_href.as_ref().map(|href| (file, href)))
         .map(|(file, href)| {
-            format!(
-                r##"<a class="shot" href="{href}" target="_blank" rel="noopener"><img src="{href}" alt="{alt}" loading="lazy"></a>"##,
+            // Ein Ordner im Namen wird zur Ueberschrift, damit "urlaub" und
+            // "arbeit" nicht als eine Wand aus Bildern verschwimmen.
+            let folder = file
+                .name
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_string());
+            // Die Kachel ist eine Wahl, nicht nur ein Bild: der Haken liegt auf
+            // dem Bild, der Klick aufs Bild oeffnet weiter die Vorschau.
+            let tile = format!(
+                r##"<div class="shot"><input class="tick" type="checkbox" value="{value}" aria-label="{alt}"><a href="{href}" target="_blank" rel="noopener"><img src="{href}" alt="{alt}" loading="lazy"></a></div>"##,
+                value = escape(file.href.rsplit('/').next().unwrap_or_default()),
                 href = href,
                 alt = escape(&file.name),
-            )
+            );
+            (folder, tile)
         })
         .collect();
+
+    // Die Ueberschrift erscheint einmal, dort wo der Ordner wechselt.
+    let mut pictures = String::new();
+    let mut open: Option<String> = None;
+    for (folder, tile) in tiles {
+        if folder != open {
+            if let Some(name) = &folder {
+                pictures.push_str(&format!(r##"<p class="group">{}</p>"##, escape(name)));
+            }
+            open = folder;
+        }
+        pictures.push_str(&tile);
+    }
     let gallery = if pictures.is_empty() {
         String::new()
     } else {
+        let (label, all, none, chosen, empty) = if copy.lang == "en" {
+            (
+                "Pick what you want, look at the rest",
+                "all",
+                "none",
+                "Download the selection",
+                "Nothing chosen yet.",
+            )
+        } else {
+            (
+                "Auswählen, was mit soll",
+                "alle",
+                "keine",
+                "Auswahl herunterladen",
+                "Noch nichts ausgewählt.",
+            )
+        };
         format!(
-            r##"<div class="card"><p class="meta">{label}</p><div class="shots">{pictures}</div></div>"##,
-            label = if copy.lang == "en" {
-                "In the browser before you download"
-            } else {
-                "Im Browser ansehen, bevor Sie laden"
-            },
+            r##"<div class="card"><p class="meta">{label}</p>
+<div class="bar"><button class="ghost" type="button" data-pick="all">{all}</button><button class="ghost" type="button" data-pick="none">{none}</button><span class="picked-count"></span><button class="primary" type="button" data-zip data-empty="{empty}">{chosen}</button></div>
+<div class="shots" data-zipbase="{zip}">{pictures}</div></div>"##,
+            label = label,
+            all = all,
+            none = none,
+            chosen = chosen,
+            empty = empty,
+            zip = zip_href,
             pictures = pictures,
         )
     };
@@ -797,8 +863,50 @@ pub fn download_page(
         notice = notice,
     );
 
-    shell(copy, &body, "")
+    shell(copy, &body, GALLERY_SCRIPT)
 }
+
+/// Auswahl und Vorschau brauchen ein paar Zeilen JavaScript. Sie stehen hier
+/// als Konstante ohne `format!`, weil geschweifte Klammern in JavaScript sonst
+/// maskiert werden muessten und der Code unlesbar wird.
+const GALLERY_SCRIPT: &str = r#"
+(() => {
+  const box = document.querySelector('.shots[data-zipbase]');
+  if (!box) return;
+  const card = box.closest('.card');
+  const counter = card.querySelector('.picked-count');
+  const sync = () => {
+    const tiles = [...box.querySelectorAll('.shot')];
+    tiles.forEach((tile) => {
+      const tick = tile.querySelector('.tick');
+      tile.classList.toggle('picked', !!(tick && tick.checked));
+    });
+    const picked = tiles.filter((t) => t.querySelector('.tick')?.checked).length;
+    counter.textContent = picked ? picked + ' / ' + tiles.length : '';
+    return picked;
+  };
+  box.addEventListener('change', (event) => {
+    if (event.target.classList.contains('tick')) sync();
+  });
+  card.querySelectorAll('[data-pick]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const on = button.dataset.pick === 'all';
+      box.querySelectorAll('.tick').forEach((tick) => { tick.checked = on; });
+      sync();
+    });
+  });
+  const go = card.querySelector('[data-zip]');
+  if (go) go.addEventListener('click', () => {
+    const ticks = [...box.querySelectorAll('.tick')];
+    const ids = ticks.filter((t) => t.checked).map((t) => t.value);
+    if (!ids.length) { alert(go.dataset.empty); return; }
+    location.href = ids.length === ticks.length
+      ? box.dataset.zipbase
+      : box.dataset.zipbase + '?files=' + encodeURIComponent(ids.join(','));
+  });
+  sync();
+})();
+"#;
 
 pub fn login_page(copy: &Copy) -> String {
     let body = format!(
