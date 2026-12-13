@@ -307,10 +307,17 @@ async fn transfer_page(
     let files: Vec<ui::DownloadFile> = transfer
         .files()
         .iter()
-        .map(|file| ui::DownloadFile {
-            name: file.name().to_string(),
-            size_label: human_size(file.size()),
-            href: format!("{}/download/{id}/{}", prefix_of(&headers), file.id()),
+        .map(|file| {
+            let kind = content_type_for(file.name());
+            let showable = kind != "application/octet-stream";
+            ui::DownloadFile {
+                name: file.name().to_string(),
+                size_label: human_size(file.size()),
+                href: format!("{}/download/{id}/{}", prefix_of(&headers), file.id()),
+                view_href: showable
+                    .then(|| format!("{}/t/{id}/view/{}", prefix_of(&headers), file.id())),
+                is_image: kind.starts_with("image/") && kind != "image/svg+xml",
+            }
         })
         .collect();
 
@@ -1410,6 +1417,7 @@ pub fn router(state: AppState) -> Router {
         .route("/t/{id}/", get(transfer_page))
         .route("/t/{id}/zip", get(zip_download))
         .route("/t/{id}/unlock", post(unlock_transfer))
+        .route("/t/{id}/view/{file_id}", get(view_file))
         .route("/login", get(login_page))
         .route("/register", get(register_page))
         .route("/auth/login", post(login_submit))
@@ -1946,6 +1954,26 @@ async fn download(
     Path((id, file_id)): Path<(TransferId, FileId)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    serve_file(state, id, file_id, headers, true).await
+}
+
+/// GET /t/{id}/view/{file_id}: ansehen statt herunterladen. Zaehlt nicht als
+/// Download, sonst waere ein Blick auf ein Foto ein verbrauchter Download.
+async fn view_file(
+    State(state): State<AppState>,
+    Path((id, file_id)): Path<(TransferId, FileId)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    serve_file(state, id, file_id, headers, false).await
+}
+
+async fn serve_file(
+    state: AppState,
+    id: TransferId,
+    file_id: FileId,
+    headers: HeaderMap,
+    count: bool,
+) -> Result<Response, ApiError> {
     let (size, name, chunk_size) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         if !share_unlocked(&headers, &transfer) {
@@ -1994,7 +2022,7 @@ async fn download(
         bytes
     };
 
-    {
+    if count {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);
@@ -2066,37 +2094,92 @@ async fn download(
         }
     };
 
-    if let Ok(Some(transfer)) = state.transfers.get(id)
+    // Ein Ereignis je Download, damit die eigene Seite die Historie zeigen kann.
+    // Die Mail dagegen geht genau einmal raus, beim ersten Download, im Block
+    // oben: eine Mail pro Download ist Spam, keine Mail ist schlimmer.
+    if count
+        && let Ok(Some(transfer)) = state.transfers.get(id)
         && let Some(owner) = transfer.owner().map(str::to_string)
     {
         let _ = state.db.record_event("transfer.downloaded", &name, &owner);
-        if let (Some(mailer), Ok(Some(user))) = (state.mailer.clone(), state.db.user_by_id(&owner))
-        {
-            let link = mailer.link(&transfer);
-            let file_name = name.clone();
-            let to = user.email.clone();
-            tokio::spawn(async move {
-                let text = format!(
-                    "Guten Tag\n\njemand hat \"{file_name}\" aus Ihrem Transfer heruntergeladen.\n\nDer Transfer: {link}\n"
-                );
-                if let Err(error) =
-                    mail::send_notice(&mailer, &to, "Ihre Datei wurde heruntergeladen", &text).await
-                {
-                    tracing::warn!(%error, "download notice failed");
-                }
-            });
-        }
     }
 
     let length = range.map_or(size, ByteRange::len);
-    Ok(attachment_with_range(
-        axum::body::Body::from_stream(body),
-        &name,
-        "application/octet-stream",
-        length,
-        range,
-        size,
-    ))
+    let stream = axum::body::Body::from_stream(body);
+    Ok(if count {
+        attachment_with_range(
+            stream,
+            &name,
+            "application/octet-stream",
+            length,
+            range,
+            size,
+        )
+    } else {
+        inline_with_range(stream, &name, content_type_for(&name), length, range, size)
+    })
+}
+
+/// Was ein Browser anzeigen kann, ohne dass es heruntergeladen wird.
+fn content_type_for(name: &str) -> &'static str {
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+    {
+        Some(ext) => match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "mp4" | "m4v" => "video/mp4",
+            "webm" => "video/webm",
+            "mp3" => "audio/mpeg",
+            "m4a" => "audio/mp4",
+            "ogg" => "audio/ogg",
+            "txt" | "md" | "csv" | "log" | "json" | "xml" => "text/plain; charset=utf-8",
+            _ => "application/octet-stream",
+        },
+        None => "application/octet-stream",
+    }
+}
+
+fn inline_with_range(
+    body: axum::body::Body,
+    name: &str,
+    content_type: &'static str,
+    length: u64,
+    range: Option<ByteRange>,
+    total: u64,
+) -> Response {
+    let safe = name.replace(['"', '\r', '\n'], "");
+    let mut response = body.into_response();
+    let headers = response.headers_mut();
+    if let Ok(value) = content_type.parse() {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = format!("inline; filename=\"{safe}\"").parse() {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    if let Ok(value) = length.to_string().parse() {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Some(range) = range {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        let value: Result<HeaderValue, _> =
+            format!("bytes {}-{}/{total}", range.start, range.end).parse();
+        if let Ok(value) = value {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+    }
+    response
 }
 
 /// The response for a file, whole or as one range. `Accept-Ranges` is what tells

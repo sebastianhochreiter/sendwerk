@@ -5,6 +5,9 @@
 //! files, progress and a link. The recipient sees files, sizes and a button.
 
 const STYLE: &str = r##"
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:10px}
+.shot{display:block;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
+.shot img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
 :root{color-scheme:light;--ink:#151a1f;--muted:#5c6673;--line:#e2e6eb;--bg:#f5f6f8;
 --card:#fff;--accent:#1f5eff;--accent-soft:#eef3ff;--danger:#b3261e;--ok:#137a3f}
 *{box-sizing:border-box}
@@ -620,6 +623,10 @@ pub struct DownloadFile {
     pub name: String,
     pub size_label: String,
     pub href: String,
+    /// Where to look at the file in the browser, for kinds a browser can show.
+    pub view_href: Option<String>,
+    /// Images become a thumbnail, everything else becomes a link.
+    pub is_image: bool,
 }
 
 pub fn download_page(
@@ -634,16 +641,52 @@ pub fn download_page(
     let rows: String = files
         .iter()
         .map(|file| {
+            let look = match &file.view_href {
+                Some(href) => format!(
+                    r##"<a href="{href}" target="_blank" rel="noopener">{label}</a>"##,
+                    label = if copy.lang == "en" { "look" } else { "ansehen" }
+                ),
+                None => String::new(),
+            };
             format!(
                 r##"<div class="dl"><span class="fname">{name}</span><span class="fsize">{size}</span>
-<a href="{href}" download>{download}</a></div>"##,
+{look}<a href="{href}" download>{download}</a></div>"##,
                 name = escape(&file.name),
                 size = escape(&file.size_label),
                 href = file.href,
+                look = look,
                 download = copy.download,
             )
         })
         .collect();
+
+    // Die Galerie: was ein Browser zeigen kann, wird gezeigt. Das ist der
+    // Unterschied zwischen "ZIP herunterladen und schauen" und "ansehen".
+    let pictures: String = files
+        .iter()
+        .filter(|file| file.is_image)
+        .filter_map(|file| file.view_href.as_ref().map(|href| (file, href)))
+        .map(|(file, href)| {
+            format!(
+                r##"<a class="shot" href="{href}" target="_blank" rel="noopener"><img src="{href}" alt="{alt}" loading="lazy"></a>"##,
+                href = href,
+                alt = escape(&file.name),
+            )
+        })
+        .collect();
+    let gallery = if pictures.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r##"<div class="card"><p class="meta">{label}</p><div class="shots">{pictures}</div></div>"##,
+            label = if copy.lang == "en" {
+                "In the browser before you download"
+            } else {
+                "Im Browser ansehen, bevor Sie laden"
+            },
+            pictures = pictures,
+        )
+    };
 
     let notice = notice
         .map(|text| format!(r##"<p class="hint err">{}</p>"##, escape(text)))
@@ -662,6 +705,7 @@ pub fn download_page(
     let body = format!(
         r##"<h1>{title}</h1>
 <p class="lead">{lead}</p>
+{gallery}
 <div class="card">
   {rows}
   {zip}
@@ -670,6 +714,7 @@ pub fn download_page(
 </div>"##,
         title = escape(title),
         lead = escape(lead),
+        gallery = gallery,
         rows = rows,
         zip = zip,
         meta = escape(meta),
