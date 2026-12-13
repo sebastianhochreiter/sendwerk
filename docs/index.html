@@ -100,6 +100,8 @@
   /* Ein Vergleich muss scrollen duerfen, aber nur in seinem eigenen Kasten.
      Vorher wuchs die Tabelle aus dem Layout und schob die ganze Seite nach
      rechts, auf dem Telefon um 245 px. */
+  .top-actions a.demo{background:#127a52;color:#fff;border:1px solid #0f6a47;padding:9px 14px;border-radius:999px;font-weight:600;text-decoration:none;font-size:14px;white-space:nowrap}
+  .top-actions a.demo:hover{background:#0f6a47}
   .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;max-width:100%;min-width:0}
   html,body{overflow-x:clip}
   code{overflow-wrap:anywhere}
@@ -233,6 +235,7 @@
       <div class="top-actions">
         <a class="lang" href="de/" hreflang="de" lang="de">DE</a>
         <a class="line" href="#install">Install</a>
+        <a class="demo" href="https://files.sebastianhochreiter.at/sendwerk-demo/">Live demo</a>
         <a class="line" href="#comparison">Comparison</a>
         <a class="solid" href="#newsletter">Newsletter</a>
       </div>
@@ -275,6 +278,15 @@
       <span class="chip">AGPL-3.0, <a href="https://github.com/sebastianhochreiter/sendwerk" style="color:inherit;text-decoration:underline">source on GitHub</a></span>
       <span>File transfer for operators, not for ad networks</span>
     </div>
+  </div>
+</section>
+
+<section class="install" id="demo" style="border-top:0">
+  <div class="wrap">
+    <h2>Open it and click through</h2>
+    <p class="sub">A running instance with nothing to install: upload a file, set a password, send it, look at the gallery, open the archive. Nothing is mailed and nothing is kept.</p>
+    <p style="margin:0 0 8px"><a class="solid" style="display:inline-block;padding:13px 20px;border-radius:10px;background:#127a52;color:#fff;text-decoration:none;font-weight:600" href="https://files.sebastianhochreiter.at/sendwerk-demo/">Open the live demo</a></p>
+    <p class="more" style="color:#556;font-size:14px">No account. At most 25 MB per transfer and three files. Everything is deleted within the hour. Mails are off on purpose, so a demo can never be a relay.</p>
   </div>
 </section>
 
