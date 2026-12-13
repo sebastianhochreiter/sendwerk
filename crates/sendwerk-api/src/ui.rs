@@ -6,6 +6,8 @@
 
 const STYLE: &str = r##"
 .logo{height:26px;width:auto;display:block}
+.demobar{background:#0f2a24;color:#d8f0e6;font-size:13.5px;padding:9px 16px;text-align:center}
+.demobar strong{color:#7fe3bb}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:10px}
 .shot{display:block;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
 .shot img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
@@ -495,6 +497,17 @@ fn brand() -> &'static Brand {
     })
 }
 
+/// Ist diese Instanz eine Demo? Dann sagt die Seite das, statt es zu verstecken.
+fn demo_mode() -> bool {
+    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| {
+        matches!(
+            std::env::var("SENDWERK_DEMO").as_deref(),
+            Ok("1" | "true" | "yes")
+        )
+    })
+}
+
 fn shell(copy: &Copy, body: &str, script: &str) -> String {
     let brand = brand();
     let style = format!("{STYLE}\n:root{{--accent:{}}}\n", brand.color);
@@ -506,6 +519,15 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         .footer
         .as_deref()
         .map_or_else(|| copy.footer.to_string(), str::to_string);
+    let demo = if demo_mode() {
+        if copy.lang == "en" {
+            r##"<div class="demobar"><strong>Demo.</strong> Nothing leaves this instance, and everything is deleted within the hour. Files are capped, so a big transfer is refused on purpose.</div>"##
+        } else {
+            r##"<div class="demobar"><strong>Demo.</strong> Nichts verlässt diese Instanz, und alles wird innerhalb einer Stunde gelöscht. Dateien sind begrenzt, ein großer Transfer wird absichtlich abgelehnt.</div>"##
+        }
+    } else {
+        ""
+    };
     format!(
         r##"<!doctype html>
 <html lang="{lang}">
@@ -517,6 +539,7 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 <style>{style}</style>
 </head>
 <body>
+{demo}
 <header class="top"><div class="wrap"><div class="brand">{mark}{name}
 <span class="lang"><a href="?lang=de"{de}>DE</a><a href="?lang=en"{en}>EN</a></span></div></div></header>
 <main><div class="wrap">{body}</div></main>
@@ -528,6 +551,7 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         title = copy.title,
         name = escape(&brand.name),
         mark = mark,
+        demo = demo,
         style = style,
         body = body,
         footer = escape(&footer),

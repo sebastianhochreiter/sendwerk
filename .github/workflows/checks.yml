@@ -82,6 +82,23 @@ jobs:
           kill "$pid" 2>/dev/null || true
           test "$ok" = 1
 
+  # `rust-version = "1.89"` ist ein Versprechen an alle, die aus der
+  # Distributionstoolchain bauen statt mit rustup. Nichts hat es geprüft, also
+  # konnte es still verrotten. Dieser Job ist der kleinste, der es ehrlich hält.
+  # Gebaut und ausgeliefert wird trotzdem mit der aktuellen Version; das ist der
+  # Unterschied zwischen "laeuft damit" und "braucht mindestens das".
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.89.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: it still builds with the version we promise
+        run: cargo check --workspace --all-targets
+
   # Die Durchläufe, die eine Einheitstest nicht abdeckt: echter HTTP-Verkehr,
   # echte RSA-Signaturen gegen einen Anbieter, echte EICAR-Datei gegen einen
   # falschen clamd, echte Chunks. Jeder einzelne davon hat schon einen Fehler

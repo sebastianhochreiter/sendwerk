@@ -72,6 +72,12 @@ pub struct AppState {
     login_limit: Arc<auth::LoginLimiter>,
     /// Deckel fuer oeffentliche Anfragen: Gesamtkontingent und Drossel je Netzbereich.
     request_cap: u64,
+    /// Limits that apply to this instance, not to an account: a demo has no
+    /// accounts, and an open door still needs a maximum.
+    max_files: usize,
+    max_transfer_bytes: u64,
+    /// Demo mode: one day, no mail, everything is temporary and says so.
+    demo: bool,
     upload_limit: Arc<requests::UploadLimiter>,
 }
 
@@ -84,13 +90,19 @@ impl AppState {
         mailer: Option<mail::MailerConfig>,
         auth_required: bool,
     ) -> Self {
+        let demo_mode = || {
+            matches!(
+                std::env::var("SENDWERK_DEMO").as_deref(),
+                Ok("1" | "true" | "yes")
+            )
+        };
         Self {
             transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
             db,
             store,
             access_code,
             chunk_size,
-            mailer,
+            mailer: if demo_mode() { None } else { mailer },
             scanner: scan::from_env(),
             auth_required,
             oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
@@ -101,6 +113,18 @@ impl AppState {
                 .trim_end_matches('/')
                 .to_string(),
             login_limit: Arc::new(auth::LoginLimiter::new()),
+            max_files: std::env::var("SENDWERK_MAX_FILES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
+            max_transfer_bytes: std::env::var("SENDWERK_MAX_TRANSFER_BYTES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
+            demo: matches!(
+                std::env::var("SENDWERK_DEMO").as_deref(),
+                Ok("1" | "true" | "yes")
+            ),
             request_cap: std::env::var("SENDWERK_REQUEST_MAX_BYTES")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
@@ -1534,6 +1558,10 @@ enum ApiError {
     Infected(String),
     #[error("the scanner is not reachable, so this upload was not taken: {0}")]
     ScanUnavailable(String),
+    #[error("this instance takes at most {0} files per transfer")]
+    TooManyFiles(usize),
+    #[error("this instance takes at most {limit} bytes per transfer, this one is {wanted}")]
+    TransferTooLarge { limit: u64, wanted: u64 },
     #[error("not allowed")]
     Forbidden,
     #[error("storage quota exceeded")]
@@ -1582,6 +1610,10 @@ impl IntoResponse for ApiError {
             Self::Locked => (StatusCode::UNAUTHORIZED, "link_locked"),
             Self::Infected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "infected"),
             Self::ScanUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "scan_unavailable"),
+            Self::TooManyFiles(_) => (StatusCode::UNPROCESSABLE_ENTITY, "too_many_files"),
+            Self::TransferTooLarge { .. } => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "transfer_too_large")
+            }
             Self::Forbidden => (StatusCode::FORBIDDEN, "not_allowed"),
             Self::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             Self::ArchiveTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "archive_too_large"),
@@ -1759,9 +1791,12 @@ async fn create_transfer(
     }
     let validity = match body.validity_days {
         Some(days) => match u8::try_from(days) {
-            Ok(days) => Validity::new(days)?,
+            // In der Demo gibt es keine langen Fristen: was hier liegt, ist zum
+            // Anschauen da und wird ohnehin regelmaessig geloescht.
+            Ok(days) => Validity::new(if state.demo { days.min(1) } else { days })?,
             Err(_) => return Err(ApiError::InvalidValidity(u8::MAX)),
         },
+        None if state.demo => Validity::new(1)?,
         None => Validity::default(),
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
@@ -1858,6 +1893,24 @@ async fn add_file(
             return Err(ApiError::QuotaExceeded);
         }
     }
+    if state.max_files > 0 && transfer.files().len() >= state.max_files {
+        return Err(ApiError::TooManyFiles(state.max_files));
+    }
+    if state.max_transfer_bytes > 0 {
+        let wanted: u64 = transfer
+            .files()
+            .iter()
+            .map(sendwerk_core::FileEntry::size)
+            .sum::<u64>()
+            .saturating_add(body.size);
+        if wanted > state.max_transfer_bytes {
+            return Err(ApiError::TransferTooLarge {
+                limit: state.max_transfer_bytes,
+                wanted,
+            });
+        }
+    }
+
     let file_id = transfer.add_file(body.name, body.size, chunk_size)?;
     state.transfers.update(&transfer)?;
     let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
