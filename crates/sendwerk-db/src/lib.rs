@@ -88,6 +88,8 @@ struct Row {
     #[serde(default)]
     lang: Option<String>,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
     password_hash: Option<String>,
     #[serde(default)]
     notified_download: bool,
@@ -117,6 +119,7 @@ impl Row {
             recipients: transfer.recipients().to_vec(),
             owner: transfer.owner().map(str::to_string),
             lang: transfer.lang().map(str::to_string),
+            description: transfer.description().map(str::to_string),
             password_hash: transfer.password_hash().map(str::to_string),
             notified_download: transfer.notified_download(),
             last_download_at: transfer
@@ -183,6 +186,7 @@ impl Row {
             self.recipients,
             self.owner,
             self.lang,
+            self.description,
             self.password_hash,
             self.notified_download,
             self.last_download_at

@@ -239,6 +239,8 @@ pub struct Transfer {
     recipients: Vec<String>,
     owner: Option<String>,
     lang: Option<String>,
+    /// A line the sender writes for the recipient, shown above the files.
+    description: Option<String>,
     /// Argon2 hash of the password for the share link, empty when there is none.
     password_hash: Option<String>,
     /// Set once the owner was told that the first download happened.
@@ -260,6 +262,7 @@ impl Transfer {
             recipients: Vec::new(),
             owner: None,
             lang: None,
+            description: None,
             password_hash: None,
             notified_download: false,
             last_download_at: None,
@@ -280,6 +283,7 @@ impl Transfer {
         recipients: Vec<String>,
         owner: Option<String>,
         lang: Option<String>,
+        description: Option<String>,
         password_hash: Option<String>,
         notified_download: bool,
         last_download_at: Option<OffsetDateTime>,
@@ -295,10 +299,22 @@ impl Transfer {
             recipients,
             owner,
             lang,
+            description,
             password_hash,
             notified_download,
             last_download_at,
         }
+    }
+
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn set_description(&mut self, text: Option<String>) {
+        self.description = text
+            .map(|text| text.trim().chars().take(400).collect::<String>())
+            .filter(|text| !text.is_empty());
     }
 
     /// The hash of the password that protects the link, if there is one.

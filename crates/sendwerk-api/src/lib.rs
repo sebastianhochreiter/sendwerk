@@ -36,6 +36,7 @@ use time::OffsetDateTime;
 mod auth;
 mod mail;
 mod requests;
+mod scan;
 mod sweep;
 mod ui;
 mod zip;
@@ -48,6 +49,8 @@ pub struct AppState {
     access_code: Option<String>,
     chunk_size: u64,
     mailer: Option<mail::MailerConfig>,
+    /// Address of a clamd, when the instance was told to scan uploads.
+    scanner: Option<String>,
     auth_required: bool,
     oidc: bool,
     saml: bool,
@@ -85,6 +88,7 @@ impl AppState {
             access_code,
             chunk_size,
             mailer,
+            scanner: scan::from_env(),
             auth_required,
             oidc: std::env::var("SENDWERK_OIDC_ISSUER").is_ok(),
             saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
@@ -301,9 +305,16 @@ async fn transfer_page(
     let now = OffsetDateTime::now_utc();
     let expired = matches!(transfer.state(), sendwerk_core::TransferState::Expired)
         || now >= transfer.expires_at();
+    let closed = matches!(transfer.state(), sendwerk_core::TransferState::Closed);
     let limit_reached = !transfer.policy().allows(transfer.downloads())
-        || !matches!(transfer.state(), sendwerk_core::TransferState::Available);
+        || (!closed && !matches!(transfer.state(), sendwerk_core::TransferState::Available));
 
+    let lead = transfer
+        .description()
+        .map_or_else(|| copy.download_lead.to_string(), str::to_string);
+
+    // Ein geschlossener Link zeigt keine Dateien: sonst stuende eine Liste da,
+    // die kein Download mehr bedient.
     let files: Vec<ui::DownloadFile> = transfer
         .files()
         .iter()
@@ -319,6 +330,7 @@ async fn transfer_page(
                 is_image: kind.starts_with("image/") && kind != "image/svg+xml",
             }
         })
+        .filter(|_| !closed)
         .collect();
 
     let expires = transfer.expires_at();
@@ -351,7 +363,9 @@ async fn transfer_page(
         copy.valid_until, date, copy.downloads, downloads
     );
 
-    let notice = if expired {
+    let notice = if closed {
+        Some(copy.popup_closed)
+    } else if expired {
         Some(copy.popup_expired)
     } else if limit_reached {
         Some(copy.popup_limit)
@@ -362,7 +376,7 @@ async fn transfer_page(
     let page = ui::download_page(
         &copy,
         copy.download_title,
-        copy.download_lead,
+        &lead,
         &files,
         &format!("{}/t/{id}/zip", prefix_of(&headers)),
         &meta,
@@ -1474,6 +1488,10 @@ enum ApiError {
     Unauthorized,
     #[error("this link is protected, ask the sender for the password")]
     Locked,
+    #[error("the scanner found {0}, so this upload was not taken")]
+    Infected(String),
+    #[error("the scanner is not reachable, so this upload was not taken: {0}")]
+    ScanUnavailable(String),
     #[error("not allowed")]
     Forbidden,
     #[error("storage quota exceeded")]
@@ -1520,6 +1538,8 @@ impl IntoResponse for ApiError {
             Self::TransferNotFound => (StatusCode::NOT_FOUND, "transfer_not_found"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required"),
             Self::Locked => (StatusCode::UNAUTHORIZED, "link_locked"),
+            Self::Infected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "infected"),
+            Self::ScanUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "scan_unavailable"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "not_allowed"),
             Self::QuotaExceeded => (StatusCode::PAYLOAD_TOO_LARGE, "quota_exceeded"),
             Self::ArchiveTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "archive_too_large"),
@@ -1620,6 +1640,8 @@ struct CreateTransfer {
     lang: Option<String>,
     /// Optional. With a password the link alone is not enough.
     password: Option<String>,
+    /// Optional. One line for the recipient, shown above the files.
+    description: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1703,6 +1725,7 @@ async fn create_transfer(
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
     let mut transfer = Transfer::new(validity, policy);
     transfer.set_recipients(body.recipients)?;
+    transfer.set_description(body.description.clone());
     if let Some(lang) = body.lang.as_deref() {
         transfer.set_lang(lang);
     }
@@ -1832,6 +1855,27 @@ async fn complete(
 
     match transfer.complete() {
         Ok(()) => {
+            // Vor dem Link wird geprueft, nicht danach: was schon als krank
+            // bekannt ist, geht nicht raus.
+            if let Some(scanner) = state.scanner.clone() {
+                match scan::scan_transfer(&scanner, &state.store, &transfer).await {
+                    Ok(scan::Verdict::Clean) => {}
+                    Ok(scan::Verdict::Infected(what)) => {
+                        tracing::warn!(%what, "upload refused by the scanner");
+                        transfer.close();
+                        state.transfers.update(&transfer)?;
+                        return Err(ApiError::Infected(what));
+                    }
+                    Err(error) => {
+                        // Ein nicht erreichbarer Scanner darf keinen Upload
+                        // stillschweigend durchlassen.
+                        tracing::warn!(%error, "the scanner failed, refusing the upload");
+                        transfer.close();
+                        state.transfers.update(&transfer)?;
+                        return Err(ApiError::ScanUnavailable(error.to_string()));
+                    }
+                }
+            }
             state.transfers.update(&transfer)?;
 
             if let Some(mailer) = state.mailer.clone() {
@@ -1978,6 +2022,11 @@ async fn serve_file(
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         if !share_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
+        }
+        if !matches!(transfer.state(), sendwerk_core::TransferState::Available) {
+            return Err(ApiError::Transfer(
+                sendwerk_core::TransferError::NotAvailable,
+            ));
         }
         transfer.expire_if_due(OffsetDateTime::now_utc());
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
@@ -2253,6 +2302,11 @@ async fn zip_download(
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         if !share_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
+        }
+        if !matches!(transfer.state(), sendwerk_core::TransferState::Available) {
+            return Err(ApiError::Transfer(
+                sendwerk_core::TransferError::NotAvailable,
+            ));
         }
         let now = OffsetDateTime::now_utc();
         transfer.expire_if_due(now);

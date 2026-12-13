@@ -38,13 +38,26 @@ Working today, on a test instance, not version 1.0:
 - German and English interface, newsletter signup with double opt-in
 - AGPL-3.0-or-later, one commercial licence alongside
 
+A link can also be more than a link:
+
+- a password in front of it (Argon2; the cookie opens that one link only)
+- a line of text from the sender, shown above the files
+- a gallery: pictures as a grid, and everything a browser can show as a look
+  before the download. A look is not a download and does not move the counter.
+- a mail to the sender on the first download, once, with the file names and how
+  many of the allowed downloads are used
+- a virus scan before the link exists: point `SENDWERK_CLAMAV_ADDR` at a clamd,
+  every completed upload is scanned, a hit closes the transfer. The protocol is
+  spoken directly, so there is no C library and no daemon in the image.
+- the name, colour, logo and footer of your own brand, in four variables.
+
 Not there yet, and not pretending to be:
 
 - SAML and OIDC. The login page shows the buttons as soon as
   `SENDWERK_OIDC_ISSUER` or `SENDWERK_SAML_IDP_METADATA` is set, and both answer
   501 with an explanation. The flows themselves are the next piece of work.
-- client side encryption, guest vouchers, multi tenancy
-- packages. No Debian package, no container image yet: build the binary.
+- client side encryption, guest vouchers, multi tenancy, deduplication
+- packages beyond the container image and the one-line installer
 
 ## Asking for files
 

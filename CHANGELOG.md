@@ -3,6 +3,38 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.4.0
+
+Four things the paid plans of the others are built on, built so that they do not
+cost a database, a daemon or a byte of memory per file.
+
+### Added
+
+- a link can carry a password. Argon2, and the cookie that unlocks it is derived
+  from the transfer id and the hash, so it opens that one link and nothing else.
+  It guards the page, the download and the archive, not just the page.
+- the sender hears once, on the first download: which files, when, and how many
+  of the allowed downloads are used. Marked on the transfer, so there is no mail
+  per download and none missing.
+- the share page shows the files before anyone downloads them: pictures as a
+  grid, everything a browser can display with a look link, video and audio with
+  range support. A look is not a download and does not move the counter.
+- virus scanning: `SENDWERK_CLAMAV_ADDR` points at any clamd, uploads are
+  scanned when they are completed, a hit closes the transfer instead of handing
+  it out. The ClamAV protocol is spoken directly (`zINSTREAM`), so there is no C
+  library and no daemon inside the image. An unreachable scanner refuses the
+  upload rather than silently letting it through.
+- branding in three variables: `SENDWERK_BRAND_NAME`, `SENDWERK_BRAND_COLOR`,
+  `SENDWERK_BRAND_LOGO`, `SENDWERK_BRAND_FOOTER`. And a line per transfer
+  (`description`) that the sender writes for the recipient.
+
+### Fixed
+
+- the mail per download is gone. It went out for every single download, which is
+  exactly the spam nobody wants.
+- a closed transfer no longer lists its files: the page says the sender closed
+  the link, and the download, the archive and the preview refuse.
+
 ## 0.3.1
 
 ### Changed

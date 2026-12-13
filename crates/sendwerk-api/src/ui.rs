@@ -5,6 +5,7 @@
 //! files, progress and a link. The recipient sees files, sizes and a button.
 
 const STYLE: &str = r##"
+.logo{height:26px;width:auto;display:block}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:10px}
 .shot{display:block;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
 .shot img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
@@ -305,6 +306,7 @@ pub struct Copy {
     pub downloads: &'static str,
     pub popup_expired: &'static str,
     pub popup_limit: &'static str,
+    pub popup_closed: &'static str,
     pub popup_missing: &'static str,
     pub access_hint: &'static str,
     pub access_label: &'static str,
@@ -367,6 +369,7 @@ pub fn copy_for(lang: &str) -> Copy {
             downloads: "Downloads",
             popup_expired: "This transfer has expired and its files have been deleted.",
             popup_limit: "The download limit for this transfer has been reached.",
+            popup_closed: "The sender closed this link. Nothing is left to download.",
             popup_missing: "This transfer does not exist.",
             access_hint: "This instance needs an access code.",
             access_label: "Access code",
@@ -427,6 +430,7 @@ pub fn copy_for(lang: &str) -> Copy {
             downloads: "Downloads",
             popup_expired: "Dieser Transfer ist abgelaufen, die Dateien wurden gelöscht.",
             popup_limit: "Das Download-Limit dieses Transfers ist erreicht.",
+            popup_closed: "Der Absender hat diesen Link geschlossen. Es gibt nichts mehr zu laden.",
             popup_missing: "Diesen Transfer gibt es nicht.",
             access_hint: "Diese Instanz ist zugangsbeschränkt.",
             access_label: "Zugangscode",
@@ -464,7 +468,44 @@ pub fn copy_for(lang: &str) -> Copy {
     }
 }
 
+/// Wie die Instanz heisst und aussieht. Aus der Umgebung, einmal gelesen: eine
+/// Agentur setzt drei Variablen und muss nichts hochladen, um ihre Marke zu sehen.
+struct Brand {
+    name: String,
+    color: String,
+    logo: Option<String>,
+    footer: Option<String>,
+}
+
+fn brand() -> &'static Brand {
+    static BRAND: std::sync::OnceLock<Brand> = std::sync::OnceLock::new();
+    BRAND.get_or_init(|| {
+        let env = |key: &str| {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Brand {
+            name: env("SENDWERK_BRAND_NAME").unwrap_or_else(|| "Sendwerk".to_string()),
+            color: env("SENDWERK_BRAND_COLOR").unwrap_or_else(|| "#1f5eff".to_string()),
+            logo: env("SENDWERK_BRAND_LOGO"),
+            footer: env("SENDWERK_BRAND_FOOTER"),
+        }
+    })
+}
+
 fn shell(copy: &Copy, body: &str, script: &str) -> String {
+    let brand = brand();
+    let style = format!("{STYLE}\n:root{{--accent:{}}}\n", brand.color);
+    let mark = match &brand.logo {
+        Some(url) => format!(r##"<img class="logo" src="{}" alt="">"##, escape(url)),
+        None => r##"<span class="mark">S</span>"##.to_string(),
+    };
+    let footer = brand
+        .footer
+        .as_deref()
+        .map_or_else(|| copy.footer.to_string(), str::to_string);
     format!(
         r##"<!doctype html>
 <html lang="{lang}">
@@ -472,11 +513,11 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>{title} · Sendwerk</title>
+<title>{title} · {name}</title>
 <style>{style}</style>
 </head>
 <body>
-<header class="top"><div class="wrap"><div class="brand"><span class="mark">S</span>Sendwerk
+<header class="top"><div class="wrap"><div class="brand">{mark}{name}
 <span class="lang"><a href="?lang=de"{de}>DE</a><a href="?lang=en"{en}>EN</a></span></div></div></header>
 <main><div class="wrap">{body}</div></main>
 <footer><div class="wrap">{footer}</div></footer>
@@ -485,9 +526,11 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 </html>"##,
         lang = copy.lang,
         title = copy.title,
-        style = STYLE,
+        name = escape(&brand.name),
+        mark = mark,
+        style = style,
         body = body,
-        footer = copy.footer,
+        footer = escape(&footer),
         script = script,
         de = if copy.lang == "de" {
             r##" aria-current="true""##
