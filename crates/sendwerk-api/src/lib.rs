@@ -1602,9 +1602,15 @@ impl From<ValidityError> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, code) = match &self {
+impl ApiError {
+    /// Derselbe Code, den die JSON-Antwort traegt, fuer die HTML-Seite.
+    fn status(&self) -> StatusCode {
+        let (status, _) = self.parts();
+        status
+    }
+
+    fn parts(&self) -> (StatusCode, &'static str) {
+        match self {
             Self::TransferNotFound => (StatusCode::NOT_FOUND, "transfer_not_found"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required"),
             Self::Locked => (StatusCode::UNAUTHORIZED, "link_locked"),
@@ -1662,7 +1668,13 @@ impl IntoResponse for ApiError {
             Self::Store(StoreError::NotFound { .. }) => (StatusCode::GONE, "chunks_gone"),
             Self::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
             Self::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "database_error"),
-        };
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = self.parts();
 
         let body = match &self {
             Self::Incomplete { pending } => json!({
@@ -2110,8 +2122,39 @@ async fn download(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(TransferId, FileId)>,
     headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    serve_file(state, id, file_id, headers, true).await
+) -> Response {
+    let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    match serve_file(state, id, file_id, headers.clone(), true).await {
+        Ok(response) => response,
+        Err(error) => error_for(error, &copy, &headers),
+    }
+}
+
+/// Ein Browser, der auf einen Link klickt, will eine Seite sehen, kein JSON.
+/// Vorher stand nach dem erreichten Downloadlimit ein roher JSON-Rumpf im
+/// Fenster, waehrend dieselbe Lage auf der Seite als Satz stand.
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|accept| accept.contains("text/html") || accept.contains("*/*"))
+}
+
+fn error_for(error: ApiError, copy: &ui::Copy, headers: &HeaderMap) -> Response {
+    if !wants_html(headers) {
+        return error.into_response();
+    }
+    let text = match &error {
+        ApiError::Locked => copy.popup_locked,
+        ApiError::Transfer(sendwerk_core::TransferError::DownloadLimitReached) => copy.popup_limit,
+        ApiError::Transfer(sendwerk_core::TransferError::Expired) => copy.popup_expired,
+        ApiError::Transfer(sendwerk_core::TransferError::NotAvailable) => copy.popup_closed,
+        ApiError::TransferNotFound => copy.popup_missing,
+        _ => copy.popup_failed,
+    };
+    let mut response = html(ui::error_page(copy, copy.download_title, text));
+    *response.status_mut() = error.status();
+    response
 }
 
 /// GET /t/{id}/view/{file_id}: ansehen statt herunterladen. Zaehlt nicht als
@@ -2120,8 +2163,12 @@ async fn view_file(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(TransferId, FileId)>,
     headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    serve_file(state, id, file_id, headers, false).await
+) -> Response {
+    let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    match serve_file(state, id, file_id, headers.clone(), false).await {
+        Ok(response) => response,
+        Err(error) => error_for(error, &copy, &headers),
+    }
 }
 
 async fn serve_file(
@@ -2419,6 +2466,18 @@ fn encode(value: &str) -> String {
 async fn zip_download(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    headers: HeaderMap,
+) -> Response {
+    let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    match zip_inner(state, id, headers.clone()).await {
+        Ok(response) => response,
+        Err(error) => error_for(error, &copy, &headers),
+    }
+}
+
+async fn zip_inner(
+    state: AppState,
+    id: TransferId,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (files, transfer_name, length) = {
