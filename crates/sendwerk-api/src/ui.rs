@@ -8,9 +8,17 @@ const STYLE: &str = r##"
 .logo{height:26px;width:auto;display:block}
 .demobar{background:#0f2a24;color:#d8f0e6;font-size:13.5px;padding:9px 16px;text-align:center}
 .demobar strong{color:#7fe3bb}
-.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:10px}
-.shot{display:block;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
-.shot img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+.shots{column-count:3;column-gap:10px;margin-top:10px}
+@media(max-width:820px){.shots{column-count:2}}
+.shot{display:block;position:relative;break-inside:avoid;margin:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
+.shot img{width:100%;height:auto;display:block}
+.shot .tick{position:absolute;top:8px;left:8px;width:24px;height:24px;margin:0;appearance:none;border:1px solid #fff;border-radius:7px;background:rgba(0,0,0,.45);cursor:pointer}
+.shot .tick:checked{background:#127a52;border-color:#127a52}
+.shot .tick:checked::after{content:"\2713";color:#fff;font-size:15px;line-height:22px;display:block;text-align:center}
+.shot.picked{outline:2px solid #127a52;outline-offset:-2px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.bar .ghost,.bar .primary{margin:0}
+.bar .picked-count{font-size:13px;color:#666}
 :root{color-scheme:light;--ink:#151a1f;--muted:#5c6673;--line:#e2e6eb;--bg:#f5f6f8;
 --card:#fff;--accent:#1f5eff;--accent-soft:#eef3ff;--danger:#b3261e;--ok:#137a3f}
 *{box-sizing:border-box}
@@ -743,8 +751,11 @@ pub fn download_page(
         .filter(|file| file.is_image)
         .filter_map(|file| file.view_href.as_ref().map(|href| (file, href)))
         .map(|(file, href)| {
+            // Die Kachel ist eine Wahl, nicht nur ein Bild: der Haken liegt auf
+            // dem Bild, der Klick aufs Bild oeffnet weiter die Vorschau.
             format!(
-                r##"<a class="shot" href="{href}" target="_blank" rel="noopener"><img src="{href}" alt="{alt}" loading="lazy"></a>"##,
+                r##"<div class="shot"><input class="tick" type="checkbox" value="{value}" aria-label="{alt}"><a href="{href}" target="_blank" rel="noopener"><img src="{href}" alt="{alt}" loading="lazy"></a></div>"##,
+                value = escape(file.href.rsplit('/').next().unwrap_or_default()),
                 href = href,
                 alt = escape(&file.name),
             )
@@ -753,13 +764,33 @@ pub fn download_page(
     let gallery = if pictures.is_empty() {
         String::new()
     } else {
+        let (label, all, none, chosen, empty) = if copy.lang == "en" {
+            (
+                "Pick what you want, look at the rest",
+                "all",
+                "none",
+                "Download the selection",
+                "Nothing chosen yet.",
+            )
+        } else {
+            (
+                "Auswählen, was mit soll",
+                "alle",
+                "keine",
+                "Auswahl herunterladen",
+                "Noch nichts ausgewählt.",
+            )
+        };
         format!(
-            r##"<div class="card"><p class="meta">{label}</p><div class="shots">{pictures}</div></div>"##,
-            label = if copy.lang == "en" {
-                "In the browser before you download"
-            } else {
-                "Im Browser ansehen, bevor Sie laden"
-            },
+            r##"<div class="card"><p class="meta">{label}</p>
+<div class="bar"><button class="ghost" type="button" data-pick="all">{all}</button><button class="ghost" type="button" data-pick="none">{none}</button><span class="picked-count"></span><button class="primary" type="button" data-zip data-empty="{empty}">{chosen}</button></div>
+<div class="shots" data-zipbase="{zip}">{pictures}</div></div>"##,
+            label = label,
+            all = all,
+            none = none,
+            chosen = chosen,
+            empty = empty,
+            zip = zip_href,
             pictures = pictures,
         )
     };
@@ -797,8 +828,50 @@ pub fn download_page(
         notice = notice,
     );
 
-    shell(copy, &body, "")
+    shell(copy, &body, GALLERY_SCRIPT)
 }
+
+/// Auswahl und Vorschau brauchen ein paar Zeilen JavaScript. Sie stehen hier
+/// als Konstante ohne `format!`, weil geschweifte Klammern in JavaScript sonst
+/// maskiert werden muessten und der Code unlesbar wird.
+const GALLERY_SCRIPT: &str = r#"
+(() => {
+  const box = document.querySelector('.shots[data-zipbase]');
+  if (!box) return;
+  const card = box.closest('.card');
+  const counter = card.querySelector('.picked-count');
+  const sync = () => {
+    const tiles = [...box.querySelectorAll('.shot')];
+    tiles.forEach((tile) => {
+      const tick = tile.querySelector('.tick');
+      tile.classList.toggle('picked', !!(tick && tick.checked));
+    });
+    const picked = tiles.filter((t) => t.querySelector('.tick')?.checked).length;
+    counter.textContent = picked ? picked + ' / ' + tiles.length : '';
+    return picked;
+  };
+  box.addEventListener('change', (event) => {
+    if (event.target.classList.contains('tick')) sync();
+  });
+  card.querySelectorAll('[data-pick]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const on = button.dataset.pick === 'all';
+      box.querySelectorAll('.tick').forEach((tick) => { tick.checked = on; });
+      sync();
+    });
+  });
+  const go = card.querySelector('[data-zip]');
+  if (go) go.addEventListener('click', () => {
+    const ticks = [...box.querySelectorAll('.tick')];
+    const ids = ticks.filter((t) => t.checked).map((t) => t.value);
+    if (!ids.length) { alert(go.dataset.empty); return; }
+    location.href = ids.length === ticks.length
+      ? box.dataset.zipbase
+      : box.dataset.zipbase + '?files=' + encodeURIComponent(ids.join(','));
+  });
+  sync();
+})();
+"#;
 
 pub fn login_page(copy: &Copy) -> String {
     let body = format!(
