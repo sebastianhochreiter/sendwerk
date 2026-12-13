@@ -45,7 +45,7 @@
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
   <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-108-127a52?style=flat-square">
   <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-74%20in%207%20flows-127a52?style=flat-square">
-  <img alt="clippy" src="https://img.shields.io/badge/clippy-D%20warnings-c0392b?style=flat-square">
+  <img alt="clippy" src="https://img.shields.io/badge/clippy-deny%20warnings-c0392b?style=flat-square">
 </p>
 
 # Sendwerk
