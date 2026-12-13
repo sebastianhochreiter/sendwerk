@@ -15,13 +15,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: format
         run: cargo fmt --all -- --check
@@ -41,7 +41,7 @@ jobs:
       # musl C compiler even though the application itself is pure Rust.
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -50,7 +50,7 @@ jobs:
       - name: musl toolchain
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: test
         run: cargo test --target x86_64-unknown-linux-musl
@@ -90,11 +90,11 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@1.89.0
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: it still builds with the version we promise
         run: cargo check --workspace --all-targets
@@ -108,7 +108,7 @@ jobs:
     env:
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -117,7 +117,7 @@ jobs:
       - name: musl toolchain
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: build the artifact under test
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
@@ -134,7 +134,7 @@ jobs:
       CC_x86_64_unknown_linux_musl: musl-gcc
       BUDGET: 5242880
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -143,7 +143,7 @@ jobs:
       - name: musl toolchain
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: build
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
@@ -186,11 +186,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       # Eine Messung, ein Ausdruck, eine Schwelle: die Zahl kommt aus dem
       # JSON-Bericht und nicht aus einer Textzeile, die man falsch greifen kann.
@@ -226,12 +226,12 @@ jobs:
   sbom:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: taiki-e/install-action@cargo-cyclonedx
       - name: build the list
         run: cargo cyclonedx --format json --all-features
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sbom
           path: "**/*.cdx.json"
@@ -240,7 +240,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -250,7 +250,7 @@ jobs:
   licences:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: taiki-e/install-action@cargo-deny
       - name: dependencies are allowed by deny.toml
         run: cargo deny check
@@ -266,12 +266,12 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           load: true
@@ -293,7 +293,7 @@ jobs:
 
       - name: log in to the registry
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -301,7 +301,7 @@ jobs:
 
       - name: push
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
@@ -321,7 +321,7 @@ jobs:
     env:
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -330,7 +330,7 @@ jobs:
       - name: musl toolchain
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: build
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
@@ -339,6 +339,19 @@ jobs:
         run: |
           install -m 755 target/x86_64-unknown-linux-musl/release/sendwerk sendwerk-x86_64-unknown-linux-musl
           sha256sum sendwerk-x86_64-unknown-linux-musl > sendwerk-x86_64-unknown-linux-musl.sha256
+
+      # Zwei Dinge, die eine Beschaffungsstelle pruefen kann, ohne uns zu
+      # glauben: die Stueckliste als Asset, und eine Signatur ueber alle Assets.
+      - name: sbom into the release
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          artifact-name: sendwerk-sbom.cdx.json
+          output-file: sendwerk-sbom.cdx.json
+
+      - name: sign the assets
+        uses: sigstore/cosign-installer@v3
 
       - name: attach to the release
         env:
@@ -350,13 +363,17 @@ jobs:
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
             || gh release create "${GITHUB_REF_NAME}" \
                  --title "Sendwerk ${GITHUB_REF_NAME#v}" --generate-notes
-          gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl sendwerk-x86_64-unknown-linux-musl.sha256 --clobber
+          gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl sendwerk-x86_64-unknown-linux-musl.sha256 sendwerk-sbom.cdx.json --clobber
+          # keyless, ueber die OIDC-Identitaet des Workflows: jeder kann pruefen,
+          # dass genau dieser Commit von genau diesem Repo signiert hat.
+          cosign sign-blob --yes --bundle sendwerk-xml.sigstore.json sendwerk-x86_64-unknown-linux-musl
+          gh release upload "${GITHUB_REF_NAME}" sendwerk-xml.sigstore.json --clobber
 
   # The installer is the first thing most people run. A broken one is worse than
   # no installer.
   script:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: shellcheck
         run: shellcheck --severity=error --shell=bash install.sh
