@@ -39,11 +39,11 @@
   a{color:var(--green-light)}
   a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #7fc7a4;outline-offset:3px;border-radius:8px}
   h1,h2,h3{letter-spacing:-.02em}
-  .wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+  .wrap{max-width:var(--max);margin:0 auto;padding:0 24px;width:100%}
 
   .hero{position:relative;min-height:min(780px,94vh);display:flex;flex-direction:column;color:#fff;overflow:hidden;background:#0b2a44}
   .scene{position:absolute;inset:0;width:100%;height:100%;display:block}
-  .hero-top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:22px 0}
+  .hero-top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:22px 0}
   .brand{display:flex;align-items:center;gap:11px;font-weight:650;font-size:20px;color:#fff;text-decoration:none}
   .brand .mark{width:30px;height:30px;border-radius:8px;background:#fff;display:grid;place-items:center}
   .brand .mark svg{width:17px;height:17px;fill:var(--green)}
@@ -53,7 +53,10 @@
   .top-actions a.line{border:1px solid rgba(255,255,255,.35)}
   .top-actions a.lang{border:1px solid rgba(255,255,255,.35);font-weight:650;letter-spacing:.06em;text-transform:uppercase;font-size:13px}
 
-  .hero-middle{position:relative;z-index:2;flex:1;display:grid;place-items:center;padding:18px 0 34px}
+  .hero-middle{position:relative;z-index:2;flex:1;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;padding:18px 0 34px}
+  /* Die Karte darf schrumpfen. Vorher war die Spalte so breit wie ihr Inhalt,
+     und auf einem Telefon ragte sie seitlich aus dem Bild. */
+  .hero-middle>*{width:100%;max-width:460px;min-width:0}
   .upload{width:min(580px,100%);background:#fff;border-radius:18px;padding:24px 26px 18px;color:var(--ink);box-shadow:0 30px 80px rgba(3,20,35,.35)}
   .upload-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:14px;border-bottom:1px solid var(--line)}
   .lockup{display:flex;align-items:center;gap:9px;font-weight:650}
