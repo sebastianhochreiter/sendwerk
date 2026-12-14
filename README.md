@@ -250,7 +250,14 @@ curl -fsSL -O https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/mai
 less install.sh && sudo bash install.sh
 ```
 
-## Install
+On Runtipi, add this store in Settings, then App stores, and install Sendwerk
+from there:
+
+```
+https://github.com/sebastianhochreiter/sendwerk-appstore
+```
+
+## Build from source
 
 Ten minutes on a Debian or Ubuntu host, no C toolchain needed for the binary:
 
