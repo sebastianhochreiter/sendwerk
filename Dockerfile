@@ -10,11 +10,12 @@
 # The volume is not optional. It carries the redb file with accounts, transfers
 # and sessions; without it every restart loses the instance.
 
-# Both base images come from the AWS public mirror of the Docker official
-# images, not from Docker Hub: the Hub blob for the Rust toolchain layer stalled
-# and was reset again and again on the CI runners, and this build gates every
-# merge. The tags are the same, the content is the same.
-FROM public.ecr.aws/docker/library/rust:1.89-bookworm AS build
+# Base images come from the AWS public mirror of the Docker official images, and
+# the build stage is the slim variant. The full rust image has one 209 MB layer
+# that stalled at the same byte, again and again, on the CI runners, whichever
+# registry served it, and this build gates every merge. The slim image has no
+# such layer; musl-tools and pkg-config are installed below anyway.
+FROM public.ecr.aws/docker/library/rust:1.89-slim-bookworm AS build
 
 # ring assembles C, so the musl target needs a musl C compiler even though the
 # result is a static Rust binary.
