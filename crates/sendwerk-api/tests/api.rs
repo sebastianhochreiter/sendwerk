@@ -918,3 +918,385 @@ async fn the_file_view_carries_the_same_id_twice() {
 
     tokio::fs::remove_dir_all(&root).await.ok();
 }
+
+// --- regression tests for the findings of the code review -------------------
+
+async fn app_with_code(code: &str) -> (axum::Router, std::path::PathBuf) {
+    let base = std::env::temp_dir().join(format!("sendwerk-code-{}", uuid::Uuid::new_v4()));
+    let root = base.with_extension("chunks");
+    let store = FileSystemChunked::new(&root).await.expect("store");
+    let db = Arc::new(Store::open(base.with_extension("db")).expect("db"));
+    let state = AppState::new(
+        Arc::new(store),
+        db,
+        Some(code.to_string()),
+        sendwerk_core::chunk::DEFAULT_CHUNK_SIZE,
+        None,
+        false,
+    );
+    (router(state), root)
+}
+
+fn get(uri: &str) -> Request<Body> {
+    Request::get(uri).body(Body::empty()).expect("request")
+}
+
+/// A finished transfer is final. Before, any chunk could be put again, which
+/// replaced the bytes after the scan and after the link had gone out.
+#[tokio::test]
+async fn a_finished_transfer_takes_no_more_chunks() {
+    let (app, root) = app().await;
+    let (id, file_id) = a_file(&app, b"abcd", 4).await;
+
+    let (status, body) = send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"EVIL",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "transfer_not_uploading");
+
+    let (status, _, bytes) = raw(&app, get(&format!("/download/{id}/{file_id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"abcd", "the stored bytes are untouched");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// Chunks that arrive at the same moment are all recorded. The row used to be
+/// read, changed and written back by every request, and the last writer won.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chunks_that_arrive_together_are_all_kept() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "p.bin", "size": 40, "chunk_size": 1 }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+
+    let mut tasks = Vec::new();
+    for index in 0..40_u64 {
+        let app = app.clone();
+        let uri = format!("/rest/transfer/{id}/file/{file_id}/chunk/{index}");
+        tasks.push(tokio::spawn(async move {
+            send(&app, put_bytes(&uri, b"x")).await.0
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.expect("task"), StatusCode::NO_CONTENT);
+    }
+
+    let (status, view) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "no chunk was lost: {view}");
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// One download left, eight requests at once: exactly one gets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_download_goes_to_one_request_only() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "max_downloads": 1 })),
+    )
+    .await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "a.bin", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"abcd",
+        ),
+    )
+    .await;
+    send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let app = app.clone();
+        let uri = format!("/download/{id}/{file_id}");
+        tasks.push(tokio::spawn(async move { raw(&app, get(&uri)).await.0 }));
+    }
+    let mut granted = 0;
+    for task in tasks {
+        if task.await.expect("task") == StatusCode::OK {
+            granted += 1;
+        }
+    }
+    assert_eq!(granted, 1);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// The preview is not a second door: when the downloads are used up it closes.
+#[tokio::test]
+async fn the_preview_closes_with_the_download_limit() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "max_downloads": 1 })),
+    )
+    .await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "bild.png", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"abcd",
+        ),
+    )
+    .await;
+    send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+
+    let view = format!("/t/{id}/view/{file_id}");
+    let (status, headers, _) = raw(&app, get(&view)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a look is free while downloads remain"
+    );
+    assert!(
+        headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("sandbox")),
+        "an inline file is sandboxed"
+    );
+
+    let (status, _, _) = raw(&app, get(&format!("/download/{id}/{file_id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = raw(&app, get(&view)).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the limit holds for the preview"
+    );
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// A file that can carry script is never shown inline from our origin.
+#[tokio::test]
+async fn an_svg_is_not_shown_inline() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "x.svg", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"<svg",
+        ),
+    )
+    .await;
+    send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+
+    let (_, headers, _) = raw(&app, get(&format!("/t/{id}/view/{file_id}"))).await;
+    let kind = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert_ne!(kind, "image/svg+xml");
+
+    let (_, _, page) = raw(&app, get(&format!("/t/{id}/"))).await;
+    let page = String::from_utf8_lossy(&page);
+    assert!(
+        !page.contains("/view/"),
+        "the page offers no preview for it"
+    );
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn every_page_carries_the_protective_headers() {
+    let (app, root) = app().await;
+    let (_, headers, _) = raw(&app, get("/")).await;
+    let value = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(value("x-frame-options"), "DENY");
+    assert_eq!(value("x-content-type-options"), "nosniff");
+    assert_eq!(value("referrer-policy"), "no-referrer");
+    let csp = value("content-security-policy");
+    assert!(csp.contains("frame-ancestors 'none'"), "csp was: {csp}");
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// The code goes in a form body, comes back as a digest in the cookie, and the
+/// address a visitor lands on afterwards does not carry it.
+#[tokio::test]
+async fn the_access_code_never_travels_in_the_address_or_the_cookie() {
+    let (app, root) = app_with_code("sesame-open").await;
+
+    // The old way still lets an old bookmark in, but takes the code out of the URL.
+    let (status, headers, _) = raw(&app, get("/?code=sesame-open")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers.get("location").expect("location"), "/");
+    let cookie = headers
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .expect("cookie")
+        .to_string();
+    assert!(!cookie.contains("sesame"), "cookie was: {cookie}");
+
+    // A wrong code is refused with a page, and sets nothing.
+    let wrong = Request::post("/access")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("code=nope"))
+        .expect("request");
+    let (status, headers, _) = raw(&app, wrong).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(headers.get("set-cookie").is_none());
+
+    // The right one, in the body.
+    let right = Request::post("/access")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("code=sesame-open"))
+        .expect("request");
+    let (status, headers, _) = raw(&app, right).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers.get("location").expect("location"), "/");
+    let cookie = headers
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .expect("cookie")
+        .to_string();
+    let pair = cookie.split(';').next().expect("pair").to_string();
+
+    // The cookie opens the door, the bare code in a cookie does not.
+    let with_cookie = Request::post("/rest/transfer")
+        .header("content-type", "application/json")
+        .header("cookie", pair)
+        .body(Body::from("{}"))
+        .expect("request");
+    assert_eq!(send(&app, with_cookie).await.0, StatusCode::OK);
+
+    let with_raw_code = Request::post("/rest/transfer")
+        .header("content-type", "application/json")
+        .header("cookie", "sendwerk_access=sesame-open")
+        .body(Body::from("{}"))
+        .expect("request");
+    assert_eq!(send(&app, with_raw_code).await.0, StatusCode::UNAUTHORIZED);
+
+    // Scripts keep the query parameter.
+    let by_query = post_json("/rest/transfer?code=sesame-open", json!({}));
+    assert_eq!(send(&app, by_query).await.0, StatusCode::OK);
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn guessing_the_access_code_is_slowed_down() {
+    let (app, root) = app_with_code("sesame-open").await;
+    let mut last = StatusCode::OK;
+    for _ in 0..12 {
+        let attempt = Request::post("/access")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("code=guess"))
+            .expect("request");
+        last = raw(&app, attempt).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// A link password of four characters is only worth something if guessing it
+/// is slow.
+#[tokio::test]
+async fn guessing_a_link_password_is_slowed_down() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "password": "abcd" })),
+    )
+    .await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+
+    let mut statuses = Vec::new();
+    for _ in 0..12 {
+        let attempt = Request::post(format!("/t/{id}/unlock"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("password=wrong"))
+            .expect("request");
+        statuses.push(raw(&app, attempt).await.0);
+    }
+    assert_eq!(statuses[0], StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        *statuses.last().expect("last"),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// The form takes any address, so the network is counted as well.
+#[tokio::test]
+async fn the_newsletter_form_is_limited_per_network_not_only_per_address() {
+    let (app, root) = app().await;
+    let mut last = StatusCode::OK;
+    for n in 0..12 {
+        let request = Request::post("/news/subscribe")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "email": format!("person{n}@example.org") }).to_string(),
+            ))
+            .expect("request");
+        last = raw(&app, request).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}

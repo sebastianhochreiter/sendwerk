@@ -321,6 +321,8 @@ is fine for a test on 127.0.0.1 and wrong for the internet.
 | `SENDWERK_DB` | `data/transfers.db` | the redb file: transfers, accounts, sessions, events |
 | `SENDWERK_CHUNK_SIZE` | `5242880` | chunk size in bytes, must fit the proxy body limit |
 | `SENDWERK_SWEEP_SECONDS` | `300` | interval of the housekeeping pass |
+| `SENDWERK_RETENTION_DAYS` | `30` | days a finished transfer's row is kept after it expired, `0` keeps it |
+| `SENDWERK_TRUST_PROXY` | trusted | `0` when no proxy sits in front: limits then count by the connection address |
 | `SENDWERK_READ_SLOTS` | `8` | chunks held in memory at once across all downloads |
 | `SENDWERK_SHUTDOWN_GRACE` | `20` | seconds a stop may take to finish open connections before the process leaves |
 | `SENDWERK_BASE_URL` | unset | public address with prefix, used for links in mail and on the newsletter pages |
@@ -342,6 +344,36 @@ their SHA-256 hash is stored. Sign in is throttled per network block, ten
 attempts per fifteen minutes, not per address, because an address with rotating
 IPv6 privacy extensions would never reach a per-address limit. Downloads and
 archives are streamed with a bounded number of chunks in memory.
+
+Further rules that hold on every instance:
+
+- A transfer takes chunks only while it is uploading. Once it is available,
+  closed or expired its bytes are final, so a chunk cannot be swapped in after
+  the scan or after the link went out.
+- Checking a download limit and counting the download happen in one database
+  transaction, as does recording a chunk, so parallel requests cannot overrun
+  the limit or lose each other's updates.
+- The preview of a file obeys expiry and the download limit like a download.
+  SVG is never shown inline, and every inline file is sent sandboxed.
+- Every answer carries `X-Frame-Options: DENY`, `X-Content-Type-Options`,
+  `Referrer-Policy: no-referrer` and a Content-Security-Policy.
+- The access code is entered through a form (`POST /access`), is compared in
+  constant time, and the cookie holds a digest of it, never the code. A code in
+  the address (`/?code=`) is still accepted for old bookmarks and scripts, and
+  is removed from the URL at once. Guessing it is throttled like a sign in.
+- Link passwords, newsletter requests and sign ins are throttled per network
+  block. An unknown address takes as long to refuse as a known one.
+- With `SENDWERK_TRUST_PROXY=0` the limits use the address of the connection
+  instead of the forwarding headers.
+- Uploads that arrive through a request link are scanned like any other.
+- An existing account is taken over by an OIDC sign in only when the provider
+  calls the address verified, unless that identity has signed in before.
+
+Known limits, stated plainly: a transfer's metadata is rewritten as one row per
+chunk, so very large files cost more per chunk than small ones; a download is
+counted when it starts, so resuming with a `Range` request counts again; and a
+chunk that is read for a download is held in memory whole, bounded by
+`SENDWERK_READ_SLOTS`.
 
 What this does not give you: encryption at rest, client side encryption, or
 protection against an operator who reads the disk. If that is the requirement,

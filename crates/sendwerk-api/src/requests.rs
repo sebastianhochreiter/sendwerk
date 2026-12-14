@@ -149,6 +149,7 @@ pub struct UnlockForm {
 /// POST /r/{token}/unlock: das Passwort vor der Seite.
 pub async fn unlock(
     State(state): State<AppState>,
+    crate::auth::Peer(peer): crate::auth::Peer,
     Path(token): Path<String>,
     headers: HeaderMap,
     Form(form): Form<UnlockForm>,
@@ -156,6 +157,35 @@ pub async fn unlock(
     let prefix = prefix_of(&headers);
     let lang = lang_of(&headers, None);
     let t = Texts::new(lang);
+    // The password of a request link is guessable like any other, so the tries
+    // are counted per network and link.
+    let key = format!("{}|r|{token}", state.block_of(&headers, peer));
+    if let Err(wait) = state.unlock_limit.check_with(
+        &key,
+        OffsetDateTime::now_utc().unix_timestamp(),
+        crate::auth::LOGIN_LIMIT,
+        crate::auth::LOGIN_WINDOW_SECONDS,
+    ) {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            page(
+                t.password_title,
+                lang,
+                &format!(
+                    "<div class=\"card\"><p class=\"err\">{}</p></div>",
+                    esc(&crate::ui::copy_for(lang)
+                        .err_too_many
+                        .replace("{n}", &((wait + 59) / 60).to_string()))
+                ),
+                "",
+            ),
+        )
+            .into_response();
+        if let Ok(value) = wait.to_string().parse() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     let Ok(Some(request)) = state.db.request_by_token(&token) else {
         return not_found(lang, &t);
     };
@@ -685,6 +715,7 @@ pub struct BeginResponse {
 /// POST /r/{token}/begin: legt den Transfer an und prueft die Regeln.
 pub async fn begin(
     State(state): State<AppState>,
+    crate::auth::Peer(peer): crate::auth::Peer,
     Path(token): Path<String>,
     headers: HeaderMap,
     Json(body): Json<BeginBody>,
@@ -747,8 +778,8 @@ pub async fn begin(
     }
 
     // Drossel je Netzbereich, damit ein geteilter Link nicht die Platte fuellt.
-    if let Some(ip) = crate::auth::client_ip(&headers) {
-        let block = crate::auth::net_block(&ip);
+    {
+        let block = state.block_of(&headers, peer);
         if let Err(retry) = state.upload_limit.reserve(&block, declared, now) {
             tracing::warn!(%block, "upload refused by the rate limit");
             return Err(ApiError::TooManyRequests { retry });
@@ -822,10 +853,16 @@ pub async fn put_chunk(
         })
         .ok_or(ApiError::FileNotFound)?;
 
-    let mut transfer = state
+    let transfer = state
         .transfers
         .get(transfer_id)?
         .ok_or(ApiError::TransferNotFound)?;
+    // Wie beim normalen Weg: Chunks nimmt nur ein Transfer an, der noch laedt.
+    if !matches!(transfer.state(), sendwerk_core::TransferState::Uploading) {
+        return Err(ApiError::Transfer(
+            sendwerk_core::TransferError::NotUploading,
+        ));
+    }
     let expected = transfer
         .file(file_id)
         .ok_or(ApiError::FileNotFound)?
@@ -842,11 +879,9 @@ pub async fn put_chunk(
         .store
         .put_chunk(transfer_id, file_id, index, &body)
         .await?;
-    transfer
-        .file_mut(file_id)
-        .ok_or(ApiError::FileNotFound)?
-        .mark_chunk(index)?;
-    state.transfers.update(&transfer)?;
+    state
+        .transfers
+        .modify(transfer_id, &mut |t| t.receive_chunk(file_id, index))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -879,9 +914,10 @@ pub async fn done(
     if !request.submissions.contains(&body.transfer) {
         return Err(ApiError::TransferNotFound);
     }
-    let mut transfer = state
+    let transfer_id: TransferId = body.transfer.parse().unwrap_or_default();
+    let transfer = state
         .transfers
-        .get(body.transfer.parse().unwrap_or_default())?
+        .get(transfer_id)?
         .ok_or(ApiError::TransferNotFound)?;
     let pending = transfer
         .files()
@@ -898,8 +934,36 @@ pub async fn done(
                 .collect(),
         });
     }
-    transfer.complete()?;
-    state.transfers.update(&transfer)?;
+    // What arrives through a request link is scanned like any other upload. The
+    // sender is a stranger by definition, so this path needs it more than most.
+    let Some(_completing) = state.begin_completing(transfer_id) else {
+        return Err(ApiError::Transfer(
+            sendwerk_core::TransferError::NotUploading,
+        ));
+    };
+    if let Some(scanner) = state.scanner.clone() {
+        let mut checked = transfer.clone();
+        checked.complete()?;
+        let refuse = match crate::scan::scan_transfer(&scanner, &state.store, &checked).await {
+            Ok(crate::scan::Verdict::Clean) => None,
+            Ok(crate::scan::Verdict::Infected(what)) => {
+                tracing::warn!(%what, "upload through a request refused by the scanner");
+                Some(ApiError::Infected(what))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the scanner failed, refusing the upload");
+                Some(ApiError::ScanUnavailable(error.to_string()))
+            }
+        };
+        if let Some(error) = refuse {
+            state.transfers.modify(transfer_id, &mut |t| {
+                t.close();
+                Ok(())
+            })?;
+            return Err(error);
+        }
+    }
+    let transfer = state.transfers.modify(transfer_id, &mut |t| t.complete())?;
     let _ = state.db.record_event(
         "request.uploaded",
         &request.owner_email,

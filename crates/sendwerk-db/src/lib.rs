@@ -15,8 +15,7 @@ use redb::{
     TableDefinition,
 };
 use sendwerk_core::{
-    DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState,
-    Validity,
+    DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState, Validity,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -284,8 +283,8 @@ impl TransferRepository for Store {
             let row: Row = serde_json::from_str(&current).map_err(DbError::from)?;
             let mut transfer = row.into_transfer()?;
             change(&mut transfer).map_err(ModifyError::Rule)?;
-            let json = serde_json::to_string(&Row::from_transfer(&transfer))
-                .map_err(DbError::from)?;
+            let json =
+                serde_json::to_string(&Row::from_transfer(&transfer)).map_err(DbError::from)?;
             table
                 .insert(key.as_str(), json.as_str())
                 .map_err(DbError::from)?;
@@ -491,7 +490,9 @@ mod tests {
                     for step in 0..8_u64 {
                         let index = worker * 8 + step;
                         store
-                            .modify(id, &mut |t| t.file_mut(file).expect("file").mark_chunk(index))
+                            .modify(id, &mut |t| {
+                                t.file_mut(file).expect("file").mark_chunk(index)
+                            })
                             .expect("modify");
                     }
                 })
@@ -502,7 +503,10 @@ mod tests {
         }
 
         let loaded = store.get(id).expect("get").expect("present");
-        assert!(loaded.files()[0].missing().is_empty(), "every chunk is kept");
+        assert!(
+            loaded.files()[0].missing().is_empty(),
+            "every chunk is kept"
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -513,7 +517,11 @@ mod tests {
         let store = std::sync::Arc::new(Store::open(&path).expect("open"));
         let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::new(1));
         let file = transfer.add_file("a.bin", 1, 1).expect("file");
-        transfer.file_mut(file).expect("file").mark_chunk(0).expect("chunk");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
         transfer.complete().expect("complete");
         store.insert(&transfer).expect("insert");
         let id = transfer.id();
@@ -549,7 +557,10 @@ mod tests {
             t.set_description(Some("changed".into()));
             Err(TransferError::NotAvailable)
         });
-        assert!(matches!(refused, Err(ModifyError::Rule(TransferError::NotAvailable))));
+        assert!(matches!(
+            refused,
+            Err(ModifyError::Rule(TransferError::NotAvailable))
+        ));
         let loaded = store.get(transfer.id()).expect("get").expect("row");
         assert!(loaded.description().is_none(), "the refused change is gone");
 
