@@ -179,7 +179,7 @@ jobs:
 
   # Wie viel des Codes ein Test ueberhaupt erreicht. Nicht als Note, sondern als
   # Zahl, die man in der Pull-Request-Ansicht sieht und mit dem Badge im README
-  # uebereinstimmt. Gemessen: 47,8 Prozent der Zeilen. Die Schwelle liegt bei 45,
+  # uebereinstimmt. Gemessen: rund 73 Prozent der Zeilen. Die Schwelle liegt bei 65,
   # damit sie vor Rueckschritt warnt, ohne Tests zu erzwingen, die nichts pruefen.
   # Der Waechter gegen einen Fehler, den kein Test findet: eine neue
   # redb-Hauptversion kann die Datenbankdatei nicht mehr oeffnen (Format 3 statt
@@ -225,9 +225,9 @@ jobs:
           cargo llvm-cov --workspace --all-targets --json --output-path cov.json
           PCT=$(python3 -c "import json;d=json.load(open('cov.json'));print(f\"{d['data'][0]['totals']['lines']['percent']:.2f}\")")
           echo "PCT=$PCT" >> "$GITHUB_ENV"
-          printf '### Line coverage: %s%%\n\nFloor: 45%%\n' "$PCT" >> "$GITHUB_STEP_SUMMARY"
-          python3 -c "import sys;p=float('$PCT');sys.exit(0 if p>=45 else 1)" \
-            || { echo "::error::coverage ${PCT}% is under the floor of 45%"; exit 1; }
+          printf '### Line coverage: %s%%\n\nFloor: 65%%\n' "$PCT" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys;p=float('$PCT');sys.exit(0 if p>=65 else 1)" \
+            || { echo "::error::coverage ${PCT}% is under the floor of 65%"; exit 1; }
 
       # Das Badge soll die Zahl zeigen, die der Lauf gerade gemessen hat, nicht
       # eine, die jemand im README eingetippt hat. Der Endpunkt-Badge liest sie
