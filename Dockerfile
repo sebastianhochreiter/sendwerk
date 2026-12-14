@@ -34,7 +34,11 @@ RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
 
 FROM public.ecr.aws/docker/library/alpine:3.22
 
-RUN addgroup -g 10001 sendwerk \
+# The base image is rebuilt rarely; security fixes for openssl and busybox land
+# in the package index first. Upgrading here means the image is never older than
+# its fixes (found by the Trivy scan in security.yml).
+RUN apk upgrade --no-cache \
+ && addgroup -g 10001 sendwerk \
  && adduser -D -H -u 10001 -G sendwerk sendwerk \
  && mkdir -p /data \
  && chown sendwerk:sendwerk /data
