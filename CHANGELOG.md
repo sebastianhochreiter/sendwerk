@@ -3,6 +3,63 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## Unreleased
+
+Findings of a code review, fixed together with a regression test each.
+
+### Security
+
+- A transfer took chunks in every state. A chunk could replace the bytes of a
+  finished transfer after the virus scan and after the link had gone out. Only a
+  transfer that is still uploading takes chunks now, on the normal path and on
+  the request-link path, and none while `complete` is scanning.
+- Uploads through a request link were never scanned. They are now.
+- The preview (`/t/{id}/view/...`) ignored the download limit and, until the
+  next sweep, expiry. It obeys both now. SVG is not shown inline any more, a
+  file shown inline is sent with a sandboxing Content-Security-Policy, and every
+  answer carries frame, sniffing and referrer headers plus a CSP for pages.
+- The access code travelled in the address after every sign in and sat in the
+  cookie in clear text, compared with `==`. It is entered through `POST /access`,
+  the cookie holds a digest, the comparison is constant time, the redirect no
+  longer carries it, and guessing it is throttled.
+- Link passwords (transfers and request links) had no throttle. Ten tries per
+  network and link in fifteen minutes now.
+- The newsletter form could be used to mail a confirmation to any number of
+  different addresses. It is limited per network as well, and its table no longer
+  grows without bound.
+- Signing in with an unknown address answered faster than with a known one. It
+  spends the same time now.
+- Taking over an existing account through OIDC needs a verified address, unless
+  that identity has signed in before. The JWKS request has a timeout.
+- `SENDWERK_TRUST_PROXY=0` makes every limit count by the address of the
+  connection, for instances without a proxy in front. Without a usable address
+  the upload throttle used to be skipped; it counts against a shared block now.
+
+### Fixed
+
+- Parallel requests lost each other's changes: every handler read the transfer,
+  changed it and wrote it back. Chunks, downloads, adding files, completing and
+  the sweep now change a transfer inside one write transaction
+  (`TransferRepository::modify`). Eight parallel downloads of a one download
+  transfer used to be able to all succeed.
+- The sweep stopped at the first storage error and never removed a row. It goes
+  on, logs, and removes the rows of transfers that have been over for
+  `SENDWERK_RETENTION_DAYS` days (30 by default).
+- The admin actions redirected without the URL prefix behind a sub path.
+
+### Changed
+
+- Every read opened a durable write transaction to create tables. They are
+  created once when the file is opened. Users are looked up by id through an
+  index instead of a scan, the transfer count no longer walks the table, and the
+  event log keeps the newest 10 000 entries.
+- The Dockerfile takes its base images from the AWS public mirror of the Docker
+  official images and builds on `rust:slim`, because one layer of the full Rust
+  image kept stalling on CI, whichever registry served it.
+- The newsletter handlers moved to their own module.
+- The access code of a fresh pod now comes from the operating system's random
+  source only, with no time based fallback.
+
 ## 0.5.0
 
 ### Added

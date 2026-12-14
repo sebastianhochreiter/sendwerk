@@ -460,6 +460,18 @@ impl Transfer {
         self.files.iter_mut().find(|f| f.id == id)
     }
 
+    /// Records a chunk of one file. Only a transfer that is still uploading takes
+    /// chunks: once it is available, closed or expired the bytes are final, and
+    /// a late chunk would replace what the scanner has already passed.
+    pub fn receive_chunk(&mut self, file: FileId, index: u64) -> Result<(), TransferError> {
+        if self.state != TransferState::Uploading {
+            return Err(TransferError::NotUploading);
+        }
+        self.file_mut(file)
+            .ok_or(TransferError::ChunkNotInFile { index })?
+            .mark_chunk(index)
+    }
+
     #[must_use]
     pub fn file(&self, id: FileId) -> Option<&FileEntry> {
         self.files.iter().find(|f| f.id == id)
@@ -619,6 +631,27 @@ mod tests {
         assert_eq!(
             t.file_mut(file).expect("file").mark_chunk(3),
             Err(TransferError::ChunkNotInFile { index: 3 })
+        );
+    }
+
+    #[test]
+    fn only_an_uploading_transfer_takes_chunks() {
+        let (mut t, file) = transfer_with_one_file(4, 4);
+        t.receive_chunk(file, 0).expect("while uploading");
+        t.complete().expect("complete");
+        assert_eq!(t.receive_chunk(file, 0), Err(TransferError::NotUploading));
+
+        let (mut closed, file) = transfer_with_one_file(4, 4);
+        closed.close();
+        assert_eq!(
+            closed.receive_chunk(file, 0),
+            Err(TransferError::NotUploading)
+        );
+
+        let (mut t, _) = transfer_with_one_file(4, 4);
+        assert_eq!(
+            t.receive_chunk(FileId::new(), 0),
+            Err(TransferError::ChunkNotInFile { index: 0 })
         );
     }
 

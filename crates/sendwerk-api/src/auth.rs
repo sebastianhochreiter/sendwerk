@@ -3,7 +3,8 @@
 //! Two ways in, and the user picks on the login page:
 //!
 //! * an address and a password, hashed with Argon2id, never stored in clear
-//! * an identity provider, which is handled in `oidc.rs` and `saml.rs`
+//! * an identity provider, which is handled in `oidc.rs` (SAML is announced on
+//!   the login page but not implemented, its routes answer 501)
 //!
 //! A session is a random token in an HttpOnly cookie. Only its SHA-256 hash is
 //! stored in the embedded database, so a copy of the database file does not hand
@@ -53,6 +54,12 @@ impl LoginLimiter {
 
     /// `Ok` while the block may try, `Err(seconds)` once it may not.
     pub fn check(&self, block: &str, now: i64) -> Result<(), i64> {
+        self.check_with(block, now, LOGIN_LIMIT, LOGIN_WINDOW_SECONDS)
+    }
+
+    /// The same count with a limit and a window of the caller's choosing, for
+    /// the other places that need a brake (link passwords, the newsletter).
+    pub fn check_with(&self, block: &str, now: i64, limit: u32, window: i64) -> Result<(), i64> {
         let mut seen = match self.seen.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -60,16 +67,16 @@ impl LoginLimiter {
         // A map that only ever grows is a slow memory leak under a spray of
         // addresses, so drop what has run out before adding another key.
         if seen.len() > 10_000 {
-            seen.retain(|_, (_, start)| now - *start < LOGIN_WINDOW_SECONDS);
+            seen.retain(|_, (_, start)| now - *start < window);
         }
         let entry = seen.entry(block.to_string()).or_insert((0, now));
-        if now - entry.1 >= LOGIN_WINDOW_SECONDS {
+        if now - entry.1 >= window {
             *entry = (1, now);
             return Ok(());
         }
         entry.0 += 1;
-        if entry.0 > LOGIN_LIMIT {
-            return Err((entry.1 + LOGIN_WINDOW_SECONDS - now).max(1));
+        if entry.0 > limit {
+            return Err((entry.1 + window - now).max(1));
         }
         Ok(())
     }
@@ -103,6 +110,73 @@ pub fn client_ip(headers: &HeaderMap) -> Option<String> {
         .and_then(|value| value.split(',').next_back())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// The network block a request counts against. Behind a reverse proxy the
+/// forwarding headers are the truth; on an instance that faces the internet
+/// directly they are whatever the client wrote, so `trust_proxy` can be turned
+/// off and the address of the socket is used instead. Without either, all
+/// requests share one block: a limit that is too strict is a nuisance, a limit
+/// that can be skipped is no limit.
+#[must_use]
+pub fn client_block(
+    headers: &HeaderMap,
+    peer: Option<std::net::IpAddr>,
+    trust_proxy: bool,
+) -> String {
+    let from_header = if trust_proxy {
+        client_ip(headers)
+    } else {
+        None
+    };
+    from_header
+        .or_else(|| peer.map(|ip| ip.to_string()))
+        .map_or_else(|| "unknown".to_string(), |ip| net_block(&ip))
+}
+
+/// The address of the connection itself, when the server was started with
+/// connection info. Tests that call the router directly have none.
+pub struct Peer(pub Option<std::net::IpAddr>);
+
+impl FromRequestParts<super::AppState> for Peer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &super::AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Peer(
+            parts
+                .extensions
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|info| info.0.ip()),
+        ))
+    }
+}
+
+/// Compares two secrets without stopping at the first difference.
+#[must_use]
+pub fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// What the access cookie carries. The code itself is never stored in a cookie,
+/// so a copy of the cookie jar does not reveal the code that opens the instance.
+#[must_use]
+pub fn access_token(code: &str) -> String {
+    sendwerk_core::sha256_hex(format!("sendwerk-access:{code}").as_bytes())
+}
+
+/// Spends the time a password check takes when there is nobody to check
+/// against, so an unknown address answers as slowly as a known one.
+pub fn spend_verify_time(password: &str) {
+    static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hash = DUMMY.get_or_init(|| hash_password("sendwerk dummy").unwrap_or_default());
+    let _ = verify_password(password, hash);
 }
 
 /// IPv4 keeps its first three bytes, IPv6 its first four groups. IPv4 mapped
@@ -321,6 +395,45 @@ mod tests {
 
         let map = headers(&[("x-forwarded-for", "1.2.3.4, 203.0.113.7")]);
         assert_eq!(client_ip(&map).as_deref(), Some("203.0.113.7"));
+    }
+
+    #[test]
+    fn the_block_comes_from_the_socket_when_the_proxy_is_not_trusted() {
+        let spoofed = headers(&[("x-real-ip", "1.2.3.4")]);
+        let peer = Some("203.0.113.9".parse().expect("ip"));
+        assert_eq!(client_block(&spoofed, peer, true), "1.2.3.0/24");
+        assert_eq!(client_block(&spoofed, peer, false), "203.0.113.0/24");
+        assert_eq!(client_block(&HeaderMap::new(), None, false), "unknown");
+        assert_eq!(
+            client_block(&HeaderMap::new(), peer, true),
+            "203.0.113.0/24"
+        );
+    }
+
+    #[test]
+    fn secrets_compare_equal_only_when_they_are_equal() {
+        assert!(ct_eq("abc", "abc"));
+        assert!(!ct_eq("abc", "abd"));
+        assert!(!ct_eq("abc", "abcd"));
+        assert!(!ct_eq("", "a"));
+    }
+
+    #[test]
+    fn the_access_cookie_does_not_hold_the_code() {
+        let token = access_token("open sesame");
+        assert!(!token.contains("sesame"));
+        assert_eq!(token.len(), 64);
+        assert_ne!(token, access_token("open sesame!"));
+    }
+
+    #[test]
+    fn a_custom_window_counts_on_its_own_terms() {
+        let limiter = LoginLimiter::new();
+        for _ in 0..3 {
+            assert!(limiter.check_with("a", 100, 3, 60).is_ok());
+        }
+        assert!(limiter.check_with("a", 100, 3, 60).is_err());
+        assert!(limiter.check_with("a", 160, 3, 60).is_ok());
     }
 
     #[test]

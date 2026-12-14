@@ -34,25 +34,33 @@ pub async fn sweep(
     let mut report = SweepReport::default();
 
     let transfers = repository.list().map_err(|e| e.to_string())?;
-    for mut transfer in transfers {
-        let changed = transfer.expire_if_due(now);
-        if changed {
-            repository.update(&transfer).map_err(|e| e.to_string())?;
-            report.expired += 1;
+    for snapshot in transfers {
+        let id = snapshot.id();
+        let mut due = snapshot.clone();
+        if due.expire_if_due(now) {
+            // Changed in one transaction, so a download counted at this very
+            // moment is not written over by the row read a moment ago.
+            let marked = repository.modify(id, &mut |t| {
+                t.expire_if_due(now);
+                Ok(())
+            });
+            match marked {
+                Ok(_) => report.expired += 1,
+                Err(error) => {
+                    tracing::warn!(%error, %id, "could not mark a transfer as expired");
+                    continue;
+                }
+            }
         }
 
-        let removable = matches!(
-            transfer.state(),
-            TransferState::Expired | TransferState::Closed
-        );
-        if removable {
-            store
-                .delete_transfer(transfer.id())
-                .await
-                .map_err(|e| e.to_string())?;
-            report.removed += transfer.files().len();
+        if matches!(due.state(), TransferState::Expired | TransferState::Closed) {
+            // One bucket that refuses a delete must not hold back every other
+            // transfer: log it, go on, and the next pass tries again.
+            match store.delete_transfer(id).await {
+                Ok(()) => report.removed += due.files().len(),
+                Err(error) => tracing::warn!(%error, %id, "could not remove the chunks"),
+            }
         }
-        let _ = changed;
     }
 
     Ok(report)
@@ -225,22 +233,75 @@ pub async fn sweep_drafts(
         return Ok(0);
     }
     let mut removed = 0;
-    for mut transfer in repository.list().map_err(|e| e.to_string())? {
+    for transfer in repository.list().map_err(|e| e.to_string())? {
         if transfer.state() != TransferState::Uploading {
             continue;
         }
         if now - transfer.created_at() < time::Duration::hours(hours) {
             continue;
         }
-        store
-            .delete_transfer(transfer.id())
-            .await
-            .map_err(|e| e.to_string())?;
-        transfer.close();
-        repository.update(&transfer).map_err(|e| e.to_string())?;
-        removed += 1;
+        let id = transfer.id();
+        if let Err(error) = store.delete_transfer(id).await {
+            tracing::warn!(%error, %id, "could not remove an abandoned upload");
+            continue;
+        }
+        let closed = repository.modify(id, &mut |t| {
+            if t.state() == TransferState::Uploading {
+                t.close();
+            }
+            Ok(())
+        });
+        match closed {
+            Ok(_) => removed += 1,
+            Err(error) => tracing::warn!(%error, %id, "could not close an abandoned upload"),
+        }
     }
     Ok(removed)
+}
+
+/// Removes the rows of transfers that have been over for `days` days. Their
+/// chunks are gone by then; what is left is a line in the table that only makes
+/// every later pass longer. `0` keeps them for ever.
+pub async fn purge_rows(
+    repository: &dyn TransferRepository,
+    store: &dyn ChunkStore,
+    now: OffsetDateTime,
+    days: i64,
+) -> Result<usize, String> {
+    if days <= 0 {
+        return Ok(0);
+    }
+    let mut purged = 0;
+    for transfer in repository.list().map_err(|e| e.to_string())? {
+        if !matches!(
+            transfer.state(),
+            TransferState::Expired | TransferState::Closed
+        ) {
+            continue;
+        }
+        if now - transfer.expires_at() < time::Duration::days(days) {
+            continue;
+        }
+        let id = transfer.id();
+        if let Err(error) = store.delete_transfer(id).await {
+            tracing::warn!(%error, %id, "could not remove the chunks before purging the row");
+            continue;
+        }
+        match repository.delete(id) {
+            Ok(()) => purged += 1,
+            Err(error) => tracing::warn!(%error, %id, "could not purge a row"),
+        }
+    }
+    Ok(purged)
+}
+
+/// How long things are kept before the sweep removes them.
+#[derive(Debug, Clone, Copy)]
+pub struct SweepPolicy {
+    /// Hours after which an upload that never finished is given up.
+    pub draft_hours: i64,
+    /// Days a finished transfer's row stays after it expired, `0` for ever.
+    pub retention_days: i64,
 }
 
 pub fn spawn(
@@ -250,7 +311,7 @@ pub fn spawn(
     db: Arc<Store>,
     mailer: Option<MailerConfig>,
     base_url: String,
-    draft_hours: i64,
+    policy: SweepPolicy,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -265,10 +326,22 @@ pub fn spawn(
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "sweep failed"),
             }
-            match sweep_drafts(repository.as_ref(), store.as_ref(), now, draft_hours).await {
+            match sweep_drafts(repository.as_ref(), store.as_ref(), now, policy.draft_hours).await {
                 Ok(0) => {}
                 Ok(count) => tracing::info!(drafts = count, "abandoned uploads removed"),
                 Err(error) => tracing::warn!(%error, "sweeping drafts failed"),
+            }
+            match purge_rows(
+                repository.as_ref(),
+                store.as_ref(),
+                now,
+                policy.retention_days,
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(rows = count, "old transfer rows purged"),
+                Err(error) => tracing::warn!(%error, "purging old rows failed"),
             }
             remind_expiring(&db, repository.as_ref(), &mailer).await;
             sweep_requests(&db, &mailer, &base_url).await;
@@ -301,6 +374,84 @@ mod tests {
         let repository = Arc::new(Store::open(&database).expect("db"));
         let store = Arc::new(FileSystemChunked::new(&chunks).await.expect("store"));
         (repository, store, database, chunks)
+    }
+
+    /// The row of a transfer that has been over for a long time goes, the row of
+    /// a recent or a live one stays.
+    #[tokio::test]
+    async fn old_rows_are_purged_and_recent_ones_stay() {
+        let (repository, store, database, chunks) = setup().await;
+
+        let finished = |closed: bool| {
+            let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+            let file = transfer.add_file("a.bin", 1, 1).expect("file");
+            transfer
+                .file_mut(file)
+                .expect("file")
+                .mark_chunk(0)
+                .expect("chunk");
+            transfer.complete().expect("complete");
+            if closed {
+                transfer.close();
+            }
+            transfer
+        };
+        let old = finished(true);
+        let live = finished(false);
+        repository.insert(&old).expect("insert");
+        repository.insert(&live).expect("insert");
+
+        // Far enough ahead that the first one has been over for more than 30 days
+        // while the live one has simply expired a day ago.
+        let now = old.expires_at() + TimeDuration::days(31);
+        let purged = purge_rows(repository.as_ref(), store.as_ref(), now, 30)
+            .await
+            .expect("purge");
+        assert_eq!(purged, 1, "only the closed one is old enough");
+        assert!(repository.get(old.id()).expect("get").is_none());
+        assert!(
+            repository.get(live.id()).expect("get").is_some(),
+            "an available transfer is never purged, the sweep expires it first"
+        );
+
+        let none = purge_rows(repository.as_ref(), store.as_ref(), now, 0)
+            .await
+            .expect("purge");
+        assert_eq!(none, 0, "zero days keeps every row");
+
+        std::fs::remove_file(&database).ok();
+        std::fs::remove_dir_all(&chunks).ok();
+    }
+
+    /// A pass over an expired transfer marks it without writing over the row
+    /// with an older copy.
+    #[tokio::test]
+    async fn the_sweep_marks_expiry_and_keeps_the_count() {
+        let (repository, store, database, chunks) = setup().await;
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        let file = transfer.add_file("a.bin", 1, 1).expect("file");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
+        transfer.complete().expect("complete");
+        transfer
+            .register_download(OffsetDateTime::now_utc())
+            .expect("download");
+        repository.insert(&transfer).expect("insert");
+
+        let later = transfer.expires_at() + TimeDuration::seconds(1);
+        let report = sweep(repository.as_ref(), store.as_ref(), later)
+            .await
+            .expect("sweep");
+        assert_eq!(report.expired, 1);
+        let loaded = repository.get(transfer.id()).expect("get").expect("row");
+        assert_eq!(loaded.state(), TransferState::Expired);
+        assert_eq!(loaded.downloads(), 1);
+
+        std::fs::remove_file(&database).ok();
+        std::fs::remove_dir_all(&chunks).ok();
     }
 
     #[tokio::test]

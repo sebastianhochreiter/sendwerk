@@ -1000,7 +1000,7 @@ pub fn login_page(copy: &Copy) -> String {
         r##"<h1>Sendwerk</h1>
 <p class="lead">{hint}</p>
 <div class="card">
-  <form method="get">
+  <form method="post" action="access">
     <label class="field" for="code">{label}</label>
     <input id="code" name="code" type="password" autofocus>
     <button class="primary" type="submit">{send}</button>

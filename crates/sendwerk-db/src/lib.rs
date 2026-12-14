@@ -10,9 +10,9 @@
 //! the seam where a Postgres implementation goes when a deployment needs more
 //! than one instance.
 
-use redb::{Database, DatabaseError, ReadableTable, TableDefinition};
+use redb::{Database, DatabaseError, ReadableTable, ReadableTableMetadata, TableDefinition};
 use sendwerk_core::{
-    DownloadPolicy, FileEntry, FileId, Transfer, TransferId, TransferState, Validity,
+    DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState, Validity,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -61,9 +61,34 @@ impl From<serde_json::Error> for DbError {
     }
 }
 
+/// Why a [`TransferRepository::modify`] did not change anything.
+#[derive(Debug, thiserror::Error)]
+pub enum ModifyError {
+    #[error("transfer not found")]
+    NotFound,
+    /// The change itself was refused, nothing was written.
+    #[error(transparent)]
+    Rule(TransferError),
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
 pub trait TransferRepository: Send + Sync {
     fn insert(&self, transfer: &Transfer) -> Result<(), DbError>;
+    /// Overwrites the whole row. Only right for a transfer nobody else can be
+    /// changing at the same moment; everything that reads, changes and writes
+    /// back must use [`TransferRepository::modify`], or two requests lose each
+    /// other's update.
     fn update(&self, transfer: &Transfer) -> Result<(), DbError>;
+    /// Reads, changes and writes one transfer inside a single write
+    /// transaction. Writers are serialised, so two chunks arriving together both
+    /// end up recorded and a download limit cannot be overrun by a race. When
+    /// `change` returns an error nothing is written.
+    fn modify(
+        &self,
+        id: TransferId,
+        change: &mut dyn FnMut(&mut Transfer) -> Result<(), TransferError>,
+    ) -> Result<Transfer, ModifyError>;
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
     fn list(&self) -> Result<Vec<Transfer>, DbError>;
     fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError>;
@@ -209,7 +234,9 @@ impl Store {
             let _tokens = write.open_table(REQUEST_TOKENS)?;
         }
         write.commit()?;
-        Ok(Self { database })
+        let store = Self { database };
+        store.ensure_tables()?;
+        Ok(store)
     }
 
     fn write(&self, transfer: &Transfer) -> Result<(), DbError> {
@@ -234,6 +261,34 @@ impl TransferRepository for Store {
 
     fn update(&self, transfer: &Transfer) -> Result<(), DbError> {
         self.write(transfer)
+    }
+
+    fn modify(
+        &self,
+        id: TransferId,
+        change: &mut dyn FnMut(&mut Transfer) -> Result<(), TransferError>,
+    ) -> Result<Transfer, ModifyError> {
+        let key = id.to_string();
+        let write = self.database.begin_write().map_err(DbError::from)?;
+        let changed = {
+            let mut table = write.open_table(TRANSFERS).map_err(DbError::from)?;
+            let current = table
+                .get(key.as_str())
+                .map_err(DbError::from)?
+                .map(|value| value.value().to_string())
+                .ok_or(ModifyError::NotFound)?;
+            let row: Row = serde_json::from_str(&current).map_err(DbError::from)?;
+            let mut transfer = row.into_transfer()?;
+            change(&mut transfer).map_err(ModifyError::Rule)?;
+            let json =
+                serde_json::to_string(&Row::from_transfer(&transfer)).map_err(DbError::from)?;
+            table
+                .insert(key.as_str(), json.as_str())
+                .map_err(DbError::from)?;
+            transfer
+        };
+        write.commit().map_err(DbError::from)?;
+        Ok(changed)
     }
 
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError> {
@@ -280,12 +335,7 @@ impl TransferRepository for Store {
     fn count(&self) -> Result<u64, DbError> {
         let read = self.database.begin_read()?;
         let table = read.open_table(TRANSFERS)?;
-        let mut count = 0_u64;
-        for entry in table.iter()? {
-            entry.map_err(|e| DbError::Backend(e.to_string()))?;
-            count += 1;
-        }
-        Ok(count)
+        Ok(table.len()?)
     }
 }
 
@@ -417,6 +467,120 @@ mod tests {
         }
         std::fs::remove_file(&path).ok();
     }
+
+    /// Two chunks that arrive together must both be recorded. With a separate
+    /// read and write, the second writer put back the row it had read before the
+    /// first one finished, and a chunk went missing.
+    #[test]
+    fn concurrent_modifications_do_not_lose_each_other() {
+        let path = path();
+        let store = std::sync::Arc::new(Store::open(&path).expect("open"));
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        let file = transfer.add_file("big.bin", 64, 1).expect("file");
+        store.insert(&transfer).expect("insert");
+        let id = transfer.id();
+
+        let workers: Vec<_> = (0..8_u64)
+            .map(|worker| {
+                let store = std::sync::Arc::clone(&store);
+                std::thread::spawn(move || {
+                    for step in 0..8_u64 {
+                        let index = worker * 8 + step;
+                        store
+                            .modify(id, &mut |t| {
+                                t.file_mut(file).expect("file").mark_chunk(index)
+                            })
+                            .expect("modify");
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("worker");
+        }
+
+        let loaded = store.get(id).expect("get").expect("present");
+        assert!(
+            loaded.files()[0].missing().is_empty(),
+            "every chunk is kept"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// A download limit is checked and counted in one step.
+    #[test]
+    fn a_limit_of_one_survives_a_race() {
+        let path = path();
+        let store = std::sync::Arc::new(Store::open(&path).expect("open"));
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::new(1));
+        let file = transfer.add_file("a.bin", 1, 1).expect("file");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
+        transfer.complete().expect("complete");
+        store.insert(&transfer).expect("insert");
+        let id = transfer.id();
+
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let store = std::sync::Arc::clone(&store);
+                std::thread::spawn(move || {
+                    store
+                        .modify(id, &mut |t| t.register_download(OffsetDateTime::now_utc()))
+                        .is_ok()
+                })
+            })
+            .collect();
+        let granted = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("worker"))
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(granted, 1, "exactly one download passes");
+        assert_eq!(store.get(id).expect("get").expect("row").downloads(), 1);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_refused_change_writes_nothing_and_an_unknown_id_is_not_found() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let transfer = sample();
+        store.insert(&transfer).expect("insert");
+
+        let refused = store.modify(transfer.id(), &mut |t| {
+            t.set_description(Some("changed".into()));
+            Err(TransferError::NotAvailable)
+        });
+        assert!(matches!(
+            refused,
+            Err(ModifyError::Rule(TransferError::NotAvailable))
+        ));
+        let loaded = store.get(transfer.id()).expect("get").expect("row");
+        assert!(loaded.description().is_none(), "the refused change is gone");
+
+        let missing = store.modify(TransferId::new(), &mut |_| Ok(()));
+        assert!(matches!(missing, Err(ModifyError::NotFound)));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_user_is_found_by_id_also_after_a_restart() {
+        let path = path();
+        let user = User::new("a@example.org", "A", None);
+        {
+            let store = Store::open(&path).expect("open");
+            store.upsert_user(&user).expect("upsert");
+            let found = store.user_by_id(&user.id).expect("lookup").expect("user");
+            assert_eq!(found.email, "a@example.org");
+            assert!(store.user_by_id("nobody").expect("lookup").is_none());
+        }
+        let store = Store::open(&path).expect("reopen");
+        assert!(store.user_by_id(&user.id).expect("lookup").is_some());
+        std::fs::remove_file(&path).ok();
+    }
 }
 
 // --- users and sessions -----------------------------------------------------
@@ -424,6 +588,11 @@ mod tests {
 const USERS: TableDefinition<&str, &str> = TableDefinition::new("users");
 const SESSIONS: TableDefinition<&str, &str> = TableDefinition::new("sessions");
 const EVENTS: TableDefinition<u64, &str> = TableDefinition::new("events");
+/// Id to email, because the users table is keyed by email and a lookup by id
+/// used to read every user on every authenticated request.
+const USER_IDS: TableDefinition<&str, &str> = TableDefinition::new("user_ids");
+/// The audit trail is for the admin page, not an archive: it keeps the newest.
+const MAX_EVENTS: u64 = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -463,8 +632,27 @@ impl User {
 }
 
 impl Store {
+    /// Creates every table once, when the file is opened. It used to run before
+    /// each call, which made every read (a session lookup on every request) a
+    /// durable write transaction.
     fn ensure_tables(&self) -> Result<(), DbError> {
         let write = self.database.begin_write()?;
+        {
+            let users = write.open_table(USERS)?;
+            let mut ids = write.open_table(USER_IDS)?;
+            // Rebuilt on every start: cheap, and it repairs a file written by a
+            // version that had no index.
+            let mut pairs = Vec::new();
+            for entry in users.iter()? {
+                let (email, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+                if let Ok(user) = serde_json::from_str::<User>(value.value()) {
+                    pairs.push((user.id, email.value().to_string()));
+                }
+            }
+            for (id, email) in pairs {
+                ids.insert(id.as_str(), email.as_str())?;
+            }
+        }
         {
             let _ = write.open_table(USERS)?;
             let _ = write.open_table(SESSIONS)?;
@@ -480,19 +668,19 @@ impl Store {
     }
 
     pub fn upsert_user(&self, user: &User) -> Result<(), DbError> {
-        self.ensure_tables()?;
         let json = serde_json::to_string(user)?;
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(USERS)?;
             table.insert(user.email.as_str(), json.as_str())?;
+            let mut ids = write.open_table(USER_IDS)?;
+            ids.insert(user.id.as_str(), user.email.as_str())?;
         }
         write.commit()?;
         Ok(())
     }
 
     pub fn list_users(&self) -> Result<Vec<User>, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
         let table = read.open_table(USERS)?;
         let mut users: Vec<User> = Vec::new();
@@ -505,7 +693,6 @@ impl Store {
     }
 
     pub fn record_event(&self, kind: &str, actor: &str, subject: &str) -> Result<(), DbError> {
-        self.ensure_tables()?;
         let stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let json = serde_json::json!({
             "at": time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -518,13 +705,15 @@ impl Store {
         {
             let mut table = write.open_table(EVENTS)?;
             table.insert(stamp, json.as_str())?;
+            while table.len()? > MAX_EVENTS {
+                table.pop_first()?;
+            }
         }
         write.commit()?;
         Ok(())
     }
 
     pub fn recent_events(&self, limit: usize) -> Result<Vec<serde_json::Value>, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
         let table = read.open_table(EVENTS)?;
         let mut out: Vec<serde_json::Value> = Vec::new();
@@ -536,7 +725,6 @@ impl Store {
     }
 
     pub fn user_by_email(&self, email: &str) -> Result<Option<User>, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
         let table = read.open_table(USERS)?;
         let key = email.to_lowercase();
@@ -552,7 +740,6 @@ impl Store {
         user_id: &str,
         expires_at: i64,
     ) -> Result<(), DbError> {
-        self.ensure_tables()?;
         let json = serde_json::json!({ "user_id": user_id, "expires_at": expires_at }).to_string();
         let write = self.database.begin_write()?;
         {
@@ -566,7 +753,6 @@ impl Store {
     /// Sessions of people who never come back are never seen again, so nothing
     /// would ever delete them. One pass over the table keeps it small.
     pub fn purge_expired_sessions(&self, now: i64) -> Result<usize, DbError> {
-        self.ensure_tables()?;
         let write = self.database.begin_write()?;
         let mut removed = 0;
         {
@@ -590,7 +776,6 @@ impl Store {
     }
 
     pub fn session_user(&self, token: &str) -> Result<Option<(String, i64)>, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
         let table = read.open_table(SESSIONS)?;
         let Some(value) = table.get(token)? else {
@@ -607,7 +792,6 @@ impl Store {
     }
 
     pub fn delete_session(&self, token: &str) -> Result<(), DbError> {
-        self.ensure_tables()?;
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(SESSIONS)?;
@@ -618,17 +802,16 @@ impl Store {
     }
 
     pub fn user_by_id(&self, id: &str) -> Result<Option<User>, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
-        let table = read.open_table(USERS)?;
-        for entry in table.iter()? {
-            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
-            let user: User = serde_json::from_str(value.value())?;
-            if user.id == id {
-                return Ok(Some(user));
-            }
-        }
-        Ok(None)
+        let ids = read.open_table(USER_IDS)?;
+        let Some(email) = ids.get(id)?.map(|value| value.value().to_string()) else {
+            return Ok(None);
+        };
+        let users = read.open_table(USERS)?;
+        let Some(value) = users.get(email.as_str())? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(value.value())?))
     }
 }
 
@@ -636,7 +819,6 @@ impl Store {
     /// Marks a key as seen. Returns true the first time, false afterwards.
     /// Used for things that must happen once, like an expiry reminder.
     pub fn mark_once(&self, key: &str) -> Result<bool, DbError> {
-        self.ensure_tables()?;
         let write = self.database.begin_write()?;
         let first = {
             let mut table = write.open_table(MARKS)?;
@@ -676,7 +858,6 @@ impl Store {
         consent: &str,
         at: i64,
     ) -> Result<(), DbError> {
-        self.ensure_tables()?;
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(NEWS)?;
@@ -703,7 +884,6 @@ impl Store {
 
     /// Returns the address that belongs to a confirmation link.
     pub fn news_by_token(&self, token: &str) -> Result<Option<Subscriber>, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
         let table = read.open_table(NEWS)?;
         for entry in table.iter()? {
@@ -718,7 +898,6 @@ impl Store {
 
     /// Moves an address to "confirmed" or "out".
     pub fn news_set_state(&self, email: &str, state: &str) -> Result<(), DbError> {
-        self.ensure_tables()?;
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(NEWS)?;
@@ -737,7 +916,6 @@ impl Store {
 
     /// How many addresses confirmed, for the admin page.
     pub fn news_confirmed_count(&self) -> Result<usize, DbError> {
-        self.ensure_tables()?;
         let read = self.database.begin_read()?;
         let table = read.open_table(NEWS)?;
         let mut count = 0;

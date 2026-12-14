@@ -121,13 +121,17 @@ fn pending() -> &'static Mutex<HashMap<String, Pending>> {
 }
 
 fn remember(state: String, entry: Pending) {
-    let mut map = pending().lock().expect("state map");
+    let mut map = pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     map.retain(|_, value| value.started.elapsed() < STATE_TTL);
     map.insert(state, entry);
 }
 
 fn take(state: &str) -> Option<Pending> {
-    let mut map = pending().lock().expect("state map");
+    let mut map = pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let entry = map.remove(state)?;
     (entry.started.elapsed() < STATE_TTL).then_some(entry)
 }
@@ -136,7 +140,10 @@ async fn discover(config: &Config) -> Result<Discovery, String> {
     static CACHE: std::sync::OnceLock<Mutex<Option<(Instant, String, Discovery)>>> =
         std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
-    if let Some((at, issuer, discovery)) = cache.lock().expect("discovery cache").as_ref()
+    if let Some((at, issuer, discovery)) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
         && at.elapsed() < DISCOVERY_TTL
         && issuer == &config.issuer
     {
@@ -160,7 +167,9 @@ async fn discover(config: &Config) -> Result<Discovery, String> {
             discovery.issuer, config.issuer
         ));
     }
-    *cache.lock().expect("discovery cache") =
+    *cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
         Some((Instant::now(), config.issuer.clone(), discovery.clone()));
     Ok(discovery)
 }
@@ -328,7 +337,14 @@ async fn verify_id_token(
     }
     let kid = header.get("kid").and_then(|v| v.as_str());
 
-    let keys: JwkSet = reqwest::get(&discovery.jwks_uri)
+    // A provider that never answers must not hold a sign in open for ever.
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| format!("http client: {error}"))?;
+    let keys: JwkSet = client
+        .get(&discovery.jwks_uri)
+        .send()
         .await
         .map_err(|error| format!("jwks unreachable: {error}"))?
         .json()
@@ -646,6 +662,16 @@ async fn sign_in(
         Some(user) => {
             if user.disabled {
                 return Err("this account is disabled".into());
+            }
+            // An address is no proof by itself. Taking over an existing account
+            // by it needs the provider to say the address is verified, unless
+            // this very identity has signed in to it before.
+            let known_identity = user.issuer.as_deref() == Some(config.issuer.as_str())
+                && user.subject.as_deref() == Some(claims.sub.as_str());
+            if config.require_verified && claims.email_verified != Some(true) && !known_identity {
+                return Err(crate::oidc_unverified_text(
+                    claims.email.as_deref().unwrap_or(&email),
+                ));
             }
             user
         }

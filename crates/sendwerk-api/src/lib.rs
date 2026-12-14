@@ -25,7 +25,7 @@ use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, TransferState,
     Validity, ValidityError,
 };
-use sendwerk_db::{DbError, Store, TransferRepository, User};
+use sendwerk_db::{DbError, ModifyError, Store, TransferRepository, User};
 use sendwerk_storage::{ChunkStore, FileSystemChunked, S3Chunked, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,6 +37,7 @@ mod abuse;
 mod auth;
 mod hook;
 mod mail;
+mod news;
 mod oidc;
 mod requests;
 mod scan;
@@ -85,6 +86,18 @@ pub struct AppState {
     upload_begins: u32,
     upload_bytes: u64,
     upload_limit: Arc<requests::UploadLimiter>,
+    /// Whether `X-Real-IP` and `X-Forwarded-For` say who is calling. True behind
+    /// a reverse proxy, which is how this is meant to run; an instance that
+    /// faces the internet itself sets `SENDWERK_TRUST_PROXY=0` and counts by the
+    /// address of the connection.
+    trust_proxy: bool,
+    /// Attempts at a link password, per network block and transfer.
+    unlock_limit: Arc<auth::LoginLimiter>,
+    /// Newsletter requests per network block, whatever the address in the form.
+    news_block_limit: Arc<auth::LoginLimiter>,
+    /// Transfers that are being completed right now (the scan can take a while).
+    /// They take no more chunks in that time.
+    completing: Arc<std::sync::Mutex<std::collections::HashSet<TransferId>>>,
 }
 
 impl AppState {
@@ -146,6 +159,13 @@ impl AppState {
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(5 * 1024 * 1024 * 1024),
             upload_limit: Arc::new(requests::UploadLimiter::new()),
+            trust_proxy: !matches!(
+                std::env::var("SENDWERK_TRUST_PROXY").as_deref(),
+                Ok("0" | "false" | "no")
+            ),
+            unlock_limit: Arc::new(auth::LoginLimiter::new()),
+            news_block_limit: Arc::new(auth::LoginLimiter::new()),
+            completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
                     .ok()
@@ -163,6 +183,10 @@ impl AppState {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        // Addresses are free to invent, so the table must not grow with them.
+        if seen.len() > 10_000 {
+            seen.retain(|_, (_, start)| now - *start <= 3600);
+        }
         let entry = seen.entry(email.to_string()).or_insert((0, now));
         if now - entry.1 > 3600 {
             *entry = (1, now);
@@ -179,18 +203,69 @@ impl AppState {
         let Some(expected) = self.access_code.as_deref() else {
             return true;
         };
+        let token = auth::access_token(expected);
         if let Some(cookies) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
             for cookie in cookies.split(';') {
                 let cookie = cookie.trim();
                 if let Some(value) = cookie.strip_prefix("sendwerk_access=")
-                    && value == expected
+                    && auth::ct_eq(value, &token)
                 {
                     return true;
                 }
             }
         }
-        query.is_some_and(|value| value == expected)
+        query.is_some_and(|value| auth::ct_eq(value, expected))
     }
+
+    fn is_completing(&self, id: TransferId) -> bool {
+        self.completing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&id)
+    }
+
+    /// Marks a transfer as being completed. `None` when another request is
+    /// already doing it. The mark goes when the guard is dropped.
+    fn begin_completing(&self, id: TransferId) -> Option<CompletingGuard> {
+        let inserted = self
+            .completing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id);
+        inserted.then(|| CompletingGuard {
+            set: Arc::clone(&self.completing),
+            id,
+        })
+    }
+
+    /// Where a request is counted: by the proxy header or by the connection.
+    fn block_of(&self, headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> String {
+        auth::client_block(headers, peer, self.trust_proxy)
+    }
+}
+
+struct CompletingGuard {
+    set: Arc<std::sync::Mutex<std::collections::HashSet<TransferId>>>,
+    id: TransferId,
+}
+
+impl Drop for CompletingGuard {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+/// The cookie that remembers a correct access code. It carries a digest of the
+/// code, not the code.
+fn access_cookie(code: &str, secure: bool) -> String {
+    format!(
+        "sendwerk_access={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{}",
+        auth::access_token(code),
+        if secure { "; Secure" } else { "" }
+    )
 }
 
 async fn require_access(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -254,44 +329,72 @@ async fn index(
     if !state.is_authorized(&headers, provided) {
         return with_lang_cookie(html(ui::login_page(&copy)), &lang, &headers);
     }
-    // The cookie for a correct code has to be set before the redirect to the
-    // login page, otherwise the code is forgotten the moment a sign in is
-    // required and the visitor has to type it twice.
-    let granted = match (&state.access_code, query.get("code")) {
-        (Some(expected), Some(entered)) if entered == expected => {
-            let secure = if auth::is_https(&headers) {
-                "; Secure"
-            } else {
-                ""
-            };
-            Some(format!(
-                "sendwerk_access={expected}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}"
-            ))
-        }
-        _ => None,
-    };
-
-    if state.auth_required && auth::current_user(&state.db, &headers).await.is_none() {
-        let mut response = redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
-        if let Some(cookie) = granted
-            && let Ok(value) = cookie.parse()
-        {
-            response.headers_mut().append(header::SET_COOKIE, value);
-        }
-        return response;
+    // A code in the address (an old bookmark, a script) becomes the cookie and
+    // leaves the URL at once, so it does not stay in history, logs or the
+    // Referer of the next page.
+    if let (Some(entered), Some(code)) = (provided, state.access_code.as_deref())
+        && auth::ct_eq(entered, code)
+    {
+        return redirect_with_cookie(
+            &format!("{}/", prefix_of(&headers)),
+            &access_cookie(code, auth::is_https(&headers)),
+        );
     }
 
-    let mut page = with_lang_cookie(
+    if state.auth_required && auth::current_user(&state.db, &headers).await.is_none() {
+        return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
+    }
+
+    with_lang_cookie(
         Html(ui::upload_page(&copy)).into_response(),
         &lang,
         &headers,
-    );
-    if let Some(cookie) = granted
-        && let Ok(value) = cookie.parse()
+    )
+}
+
+#[derive(Deserialize)]
+struct AccessForm {
+    code: String,
+}
+
+/// POST /access: the code goes in the body, not in the address.
+async fn access_submit(
+    State(state): State<AppState>,
+    auth::Peer(peer): auth::Peer,
+    headers: HeaderMap,
+    Form(form): Form<AccessForm>,
+) -> Response {
+    let lang = lang_of(&headers, &HashMap::new());
+    let copy = ui::copy_for(&lang);
+    let prefix = prefix_of(&headers);
+    let Some(expected) = state.access_code.as_deref() else {
+        return redirect_with_cookie(&format!("{prefix}/"), "");
+    };
+    let block = state.block_of(&headers, peer);
+    if let Err(wait) = state
+        .login_limit
+        .check(&block, OffsetDateTime::now_utc().unix_timestamp())
     {
-        page.headers_mut().append(header::SET_COOKIE, value);
+        let text = copy
+            .err_too_many
+            .replace("{n}", &((wait + 59) / 60).to_string());
+        let mut response = html(ui::error_page(&copy, copy.provider_title, &text));
+        *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        if let Ok(value) = wait.to_string().parse() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
     }
-    page
+    if auth::ct_eq(form.code.trim(), expected) {
+        state.login_limit.forget(&block);
+        return redirect_with_cookie(
+            &format!("{prefix}/"),
+            &access_cookie(expected, auth::is_https(&headers)),
+        );
+    }
+    let mut response = html(ui::login_page(&copy));
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
+    response
 }
 
 /// The page a recipient opens. It carries no secrets, so it works without the
@@ -510,6 +613,7 @@ struct UnlockForm {
 async fn unlock_transfer(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    auth::Peer(peer): auth::Peer,
     headers: HeaderMap,
     Form(form): Form<UnlockForm>,
 ) -> Response {
@@ -517,6 +621,28 @@ async fn unlock_transfer(
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
     let prefix = prefix_of(&headers);
+    // A link password can be as short as four characters, so guessing it has to
+    // be slow: ten tries per network and transfer in a quarter of an hour.
+    let key = format!("{}|{id}", state.block_of(&headers, peer));
+    if let Err(wait) = state.unlock_limit.check_with(
+        &key,
+        OffsetDateTime::now_utc().unix_timestamp(),
+        auth::LOGIN_LIMIT,
+        auth::LOGIN_WINDOW_SECONDS,
+    ) {
+        let mut response = html(ui::error_page(
+            &copy,
+            copy.download_title,
+            &copy
+                .err_too_many
+                .replace("{n}", &((wait + 59) / 60).to_string()),
+        ));
+        *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        if let Ok(value) = wait.to_string().parse() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     let Ok(Some(transfer)) = state.transfers.get(id) else {
         return (
             StatusCode::NOT_FOUND,
@@ -538,6 +664,7 @@ async fn unlock_transfer(
         )
             .into_response();
     }
+    state.unlock_limit.forget(&key);
     let cookie = format!(
         "{SHARE_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         share_value(id, hash),
@@ -655,6 +782,7 @@ struct LoginForm {
 
 async fn login_submit(
     State(state): State<AppState>,
+    auth::Peer(peer): auth::Peer,
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
@@ -662,9 +790,7 @@ async fn login_submit(
     let copy = ui::copy_for(&lang);
 
     // Before anything expensive: ten attempts per network per quarter hour.
-    let block = auth::client_ip(&headers)
-        .map(|ip| auth::net_block(&ip))
-        .unwrap_or_else(|| "unknown".to_string());
+    let block = state.block_of(&headers, peer);
     if let Err(wait) = state
         .login_limit
         .check(&block, OffsetDateTime::now_utc().unix_timestamp())
@@ -689,6 +815,9 @@ async fn login_submit(
     let user = match state.db.user_by_email(&form.email) {
         Ok(Some(user)) => user,
         _ => {
+            // Same wait as for a real account, so the answer does not tell
+            // whether the address exists.
+            auth::spend_verify_time(&form.password);
             return html(ui::sign_in_page(
                 &copy,
                 state.oidc.is_some(),
@@ -700,6 +829,7 @@ async fn login_submit(
     };
 
     let Some(hash) = user.password_hash.clone() else {
+        auth::spend_verify_time(&form.password);
         return html(ui::sign_in_page(
             &copy,
             state.oidc.is_some(),
@@ -827,11 +957,10 @@ async fn logout_submit(State(state): State<AppState>, headers: HeaderMap) -> Res
     )
 }
 
-fn home_url(state: &AppState, headers: &HeaderMap) -> String {
-    match &state.access_code {
-        Some(code) => format!("{}/?code={}", prefix_of(headers), code),
-        None => format!("{}/", prefix_of(headers)),
-    }
+/// Where a sign in lands. The access code is not part of the address: the
+/// cookie that was set when the code was entered already carries it.
+fn home_url(_state: &AppState, headers: &HeaderMap) -> String {
+    format!("{}/", prefix_of(headers))
 }
 
 fn redirect_with_cookie(location: &str, cookie: &str) -> Response {
@@ -1151,9 +1280,10 @@ async fn admin_page(
 async fn admin_toggle(
     State(state): State<AppState>,
     user: auth::CurrentUser,
+    headers: HeaderMap,
     Path(target): Path<String>,
 ) -> Response {
-    let prefix = prefix_of(&HeaderMap::new());
+    let prefix = prefix_of(&headers);
     let Some(user) = user.0 else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -1184,10 +1314,11 @@ struct QuotaForm {
 async fn admin_quota(
     State(state): State<AppState>,
     user: auth::CurrentUser,
+    headers: HeaderMap,
     Path(target): Path<String>,
     Form(form): Form<QuotaForm>,
 ) -> Response {
-    let prefix = prefix_of(&HeaderMap::new());
+    let prefix = prefix_of(&headers);
     let Some(user) = user.0 else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -1208,287 +1339,6 @@ async fn admin_quota(
         );
     }
     redirect_with_cookie(&format!("{prefix}/admin"), "")
-}
-
-// --- newsletter -------------------------------------------------------------
-//
-// The landing page is static and lives on GitHub Pages, so the form cannot post
-// to werkmail directly: that endpoint sends no CORS headers. This route is a
-// thin, rate limited proxy that forwards one address and the consent wording.
-
-#[derive(Debug, Deserialize)]
-struct SubscribeForm {
-    email: String,
-    #[serde(default)]
-    consent_text: Option<String>,
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(default)]
-    website: Option<String>,
-}
-
-fn allowed_origin(headers: &HeaderMap) -> Option<String> {
-    let origin = headers.get(header::ORIGIN)?.to_str().ok()?;
-    let allowed = std::env::var("SENDWERK_NEWS_ORIGINS").unwrap_or_else(|_| {
-        "https://sebastianhochreiter.github.io,http://127.0.0.1:8899,http://localhost:8899".into()
-    });
-    allowed
-        .split(',')
-        .map(str::trim)
-        .find(|entry| *entry == origin)
-        .map(str::to_string)
-}
-
-fn with_cors(mut response: Response, headers: &HeaderMap) -> Response {
-    if let Some(origin) = allowed_origin(headers)
-        && let Ok(value) = origin.parse()
-    {
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
-        if let Ok(value) = "content-type".parse() {
-            response
-                .headers_mut()
-                .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, value);
-        }
-        if let Ok(value) = "POST, OPTIONS".parse() {
-            response
-                .headers_mut()
-                .insert(header::ACCESS_CONTROL_ALLOW_METHODS, value);
-        }
-    }
-    response
-}
-
-async fn news_preflight(headers: HeaderMap) -> Response {
-    with_cors(StatusCode::NO_CONTENT.into_response(), &headers)
-}
-
-/// Every sentence the newsletter hands back, in both languages. Keeping them in
-/// one table means a new message cannot be added in only one language.
-struct NewsText {
-    check_inbox: &'static str,
-    invalid_email: &'static str,
-    too_many: &'static str,
-    not_configured: &'static str,
-    failed: &'static str,
-    page_unknown_link: &'static str,
-    page_error: &'static str,
-    page_confirmed: &'static str,
-    page_unsubscribed: &'static str,
-    missing_token: &'static str,
-    missing_token_retry: &'static str,
-    link_expired: &'static str,
-    store_failed: &'static str,
-    read_failed: &'static str,
-    confirmed: &'static str,
-    unsubscribed: &'static str,
-    home: &'static str,
-}
-
-const NEWS_DE: NewsText = NewsText {
-    check_inbox: "Bitte bestätigen Sie die Mail in Ihrem Postfach.",
-    invalid_email: "Bitte geben Sie eine gültige E-Mail-Adresse an.",
-    too_many: "Zu viele Anfragen. Bitte später erneut.",
-    not_configured: "Der Versand ist gerade nicht eingerichtet. Bitte später erneut.",
-    failed: "Das hat nicht geklappt. Bitte später erneut.",
-    page_unknown_link: "Unbekannter Link",
-    page_error: "Fehler",
-    page_confirmed: "Eingetragen",
-    page_unsubscribed: "Ausgetragen",
-    missing_token: "Diesem Link fehlt die Kennung.",
-    missing_token_retry: "Diesem Link fehlt die Kennung. Bitte fordern Sie die Mail erneut an.",
-    link_expired: "Dieser Link ist nicht mehr gültig.",
-    store_failed: "Der Eintrag konnte nicht gespeichert werden. Bitte später erneut.",
-    read_failed: "Der Eintrag konnte nicht gelesen werden. Bitte später erneut.",
-    confirmed: "Danke, Ihre Anmeldung ist bestätigt. Sie hören von uns, wenn es etwas zu berichten gibt, und sonst nicht.",
-    unsubscribed: "Ihre Adresse ist entfernt. Es kommt nichts mehr.",
-    home: "Zur Startseite",
-};
-
-const NEWS_EN: NewsText = NewsText {
-    check_inbox: "Please confirm the mail in your inbox.",
-    invalid_email: "Please enter a valid email address.",
-    too_many: "Too many requests. Please try again later.",
-    not_configured: "Sending is not set up right now. Please try again later.",
-    failed: "That did not work. Please try again later.",
-    page_unknown_link: "Unknown link",
-    page_error: "Error",
-    page_confirmed: "Confirmed",
-    page_unsubscribed: "Unsubscribed",
-    missing_token: "This link carries no identifier.",
-    missing_token_retry: "This link carries no identifier. Please request the mail again.",
-    link_expired: "This link is no longer valid.",
-    store_failed: "The entry could not be saved. Please try again later.",
-    read_failed: "The entry could not be read. Please try again later.",
-    confirmed: "Thank you, your subscription is confirmed. You hear from us when there is something to report, and otherwise not.",
-    unsubscribed: "Your address is removed. Nothing more will arrive.",
-    home: "Go to the start page",
-};
-
-fn news_text(lang: mail::Lang) -> &'static NewsText {
-    match lang {
-        mail::Lang::De => &NEWS_DE,
-        mail::Lang::En => &NEWS_EN,
-    }
-}
-
-async fn news_subscribe(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    Json(body): Json<SubscribeForm>,
-) -> Response {
-    let lang = mail::Lang::parse(&lang_of(&headers, &query));
-    let text = news_text(lang);
-    let answer = |status: StatusCode, message: &str| {
-        with_cors(
-            (status, Json(json!({ "message": message }))).into_response(),
-            &headers,
-        )
-    };
-
-    // A hidden field only a script fills. Silent success, so a bot learns nothing.
-    if body
-        .website
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        return answer(StatusCode::OK, text.check_inbox);
-    }
-
-    let consent = body.consent_text.clone().unwrap_or_else(|| {
-        match lang {
-            mail::Lang::De => "Ich möchte den Sendwerk-Newsletter erhalten.",
-            mail::Lang::En => "I want to receive the Sendwerk newsletter.",
-        }
-        .to_string()
-    });
-    let source = body.source.clone().unwrap_or_else(|| "landing".to_string());
-
-    let email = body.email.trim().to_lowercase();
-    let plausible = email.len() >= 6
-        && email.matches('@').count() == 1
-        && !email.contains(char::is_whitespace)
-        && email
-            .split('@')
-            .nth(1)
-            .is_some_and(|domain| domain.contains('.'));
-    if !plausible {
-        return answer(StatusCode::BAD_REQUEST, text.invalid_email);
-    }
-
-    if !state.note_subscribe(email.as_str()) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, text.too_many);
-    }
-
-    let Some(mailer) = state.mailer.clone() else {
-        return answer(StatusCode::SERVICE_UNAVAILABLE, text.not_configured);
-    };
-
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    if let Err(error) = state.db.news_pending(&email, &token, &consent, now) {
-        tracing::warn!(%error, "newsletter could not be stored");
-        return answer(StatusCode::INTERNAL_SERVER_ERROR, text.failed);
-    }
-
-    match mail::send_news_confirmation(&mailer, &email, &token, lang).await {
-        Ok(()) => {
-            let _ = state.db.record_event("news.requested", &source, &email);
-            answer(StatusCode::OK, text.check_inbox)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "newsletter confirmation mail failed");
-            answer(StatusCode::BAD_GATEWAY, text.failed)
-        }
-    }
-}
-
-/// The consent page behind the link in the confirmation mail.
-async fn news_confirm(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    let lang = mail::Lang::parse(&lang_of(&headers, &query));
-    let text = news_text(lang);
-
-    let Some(token) = query.get("t").map(String::as_str) else {
-        return news_page(
-            &state,
-            lang,
-            text.page_unknown_link,
-            text.missing_token_retry,
-        );
-    };
-
-    match state.db.news_by_token(token) {
-        Ok(Some(record)) => {
-            if state.db.news_set_state(&record.email, "confirmed").is_err() {
-                return news_page(&state, lang, text.page_error, text.store_failed);
-            }
-            let _ = state
-                .db
-                .record_event("news.confirmed", "landing", &record.email);
-            news_page(&state, lang, text.page_confirmed, text.confirmed)
-        }
-        Ok(None) => news_page(&state, lang, text.page_unknown_link, text.link_expired),
-        Err(_) => news_page(&state, lang, text.page_error, text.read_failed),
-    }
-}
-
-/// One click out, no questions asked.
-async fn news_unsubscribe(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    let lang = mail::Lang::parse(&lang_of(&headers, &query));
-    let text = news_text(lang);
-
-    let Some(token) = query.get("t").map(String::as_str) else {
-        return news_page(&state, lang, text.page_unknown_link, text.missing_token);
-    };
-
-    match state.db.news_by_token(token) {
-        Ok(Some(record)) => {
-            let _ = state.db.news_set_state(&record.email, "out");
-            let _ = state
-                .db
-                .record_event("news.unsubscribed", "landing", &record.email);
-            if let Some(mailer) = state.mailer.clone() {
-                let address = record.email.clone();
-                tokio::spawn(async move {
-                    let _ = mail::send_news_farewell(&mailer, &address, lang).await;
-                });
-            }
-            news_page(&state, lang, text.page_unsubscribed, text.unsubscribed)
-        }
-        Ok(None) => news_page(&state, lang, text.page_unknown_link, text.link_expired),
-        Err(_) => news_page(&state, lang, text.page_error, text.read_failed),
-    }
-}
-
-fn news_page(state: &AppState, lang: mail::Lang, title: &str, message: &str) -> Response {
-    let home = if state.base_url.is_empty() {
-        "/".to_string()
-    } else {
-        format!("{}/", state.base_url)
-    };
-    let home_label = news_text(lang).home;
-    html(format!(
-        r#"<!DOCTYPE html><html lang="{code}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Sendwerk</title>
-<style>
-body{{margin:0;background:#f5f6f8;color:#151a1f;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
-main{{max-width:560px;margin:12vh auto;padding:36px;background:#fff;border:1px solid #e2e6eb;border-radius:16px}}
-h1{{font-size:24px;margin:0 0 12px}}p{{margin:0 0 18px;color:#5c6673}}
-a{{display:inline-block;padding:11px 16px;border-radius:10px;background:#0e4a3a;color:#fff;text-decoration:none;font-weight:600}}
-</style></head><body><main><h1>{title}</h1><p>{message}</p><a href="{home}">{home_label}</a></main></body></html>"#,
-        code = lang.code()
-    ))
 }
 
 fn html(body: String) -> Response {
@@ -1535,6 +1385,7 @@ pub fn router(state: AppState) -> Router {
         .route("/t/{id}/view/{file_id}", get(view_file))
         .route("/login", get(login_page))
         .route("/register", get(register_page))
+        .route("/access", post(access_submit))
         .route("/auth/login", post(login_submit))
         .route("/abuse", get(abuse::page_get).post(abuse::page_post))
         .route("/openapi.json", get(openapi))
@@ -1547,10 +1398,10 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout_submit))
         .route(
             "/news/subscribe",
-            post(news_subscribe).options(news_preflight),
+            post(news::news_subscribe).options(news::news_preflight),
         )
-        .route("/news/confirm", get(news_confirm))
-        .route("/news/unsubscribe", get(news_unsubscribe))
+        .route("/news/confirm", get(news::news_confirm))
+        .route("/news/unsubscribe", get(news::news_unsubscribe))
         .route("/my", get(my_page))
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))
@@ -1581,7 +1432,60 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(
             state.chunk_size.saturating_add(1024 * 1024) as usize,
         ))
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// Headers for every answer. Nothing here changes what a page does; it closes
+/// doors a browser would otherwise leave open: framing the pages, guessing a
+/// content type, passing the address on in the Referer, and running script that
+/// somebody managed to put in a page or a file.
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let is_html = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"));
+    let kind = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("DENY"));
+    if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        if is_html {
+            // The pages carry their own small script and style, so those stay
+            // allowed; everything else must come from this origin.
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+                     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                     frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                ),
+            );
+        } else if kind.starts_with("image/")
+            || kind.starts_with("video/")
+            || kind.starts_with("audio/")
+            || kind.starts_with("text/plain")
+        {
+            // A file shown inline is content, not a page of ours.
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+            );
+        }
+    }
+    response
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1633,6 +1537,16 @@ enum ApiError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Db(#[from] DbError),
+}
+
+impl From<ModifyError> for ApiError {
+    fn from(error: ModifyError) -> Self {
+        match error {
+            ModifyError::NotFound => Self::TransferNotFound,
+            ModifyError::Rule(rule) => Self::Transfer(rule),
+            ModifyError::Db(db) => Self::Db(db),
+        }
+    }
 }
 
 impl From<ValidityError> for ApiError {
@@ -1923,6 +1837,7 @@ struct AddFileResponse {
 
 async fn add_file(
     State(state): State<AppState>,
+    auth::Peer(peer): auth::Peer,
     Path(id): Path<TransferId>,
     headers: HeaderMap,
     Json(body): Json<AddFile>,
@@ -1931,8 +1846,9 @@ async fn add_file(
 
     // Die Bremse sitzt beim Anlegen, nicht beim ersten Byte: wer zu viel will,
     // erfaehrt es, bevor er etwas hochlaedt.
-    if let Some(ip) = auth::client_ip(&headers) {
-        let block = auth::net_block(&ip);
+    // Without a usable address the request still counts, against a shared block.
+    {
+        let block = state.block_of(&headers, peer);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         if let Err(retry) = state.upload_limit.reserve_with(
             &block,
@@ -1945,7 +1861,7 @@ async fn add_file(
         }
     }
 
-    let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
 
     if let Some(owner) = transfer.owner().map(str::to_string)
         && let Some(user) = state.db.user_by_id(&owner)?
@@ -1983,8 +1899,12 @@ async fn add_file(
     // Ein Name aus dem Browser ist eine Behauptung. Ein Ordner darf mitkommen
     // ("urlaub/strand.jpg"), ein Pfad nach oben nicht.
     let name = sanitise_file_name(&body.name)?;
-    let file_id = transfer.add_file(name, body.size, chunk_size)?;
-    state.transfers.update(&transfer)?;
+    let mut file_id = None;
+    let transfer = state.transfers.modify(id, &mut |t| {
+        file_id = Some(t.add_file(name.clone(), body.size, chunk_size)?);
+        Ok(())
+    })?;
+    let file_id = file_id.ok_or(ApiError::FileNotFound)?;
     let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
     Ok(Json(AddFileResponse {
         file_id,
@@ -2013,18 +1933,32 @@ fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
     Ok(joined)
 }
 
+/// Chunks are taken while a transfer is uploading and not a moment longer.
+/// Afterwards the bytes are final: they have been scanned, mailed about and
+/// possibly downloaded, and replacing one would swap the file under all of that.
 async fn put_chunk(
     State(state): State<AppState>,
     Path((id, file_id, index)): Path<(TransferId, FileId, u64)>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    if transfer.expire_if_due(OffsetDateTime::now_utc()) {
+        return Err(ApiError::Transfer(TransferError::Expired));
+    }
+    if state.is_completing(id) {
+        return Err(ApiError::Transfer(TransferError::NotUploading));
+    }
     let expected = transfer
         .file(file_id)
         .ok_or(ApiError::FileNotFound)?
         .grid()
         .chunk_len(index)
         .map_err(|_| ApiError::Transfer(TransferError::ChunkNotInFile { index }))?;
+    // Checked again inside the transaction below; this one keeps the bytes of a
+    // refused chunk off the disk in the usual case.
+    if !matches!(transfer.state(), TransferState::Uploading) {
+        return Err(ApiError::Transfer(TransferError::NotUploading));
+    }
 
     if body.len() as u64 != expected {
         return Err(ApiError::ChunkLength {
@@ -2034,11 +1968,9 @@ async fn put_chunk(
     }
 
     state.store.put_chunk(id, file_id, index, &body).await?;
-    transfer
-        .file_mut(file_id)
-        .ok_or(ApiError::FileNotFound)?
-        .mark_chunk(index)?;
-    state.transfers.update(&transfer)?;
+    state
+        .transfers
+        .modify(id, &mut |t| t.receive_chunk(file_id, index))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2046,32 +1978,42 @@ async fn complete(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
 ) -> Result<Json<TransferView>, ApiError> {
-    let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    // While the scan runs no chunk may be replaced, and a second `complete` for
+    // the same transfer has nothing to add.
+    let Some(_completing) = state.begin_completing(id) else {
+        return Err(ApiError::Transfer(TransferError::NotUploading));
+    };
+    let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    let mut checked = transfer.clone();
 
-    match transfer.complete() {
+    match checked.complete() {
         Ok(()) => {
             // Vor dem Link wird geprueft, nicht danach: was schon als krank
             // bekannt ist, geht nicht raus.
             if let Some(scanner) = state.scanner.clone() {
-                match scan::scan_transfer(&scanner, &state.store, &transfer).await {
+                match scan::scan_transfer(&scanner, &state.store, &checked).await {
                     Ok(scan::Verdict::Clean) => {}
                     Ok(scan::Verdict::Infected(what)) => {
                         tracing::warn!(%what, "upload refused by the scanner");
-                        transfer.close();
-                        state.transfers.update(&transfer)?;
+                        state.transfers.modify(id, &mut |t| {
+                            t.close();
+                            Ok(())
+                        })?;
                         return Err(ApiError::Infected(what));
                     }
                     Err(error) => {
                         // Ein nicht erreichbarer Scanner darf keinen Upload
                         // stillschweigend durchlassen.
                         tracing::warn!(%error, "the scanner failed, refusing the upload");
-                        transfer.close();
-                        state.transfers.update(&transfer)?;
+                        state.transfers.modify(id, &mut |t| {
+                            t.close();
+                            Ok(())
+                        })?;
                         return Err(ApiError::ScanUnavailable(error.to_string()));
                     }
                 }
             }
-            state.transfers.update(&transfer)?;
+            let transfer = state.transfers.modify(id, &mut |t| t.complete())?;
 
             hook::send(
                 "transfer.completed",
@@ -2098,7 +2040,7 @@ async fn complete(
             Ok(Json(view(&transfer)))
         }
         Err(TransferError::IncompleteFile { .. }) => Err(ApiError::Incomplete {
-            pending: transfer.incomplete(),
+            pending: checked.incomplete(),
         }),
         Err(other) => Err(ApiError::Transfer(other)),
     }
@@ -2265,12 +2207,21 @@ async fn serve_file(
         if !share_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
         }
-        if !matches!(transfer.state(), sendwerk_core::TransferState::Available) {
-            return Err(ApiError::Transfer(
-                sendwerk_core::TransferError::NotAvailable,
-            ));
+        // Expiry is applied here, on read: a transfer that ran out is gone even
+        // when the sweep has not marked it yet.
+        if transfer.state() == TransferState::Expired
+            || transfer.expire_if_due(OffsetDateTime::now_utc())
+        {
+            return Err(ApiError::Transfer(TransferError::Expired));
         }
-        transfer.expire_if_due(OffsetDateTime::now_utc());
+        if !matches!(transfer.state(), TransferState::Available) {
+            return Err(ApiError::Transfer(TransferError::NotAvailable));
+        }
+        // A look at a file is no download, but it is not a way around the limit
+        // either: once the downloads are used up, the preview is closed as well.
+        if !count && !transfer.policy().allows(transfer.downloads()) {
+            return Err(ApiError::Transfer(TransferError::DownloadLimitReached));
+        }
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
         (
             file.size(),
@@ -2313,33 +2264,44 @@ async fn serve_file(
         bytes
     };
 
+    let mut counted: Option<Transfer> = None;
     if count {
-        let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+        // Check and count in one transaction: two downloads at the same moment
+        // cannot both take the last one.
         let now = OffsetDateTime::now_utc();
-        transfer.expire_if_due(now);
-        transfer.register_download(now)?;
-
-        // Ein Absender, der nie erfaehrt, dass es angekommen ist, ruft an. Genau
-        // einmal, beim ersten Download, damit hinterher niemand zugeschuettet wird.
-        let first = transfer.downloads() == 1 && !transfer.notified_download();
-        if first {
+        let mut notify = false;
+        let after = state.transfers.modify(id, &mut |transfer| {
+            transfer.expire_if_due(now);
+            transfer.register_download(now)?;
+            // Ein Absender, der nie erfaehrt, dass es angekommen ist, ruft an.
+            // Genau einmal, beim ersten Download, damit hinterher niemand
+            // zugeschuettet wird.
+            notify = state.mailer.is_some()
+                && transfer.downloads() == 1
+                && !transfer.notified_download()
+                && transfer.owner().is_some();
+            if notify {
+                transfer.mark_download_notified();
+            }
+            Ok(())
+        })?;
+        if after.downloads() == 1 {
             hook::send(
                 "transfer.downloaded",
                 serde_json::json!({
                     "id": id.as_ref(),
-                    "downloads": transfer.downloads(),
-                    "max_downloads": transfer.policy().max_downloads(),
+                    "downloads": after.downloads(),
+                    "max_downloads": after.policy().max_downloads(),
                 }),
             );
         }
-        if first
-            && let (Some(mailer), Some(owner)) = (state.mailer.clone(), transfer.owner())
+        if notify
+            && let (Some(mailer), Some(owner)) = (state.mailer.clone(), after.owner())
             && let Ok(Some(user)) = state.db.user_by_id(owner)
         {
-            transfer.mark_download_notified();
-            let snapshot = transfer.clone();
+            let snapshot = after.clone();
             let to = user.email.clone();
-            let lang = mail::Lang::parse(transfer.lang().unwrap_or("de"));
+            let lang = mail::Lang::parse(after.lang().unwrap_or("de"));
             tokio::spawn(async move {
                 let text = mail::download_notice(&snapshot, &lang);
                 let subject = mail::download_subject(&lang);
@@ -2348,7 +2310,7 @@ async fn serve_file(
                 }
             });
         }
-        state.transfers.update(&transfer)?;
+        counted = Some(after);
     }
 
     let store = Arc::clone(&state.store);
@@ -2398,8 +2360,7 @@ async fn serve_file(
     // Ein Ereignis je Download, damit die eigene Seite die Historie zeigen kann.
     // Die Mail dagegen geht genau einmal raus, beim ersten Download, im Block
     // oben: eine Mail pro Download ist Spam, keine Mail ist schlimmer.
-    if count
-        && let Ok(Some(transfer)) = state.transfers.get(id)
+    if let Some(transfer) = counted
         && let Some(owner) = transfer.owner().map(str::to_string)
     {
         let _ = state.db.record_event("transfer.downloaded", &name, &owner);
@@ -2433,7 +2394,8 @@ fn content_type_for(name: &str) -> &'static str {
             "gif" => "image/gif",
             "webp" => "image/webp",
             "avif" => "image/avif",
-            "svg" => "image/svg+xml",
+            // Deliberately not here: an SVG can carry script, and shown inline
+            // from this origin it would run with the visitor's session.
             "pdf" => "application/pdf",
             "mp4" | "m4v" => "video/mp4",
             "webm" => "video/webm",
@@ -2581,13 +2543,13 @@ async fn zip_inner(
         if !share_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
         }
-        if !matches!(transfer.state(), sendwerk_core::TransferState::Available) {
-            return Err(ApiError::Transfer(
-                sendwerk_core::TransferError::NotAvailable,
-            ));
-        }
         let now = OffsetDateTime::now_utc();
-        transfer.expire_if_due(now);
+        if transfer.state() == TransferState::Expired || transfer.expire_if_due(now) {
+            return Err(ApiError::Transfer(TransferError::Expired));
+        }
+        if !matches!(transfer.state(), TransferState::Available) {
+            return Err(ApiError::Transfer(TransferError::NotAvailable));
+        }
 
         let files: Vec<(FileId, String, u64, u64)> = transfer
             .files()
@@ -2625,8 +2587,9 @@ async fn zip_inner(
             return Err(ApiError::ArchiveTooLarge);
         }
 
-        transfer.register_download(now)?;
-        state.transfers.update(&transfer)?;
+        state
+            .transfers
+            .modify(id, &mut |t| t.register_download(now))?;
         (
             files,
             format!("sendwerk-{}.zip", &id.to_string()[..8]),
@@ -2754,10 +2717,17 @@ pub async fn serve(
         Arc::clone(&db),
         mailer.clone(),
         base_url.clone(),
-        std::env::var("SENDWERK_DRAFT_HOURS")
-            .ok()
-            .and_then(|value| value.parse::<i64>().ok())
-            .unwrap_or(48),
+        sweep::SweepPolicy {
+            draft_hours: std::env::var("SENDWERK_DRAFT_HOURS")
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(48),
+            // How long the row of a finished transfer stays after it expired.
+            retention_days: std::env::var("SENDWERK_RETENTION_DAYS")
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(30),
+        },
     );
 
     let chunk_size = std::env::var("SENDWERK_CHUNK_SIZE")
@@ -2804,14 +2774,17 @@ pub async fn serve(
     });
 
     let mut finished = stop_rx.clone();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            if *finished.borrow() {
-                return;
-            }
-            let _ = finished.changed().await;
-        })
-        .await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        if *finished.borrow() {
+            return;
+        }
+        let _ = finished.changed().await;
+    })
+    .await
 }
 
 /// SIGTERM from systemd or a container runtime, SIGINT from a terminal.
@@ -2873,30 +2846,18 @@ fn first_run_access_code(auth_required: bool, db_path: &std::path::Path) -> Opti
 }
 
 pub(crate) fn random_code() -> String {
-    // 96 bits from the OS, hex, which is what an operator can copy without
-    // mistyping it.
+    // 96 bits from the operating system, hex, which is what an operator can copy
+    // without mistyping it. If the system has no randomness there is no honest
+    // code to hand out, so this stops instead of printing a guessable one.
+    use rand::RngCore;
     use std::fmt::Write as _;
     let mut bytes = [0u8; 12];
-    if getrandom_fill(&mut bytes).is_err() {
-        // Better a weak code than an instance nobody can enter; the operator sees
-        // the warning in the log.
-        tracing::error!("no randomness from the OS, falling back to a weak access code");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        bytes.copy_from_slice(&now.to_le_bytes()[..12]);
-    }
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
     let mut out = String::with_capacity(24);
     for byte in bytes {
         let _ = write!(out, "{byte:02x}");
     }
     out
-}
-
-fn getrandom_fill(buffer: &mut [u8]) -> std::io::Result<()> {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")?.read_exact(buffer)
 }
 
 fn write_private(path: &std::path::Path, content: &str) -> std::io::Result<()> {
