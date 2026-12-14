@@ -1,0 +1,78 @@
+name: security
+
+# Prüfungen, die nicht jeden Pull Request bremsen sollen, aber regelmäßig laufen
+# müssen: neue Lücken in alten Abhängigkeiten tauchen ohne Code-Änderung auf, und
+# die Mutationsprüfung dauert zu lange für jeden Push.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - Dockerfile
+      - .github/workflows/security.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Gleicht Cargo.lock mit der OSV-Datenbank ab. Sie enthält mehr als RustSec
+  # (GitHub Advisories, Distributionen), darum ergänzt sie `cargo audit`.
+  osv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@osv-scanner
+      - name: Cargo.lock has no known vulnerabilities
+        run: osv-scanner scan source --lockfile Cargo.lock
+
+  # Das Image enthält mehr als unseren Code: Alpine, musl, Zertifikate. Trivy
+  # meldet bekannte Lücken in diesen Paketen. Wir bauen es selbst, damit genau
+  # das geprüft wird, was ausgeliefert würde.
+  image-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: build the image
+        run: docker build -t sendwerk:scan .
+      - name: no fixable high or critical vulnerabilities
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            ghcr.io/aquasecurity/trivy:0.58.1 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 sendwerk:scan
+
+  # Ändert absichtlich den Code und prüft, ob ein Test es merkt. Überlebende
+  # Mutanten sind Stellen, die Abdeckung zählt, aber kein Test wirklich prüft.
+  # Das Ergebnis ist ein Bericht, kein Tor: es soll Lücken zeigen, nicht Releases
+  # blockieren.
+  mutants:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@cargo-mutants
+      - name: mutate the core and the database
+        run: cargo mutants --package sendwerk-core --package sendwerk-db --in-place --no-shuffle || true
+      - name: summary
+        run: |
+          {
+            echo '### Mutation testing'
+            echo
+            echo "Caught: $(wc -l < mutants.out/caught.txt)"
+            echo "Missed (tests do not notice): $(wc -l < mutants.out/missed.txt)"
+            echo "Unviable: $(wc -l < mutants.out/unviable.txt)"
+            echo
+            echo '```'
+            head -50 mutants.out/missed.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutants
+          path: mutants.out
