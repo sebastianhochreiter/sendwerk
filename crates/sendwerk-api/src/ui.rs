@@ -17,6 +17,17 @@ const STYLE: &str = r##"
 .shot .tick:checked::after{content:"\2713";color:#fff;font-size:15px;line-height:22px;display:block;text-align:center}
 .shot.picked{outline:2px solid #127a52;outline-offset:-2px}
 .group{break-inside:avoid;margin:12px 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#666}
+.shot .open{display:block;width:100%;padding:0;border:0;background:none;cursor:zoom-in}
+.lightbox{position:fixed;inset:0;z-index:50;background:rgba(8,10,14,.94);display:flex;align-items:center;justify-content:center}
+.lightbox[hidden]{display:none}
+.lightbox img{max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.lightbox button{position:absolute;background:rgba(255,255,255,.12);color:#fff;border:0;border-radius:50%;width:44px;height:44px;font-size:24px;line-height:1;cursor:pointer}
+.lightbox button:hover{background:rgba(255,255,255,.22)}
+.lb-close{top:16px;right:16px}
+.lb-prev{left:16px;top:50%;transform:translateY(-50%)}
+.lb-next{right:16px;top:50%;transform:translateY(-50%)}
+.lb-raw{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);color:#cfe;font-size:13px}
+@media(max-width:520px){.lightbox button{width:38px;height:38px;font-size:20px}}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .bar .ghost,.bar .primary{margin:0}
 .bar .picked-count{font-size:13px;color:#666}
@@ -790,7 +801,7 @@ pub fn download_page(
             // Die Kachel ist eine Wahl, nicht nur ein Bild: der Haken liegt auf
             // dem Bild, der Klick aufs Bild oeffnet weiter die Vorschau.
             let tile = format!(
-                r##"<div class="shot"><input class="tick" type="checkbox" value="{value}" aria-label="{alt}"><a href="{href}" target="_blank" rel="noopener"><img src="{href}" alt="{alt}" loading="lazy"></a></div>"##,
+                r##"<div class="shot"><input class="tick" type="checkbox" value="{value}" aria-label="{alt}"><button class="open" type="button" data-full="{href}" aria-label="{alt}"><img src="{href}" alt="{alt}" loading="lazy"></button></div>"##,
                 value = escape(file.href.rsplit('/').next().unwrap_or_default()),
                 href = href,
                 alt = escape(&file.name),
@@ -834,12 +845,24 @@ pub fn download_page(
         format!(
             r##"<div class="card"><p class="meta">{label}</p>
 <div class="bar"><button class="ghost" type="button" data-pick="all">{all}</button><button class="ghost" type="button" data-pick="none">{none}</button><span class="picked-count"></span><button class="primary" type="button" data-zip data-empty="{empty}">{chosen}</button></div>
-<div class="shots" data-zipbase="{zip}">{pictures}</div></div>"##,
+<div class="shots" data-zipbase="{zip}">{pictures}</div>
+<div class="lightbox" hidden>
+  <button class="lb-close" type="button" aria-label="Close">&times;</button>
+  <button class="lb-prev" type="button" aria-label="Previous">&#8249;</button>
+  <img alt="">
+  <button class="lb-next" type="button" aria-label="Next">&#8250;</button>
+  <a class="lb-raw" target="_blank" rel="noopener">{raw}</a>
+</div></div>"##,
             label = label,
             all = all,
             none = none,
             chosen = chosen,
             empty = empty,
+            raw = if copy.lang == "en" {
+                "open the original"
+            } else {
+                "Original öffnen"
+            },
             zip = zip_href,
             pictures = pictures,
         )
@@ -885,42 +908,91 @@ pub fn download_page(
 /// als Konstante ohne `format!`, weil geschweifte Klammern in JavaScript sonst
 /// maskiert werden muessten und der Code unlesbar wird.
 const GALLERY_SCRIPT: &str = r#"
+<script>
 (() => {
   const box = document.querySelector('.shots[data-zipbase]');
   if (!box) return;
   const card = box.closest('.card');
   const counter = card.querySelector('.picked-count');
+  const ticks = () => [...box.querySelectorAll('.tick')];
+
   const sync = () => {
     const tiles = [...box.querySelectorAll('.shot')];
     tiles.forEach((tile) => {
       const tick = tile.querySelector('.tick');
       tile.classList.toggle('picked', !!(tick && tick.checked));
     });
-    const picked = tiles.filter((t) => t.querySelector('.tick')?.checked).length;
+    const picked = ticks().filter((t) => t.checked).length;
     counter.textContent = picked ? picked + ' / ' + tiles.length : '';
-    return picked;
   };
+
   box.addEventListener('change', (event) => {
     if (event.target.classList.contains('tick')) sync();
   });
+
   card.querySelectorAll('[data-pick]').forEach((button) => {
     button.addEventListener('click', () => {
       const on = button.dataset.pick === 'all';
-      box.querySelectorAll('.tick').forEach((tick) => { tick.checked = on; });
+      ticks().forEach((tick) => { tick.checked = on; });
       sync();
     });
   });
+
   const go = card.querySelector('[data-zip]');
   if (go) go.addEventListener('click', () => {
-    const ticks = [...box.querySelectorAll('.tick')];
-    const ids = ticks.filter((t) => t.checked).map((t) => t.value);
+    const all = ticks();
+    const ids = all.filter((t) => t.checked).map((t) => t.value);
     if (!ids.length) { alert(go.dataset.empty); return; }
-    location.href = ids.length === ticks.length
-      ? box.dataset.zipbase
-      : box.dataset.zipbase + '?files=' + encodeURIComponent(ids.join(','));
+    const base = box.dataset.zipbase;
+    window.location.assign(ids.length === all.length
+      ? base
+      : base + '?files=' + encodeURIComponent(ids.join(',')));
   });
+
+  // Lightbox: dasselbe Bild, gross, ohne neuen Tab und ohne Verlassen der Seite.
+  const lb = card.querySelector('.lightbox');
+  const shots = [...box.querySelectorAll('.open')];
+  const big = lb ? lb.querySelector('img') : null;
+  const raw = lb ? lb.querySelector('.lb-raw') : null;
+  let at = 0;
+
+  const show = (index) => {
+    if (!big || !shots.length) return;
+    at = (index + shots.length) % shots.length;
+    const source = shots[at].dataset.full;
+    big.src = source;
+    big.alt = shots[at].getAttribute('aria-label') || '';
+    if (raw) raw.href = source;
+    lb.hidden = false;
+    document.body.style.overflow = 'hidden';
+  };
+  const close = () => {
+    if (!lb) return;
+    lb.hidden = true;
+    big.removeAttribute('src');
+    document.body.style.overflow = '';
+  };
+
+  shots.forEach((shot, index) => {
+    shot.addEventListener('click', () => show(index));
+  });
+  if (lb) {
+    lb.addEventListener('click', (event) => {
+      if (event.target === lb || event.target.classList.contains('lb-close')) close();
+    });
+    lb.querySelector('.lb-prev').addEventListener('click', (e) => { e.stopPropagation(); show(at - 1); });
+    lb.querySelector('.lb-next').addEventListener('click', (e) => { e.stopPropagation(); show(at + 1); });
+  }
+  document.addEventListener('keydown', (event) => {
+    if (!lb || lb.hidden) return;
+    if (event.key === 'Escape') close();
+    if (event.key === 'ArrowLeft') show(at - 1);
+    if (event.key === 'ArrowRight') show(at + 1);
+  });
+
   sync();
 })();
+</script>
 "#;
 
 pub fn login_page(copy: &Copy) -> String {

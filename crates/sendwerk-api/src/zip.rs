@@ -194,19 +194,26 @@ pub fn archive_size(files: &[(String, u64)]) -> u64 {
 
 /// Keeps the archive from containing paths or surprises. Only the file name is
 /// used, and characters that unpackers treat specially are replaced.
+/// Ein Ordnername darf im Archiv stehen bleiben, damit "urlaub/strand.jpg" auch
+/// dort ein Ordner ist. Was nicht bleibt: leere Teile, "." und "..".
 fn sanitise(name: &str) -> String {
-    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let cleaned: String = base
-        .chars()
-        .map(|c| match c {
-            '\0'..='\u{1f}' => '_',
-            _ => c,
+    let parts: Vec<String> = name
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+        .map(|part| {
+            part.chars()
+                .map(|c| match c {
+                    '\0'..='\u{1f}' => '_',
+                    _ => c,
+                })
+                .collect::<String>()
         })
+        .filter(|part| !part.is_empty())
         .collect();
-    if cleaned.is_empty() {
+    if parts.is_empty() {
         "datei".to_string()
     } else {
-        cleaned
+        parts.join("/")
     }
 }
 
@@ -323,9 +330,16 @@ mod tests {
     }
 
     #[test]
-    fn paths_are_stripped_from_names() {
+    fn climbing_out_of_the_archive_is_removed_but_folders_stay() {
+        // Ein Ordner ist im Archiv ein Ordner. Was nicht durchkommt: der Weg
+        // nach oben.
         let bytes = build(&[("../../etc/passwd", b"x")]);
         assert!(bytes.windows(6).any(|w| w == b"passwd"));
         assert!(!bytes.windows(3).any(|w| w == b"../"));
+        assert!(bytes.windows(10).any(|w| w == b"etc/passwd"));
+
+        let kept = build(&[("urlaub/strand.jpg", b"x")]);
+        let name = b"urlaub/strand.jpg";
+        assert!(kept.windows(name.len()).any(|w| w == name));
     }
 }
