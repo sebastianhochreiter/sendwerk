@@ -976,6 +976,22 @@ async fn only_the_marked_files_go_into_the_archive() {
         page.contains("data-zip"),
         "there is a button for the selection"
     );
+    assert!(
+        page.contains("<script>"),
+        "the selection script is wrapped, not printed as text"
+    );
+    assert!(
+        page.contains("class=\"lightbox\" hidden"),
+        "the page carries a lightbox"
+    );
+    assert!(
+        page.contains("type=\"button\" data-full="),
+        "a tile opens the lightbox"
+    );
+    assert!(
+        !page.contains("target=\"_blank\" rel=\"noopener\"><img"),
+        "tiles do not leave the page in a new tab"
+    );
 
     // Nur eins angehakt: nur eins im Archiv.
     let request = Request::builder()
