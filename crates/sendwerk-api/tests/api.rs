@@ -63,13 +63,18 @@ async fn the_newsletter_answers_in_the_language_of_the_link() {
 async fn the_confirm_page_follows_the_language_in_the_link() {
     let (app, root) = app().await;
 
-    for (uri, want_lang, want_title) in [
-        ("/news/confirm?t=unbekannt&lang=en", "en", "Unknown link"),
-        ("/news/confirm?t=unbekannt", "de", "Unbekannter Link"),
+    for (body, want_lang, want_title) in [
+        ("t=unbekannt&lang=en", "en", "Unknown link"),
+        ("t=unbekannt", "de", "Unbekannter Link"),
     ] {
         let response = app
             .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+            .oneshot(
+                Request::post("/news/confirm")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(body))
+                    .expect("request"),
+            )
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
@@ -1699,4 +1704,122 @@ async fn registering_is_limited_and_takes_no_absurd_password() {
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
     tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+async fn app_with_store() -> (axum::Router, Arc<Store>, std::path::PathBuf) {
+    let base = std::env::temp_dir().join(format!("sendwerk-news-{}", uuid::Uuid::new_v4()));
+    let root = base.with_extension("chunks");
+    let store = FileSystemChunked::new(&root).await.expect("store");
+    let db = Arc::new(Store::open(base.with_extension("db")).expect("db"));
+    let state = AppState::new(
+        Arc::new(store),
+        Arc::clone(&db),
+        None,
+        sendwerk_core::chunk::DEFAULT_CHUNK_SIZE,
+        None,
+        false,
+    );
+    (router(state), db, root)
+}
+
+fn news_form(uri: &str, body: &str) -> Request<Body> {
+    Request::post(uri)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_string()))
+        .expect("request")
+}
+
+/// A mail scanner opens every link in a mail. If opening confirmed, the double
+/// opt in would be decided by a robot.
+#[tokio::test]
+async fn opening_the_confirm_link_does_not_confirm() {
+    let (app, db, root) = app_with_store().await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    db.news_pending("a@example.org", "tok1", "ok", now)
+        .expect("pending");
+
+    let (status, _, page) = raw_text(&app, get("/news/confirm?t=tok1&lang=en")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("<form method=\"post\""), "{page}");
+    assert_eq!(
+        db.news_by_token("tok1").expect("read").expect("row").state,
+        "pending",
+        "a GET changes nothing"
+    );
+
+    let (_, _, page) = raw_text(&app, news_form("/news/confirm", "t=tok1&lang=en")).await;
+    assert!(page.contains("Confirmed"), "{page}");
+    assert_eq!(
+        db.news_by_token("tok1").expect("read").expect("row").state,
+        "confirmed"
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test]
+async fn opening_the_unsubscribe_link_does_not_unsubscribe() {
+    let (app, db, root) = app_with_store().await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    db.news_pending("a@example.org", "tok2", "ok", now)
+        .expect("pending");
+    db.news_set_state("a@example.org", "confirmed")
+        .expect("state");
+
+    raw_text(&app, get("/news/unsubscribe?t=tok2")).await;
+    assert_eq!(
+        db.news_by_token("tok2").expect("read").expect("row").state,
+        "confirmed"
+    );
+    raw_text(&app, news_form("/news/unsubscribe", "t=tok2")).await;
+    assert_eq!(
+        db.news_by_token("tok2").expect("read").expect("row").state,
+        "out"
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// An old confirmation link must not bring back an address that has left, and a
+/// link that is older than two days is not a consent any more.
+#[tokio::test]
+async fn an_old_or_spent_confirm_link_confirms_nothing() {
+    let (app, db, root) = app_with_store().await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    db.news_pending("old@example.org", "tok3", "ok", now - 49 * 3600)
+        .expect("pending");
+    raw_text(&app, news_form("/news/confirm", "t=tok3")).await;
+    assert_eq!(
+        db.news_by_token("tok3").expect("read").expect("row").state,
+        "pending",
+        "older than 48 hours"
+    );
+
+    db.news_pending("gone@example.org", "tok4", "ok", now)
+        .expect("pending");
+    raw_text(&app, news_form("/news/unsubscribe", "t=tok4")).await;
+    raw_text(&app, news_form("/news/confirm", "t=tok4")).await;
+    assert_eq!(
+        db.news_by_token("tok4").expect("read").expect("row").state,
+        "out"
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// Typing someone else's address into the form must not break their unsubscribe
+/// link.
+#[tokio::test]
+async fn resubmitting_a_confirmed_address_keeps_its_token() {
+    let (_app, db, root) = app_with_store().await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    db.news_pending("a@example.org", "first", "ok", now)
+        .expect("pending");
+    db.news_set_state("a@example.org", "confirmed")
+        .expect("state");
+    let used = db
+        .news_pending("a@example.org", "second", "ok", now)
+        .expect("again");
+    assert_eq!(used, "first");
+    assert!(db.news_by_token("first").expect("read").is_some());
+    assert!(db.news_by_token("second").expect("read").is_none());
+    std::fs::remove_dir_all(root).ok();
 }

@@ -56,11 +56,19 @@ Found by a review of the live code; each has a regression test.
   publish without a proxy, write `8080:8080` and set `SENDWERK_TRUST_PROXY=0`.
   The systemd unit has an empty capability set and more `Protect*` switches.
 
+- Newsletter: the links in the mails open a page with a button, and the action
+  is a POST. A mail scanner that opens every link can no longer confirm or
+  unsubscribe on its own. A confirmation link works for 48 hours and only for a
+  pending address, so an old link cannot bring back one that has left. Typing a
+  confirmed address into the form keeps its token, so the owner's unsubscribe
+  link is not broken. Links already sent keep working.
+- The access cookie is a keyed hash of the issue time and the code, with a key
+  that is random per process. It differs per browser, stops after 30 days, and
+  does not let a stolen cookie be used to guess the code offline. **Change:**
+  everyone enters the access code once more after a restart.
+
 ### Known and not changed here
 
-- Newsletter confirm and unsubscribe links are GET requests with tokens that do
-  not expire, so a mail scanner that opens links can confirm or unsubscribe.
-- The access cookie is a static digest of the code (no per-browser token).
 - ClamAV scans per chunk, so a signature across a chunk boundary is missed.
 - `POST /auth/login` tells an OIDC-only account apart from a wrong password.
 - A previewable file can be viewed without using up a download limit of 1.
