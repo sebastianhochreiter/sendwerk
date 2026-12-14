@@ -74,6 +74,9 @@ pub fn send(event: &str, mut payload: serde_json::Value) {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
+            // A signed body must not be sent on to another host that a 307 or
+            // 308 names.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
         {
             Ok(client) => client,

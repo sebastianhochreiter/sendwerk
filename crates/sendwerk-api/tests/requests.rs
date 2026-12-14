@@ -149,11 +149,11 @@ const REQUEST_FORM: &str = "title=Vertrag+Seite+4&message=Bitte+zur%C3%BCck&days
 
 /// Creates a request as `cookie` and returns (owner id, public token).
 async fn new_request(site: &Site, cookie: &str, extra: &str) -> (String, String) {
-    let reply = call(
-        site,
-        form("/requests", cookie, &format!("{REQUEST_FORM}{extra}")),
-    )
-    .await;
+    new_request_from(site, cookie, &format!("{REQUEST_FORM}{extra}")).await
+}
+
+async fn new_request_from(site: &Site, cookie: &str, body: &str) -> (String, String) {
+    let reply = call(site, form("/requests", cookie, body)).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.text());
     let id = reply
         .location()
@@ -720,4 +720,83 @@ async fn registration_and_sign_in_refuse_what_they_should() {
         StatusCode::NOT_IMPLEMENTED,
         "no provider configured"
     );
+}
+
+/// A request with no limits of its own: what stands between a stranger with the
+/// link and the disk is the code, not the owner's settings.
+const OPEN_FORM: &str = "title=Offen&message=&days=10&max_files=0&min_kb=0&max_mb=0\
+    &allowed=&blocked=&preview=0&notify=0&remind_days=0&lang=de";
+
+/// Two files of 2^63 bytes add up to 2^64, which is 0 in a wrapping sum. The
+/// declared total then looked like nothing, and the size cap and the hourly
+/// byte limit were skipped, after which the chunk length (5 MB against a file of
+/// 2^63) let anyone upload without end.
+#[tokio::test]
+async fn sizes_that_add_up_past_the_end_of_the_number_line_are_refused() {
+    let site = site().await;
+    let cookie = register(&site, "owner@example.org").await;
+    let (_, token) = new_request_from(&site, &cookie, OPEN_FORM).await;
+
+    let huge = 1u64 << 63;
+    let reply = call(
+        &site,
+        json_post(
+            &format!("/r/{token}/begin"),
+            "",
+            json!({ "files": [
+                { "name": "a.bin", "size": huge },
+                { "name": "b.bin", "size": huge },
+            ] }),
+        ),
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert!(
+        reply.status == StatusCode::CONFLICT
+            || reply.status == StatusCode::TOO_MANY_REQUESTS
+            || reply.status == StatusCode::UNPROCESSABLE_ENTITY,
+        "{} {}",
+        reply.status,
+        reply.text()
+    );
+}
+
+#[tokio::test]
+async fn a_request_refuses_a_flood_of_files_and_names_that_are_not_names() {
+    let site = site().await;
+    let cookie = register(&site, "owner@example.org").await;
+    let (_, token) = new_request_from(&site, &cookie, OPEN_FORM).await;
+
+    let many: Vec<Value> = (0..1001)
+        .map(|n| json!({ "name": format!("f{n}.bin"), "size": 1 }))
+        .collect();
+    let reply = call(
+        &site,
+        json_post(&format!("/r/{token}/begin"), "", json!({ "files": many })),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.text()
+    );
+
+    for name in ["../../etc/passwd", "line\nbreak.bin", "a/../b.bin"] {
+        let reply = call(
+            &site,
+            json_post(
+                &format!("/r/{token}/begin"),
+                "",
+                json!({ "files": [{ "name": name, "size": 1 }] }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{name}: {}",
+            reply.text()
+        );
+    }
 }

@@ -775,6 +775,31 @@ impl Store {
         Ok(removed)
     }
 
+    /// Ends every session of one user. Used when the way into an account
+    /// changes under it, so whoever held the old way is out at once.
+    pub fn delete_sessions_for(&self, user_id: &str) -> Result<usize, DbError> {
+        let write = self.database.begin_write()?;
+        let mut removed = 0;
+        {
+            let mut table = write.open_table(SESSIONS)?;
+            let own: Vec<String> = table
+                .iter()?
+                .filter_map(|entry| {
+                    let (key, value) = entry.ok()?;
+                    let row: serde_json::Value = serde_json::from_str(value.value()).ok()?;
+                    (row.get("user_id").and_then(|v| v.as_str()) == Some(user_id))
+                        .then(|| key.value().to_string())
+                })
+                .collect();
+            for key in own {
+                table.remove(key.as_str())?;
+                removed += 1;
+            }
+        }
+        write.commit()?;
+        Ok(removed)
+    }
+
     pub fn session_user(&self, token: &str) -> Result<Option<(String, i64)>, DbError> {
         let read = self.database.begin_read()?;
         let table = read.open_table(SESSIONS)?;

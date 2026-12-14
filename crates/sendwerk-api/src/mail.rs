@@ -51,10 +51,26 @@ impl MailerConfig {
         let credentials = Credentials::new(self.username.clone(), self.password.clone());
         match AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host) {
             Ok(builder) => builder.port(self.port).credentials(credentials).build(),
-            Err(_) => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
-                .port(self.port)
-                .credentials(credentials)
-                .build(),
+            // No TLS possible for this host name. Credentials are sent in the
+            // clear only to a relay on this machine; for any other host the
+            // login is left out, so a typo in the host name cannot hand the
+            // password to the network. The server will refuse the mail, which
+            // is what the log line says.
+            Err(error) => {
+                let local = matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1");
+                tracing::error!(
+                    %error,
+                    host = %self.host,
+                    "SMTP over TLS is not possible for this host"
+                );
+                let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
+                    .port(self.port);
+                if local {
+                    builder.credentials(credentials).build()
+                } else {
+                    builder.build()
+                }
+            }
         }
     }
 

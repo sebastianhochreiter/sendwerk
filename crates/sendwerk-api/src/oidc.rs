@@ -113,6 +113,23 @@ struct Pending {
     nonce: String,
     started: Instant,
     lang: String,
+    /// Random value that also sits in a cookie of the browser that started the
+    /// sign in. The callback must bring it back, so a callback link made in the
+    /// attacker's browser cannot be finished in the victim's.
+    binder: String,
+}
+
+/// How many started sign ins are kept. `start` needs no login, so without a
+/// bound a loop on it would grow the map for ten minutes at a time.
+const MAX_PENDING: usize = 10_000;
+
+const BINDER_COOKIE: &str = "sendwerk_oidc";
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
 }
 
 fn pending() -> &'static Mutex<HashMap<String, Pending>> {
@@ -125,6 +142,14 @@ fn remember(state: String, entry: Pending) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     map.retain(|_, value| value.started.elapsed() < STATE_TTL);
+    if map.len() >= MAX_PENDING
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, value)| value.started)
+            .map(|(key, _)| key.clone())
+    {
+        map.remove(&oldest);
+    }
     map.insert(state, entry);
 }
 
@@ -151,7 +176,9 @@ async fn discover(config: &Config) -> Result<Discovery, String> {
     }
 
     let url = format!("{}/.well-known/openid-configuration", config.issuer);
-    let response = reqwest::get(&url)
+    let response = client()
+        .get(&url)
+        .send()
         .await
         .map_err(|error| format!("discovery unreachable: {error}"))?;
     if !response.status().is_success() {
@@ -465,6 +492,7 @@ pub async fn start(State(state): State<AppState>, headers: HeaderMap) -> Respons
     let nonce = b64url_encode(&random_bytes(16));
     let state_value = b64url_encode(&random_bytes(24));
     let lang = crate::lang_of(&headers, &HashMap::new());
+    let binder = b64url_encode(&random_bytes(24));
     remember(
         state_value.clone(),
         Pending {
@@ -472,6 +500,7 @@ pub async fn start(State(state): State<AppState>, headers: HeaderMap) -> Respons
             nonce: nonce.clone(),
             started: Instant::now(),
             lang,
+            binder: binder.clone(),
         },
     );
 
@@ -495,11 +524,39 @@ pub async fn start(State(state): State<AppState>, headers: HeaderMap) -> Respons
     } else {
         '?'
     };
-    Redirect::to(&format!(
+    let mut response = Redirect::to(&format!(
         "{}{separator}{encoded}",
         discovery.authorization_endpoint
     ))
-    .into_response()
+    .into_response();
+    // Lax: the browser comes back from the provider with a top-level GET, which
+    // carries the cookie; a request started from another site does not.
+    let cookie = format!(
+        "{BINDER_COOKIE}={binder}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{}",
+        if crate::auth::is_https(&headers) {
+            "; Secure"
+        } else {
+            ""
+        }
+    );
+    if let Ok(value) = cookie.parse() {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
+}
+
+fn binder_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())?
+        .split(';')
+        .find_map(|cookie| {
+            cookie
+                .trim()
+                .strip_prefix(BINDER_COOKIE)
+                .and_then(|rest| rest.strip_prefix('='))
+                .map(str::to_string)
+        })
 }
 
 /// GET /auth/oidc/callback: the provider sends the person back here.
@@ -531,6 +588,17 @@ pub async fn callback(
         return fail(&copy_lang, "provider", "unknown or expired state");
     };
 
+    // The browser that finishes the sign in must be the one that started it.
+    let bound =
+        binder_cookie(&headers).is_some_and(|value| crate::auth::ct_eq(&value, &entry.binder));
+    if !bound {
+        return fail(
+            &copy_lang,
+            "provider",
+            "this sign in was started in another browser",
+        );
+    }
+
     let lang = if entry.lang.is_empty() {
         copy_lang
     } else {
@@ -557,7 +625,7 @@ pub async fn callback(
         .collect::<Vec<_>>()
         .join("&");
 
-    let response = match reqwest::Client::new()
+    let response = match client()
         .post(&discovery.token_endpoint)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(header::ACCEPT, "application/json")
@@ -648,7 +716,11 @@ async fn sign_in(
         }
     }
 
+    // Admin by domain needs a real `email` claim. `preferred_username` is a name
+    // the user may be able to choose, and `admin@corp.example` as a username is
+    // not the mailbox of an admin.
     let admin = !config.admin_domains.is_empty()
+        && claims.email.is_some()
         && config
             .admin_domains
             .iter()
@@ -659,7 +731,7 @@ async fn sign_in(
         .user_by_email(&email)
         .map_err(|error| error.to_string())?;
     let mut user = match existing {
-        Some(user) => {
+        Some(mut user) => {
             if user.disabled {
                 return Err("this account is disabled".into());
             }
@@ -672,6 +744,17 @@ async fn sign_in(
                 return Err(crate::oidc_unverified_text(
                     claims.email.as_deref().unwrap_or(&email),
                 ));
+            }
+            // Linking an identity to an account that so far had only a password
+            // hands the account to the provider's person. Whoever registered
+            // the address first (with no proof it was theirs) must not keep a
+            // way in: the password goes, and so do the sessions it opened.
+            if !known_identity && user.password_hash.is_some() {
+                user.password_hash = None;
+                state
+                    .db
+                    .delete_sessions_for(&user.id)
+                    .map_err(|error| error.to_string())?;
             }
             user
         }
@@ -765,11 +848,43 @@ mod tests {
                 nonce: "n".into(),
                 started: Instant::now(),
                 lang: "de".into(),
+                binder: "b".into(),
             },
         );
         assert!(take("abc").is_some());
         assert!(take("abc").is_none(), "the second attempt finds nothing");
         assert!(take("nie-vergeben").is_none());
+    }
+
+    #[test]
+    fn the_map_of_started_sign_ins_is_bounded() {
+        for n in 0..(MAX_PENDING + 50) {
+            remember(
+                format!("bound-{n}"),
+                Pending {
+                    verifier: "v".into(),
+                    nonce: "n".into(),
+                    started: Instant::now(),
+                    lang: "de".into(),
+                    binder: "b".into(),
+                },
+            );
+        }
+        let size = pending().lock().expect("map").len();
+        assert!(size <= MAX_PENDING, "{size} entries");
+    }
+
+    #[test]
+    fn the_binder_is_read_from_the_cookie_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "a=1; sendwerk_oidc=xyz; sendwerk_oidcx=no"
+                .parse()
+                .expect("header"),
+        );
+        assert_eq!(binder_cookie(&headers).as_deref(), Some("xyz"));
+        assert_eq!(binder_cookie(&HeaderMap::new()), None);
     }
 
     #[test]

@@ -258,6 +258,14 @@ impl Drop for CompletingGuard {
     }
 }
 
+/// Sign-in is required unless the operator switched it off with `0`, `false`
+/// or `no`.
+fn auth_required_from_env() -> bool {
+    std::env::var("SENDWERK_AUTH_REQUIRED").map_or(true, |value| {
+        !(value == "0" || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no"))
+    })
+}
+
 /// The cookie that remembers a correct access code. It carries a digest of the
 /// code, not the code.
 fn access_cookie(code: &str, secure: bool) -> String {
@@ -274,8 +282,31 @@ async fn require_access(State(state): State<AppState>, request: Request, next: N
         .query()
         .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")));
     if state.is_authorized(request.headers(), from_query) {
-        next.run(request).await
-    } else {
+        return next.run(request).await;
+    }
+    // A wrong code in the query string is a guess like any other, so it counts
+    // against the same limit as the form. Without this the API was an unlimited
+    // oracle for the access code.
+    if from_query.is_some() {
+        let peer = request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0.ip());
+        let block = state.block_of(request.headers(), peer);
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        if let Err(wait) = state.login_limit.check(&block, now) {
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "too_many_attempts", "message": "too many wrong codes, try later" })),
+            )
+                .into_response();
+            if let Ok(value) = wait.to_string().parse() {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return response;
+        }
+    }
+    {
         (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "access_code_required", "message": "this instance needs an access code" })),
@@ -568,11 +599,25 @@ fn oidc_unverified_text(email: &str) -> String {
 }
 
 fn prefix_of(headers: &HeaderMap) -> String {
-    headers
+    let prefix = headers
         .get("x-forwarded-prefix")
         .and_then(|value| value.to_str().ok())
         .map(|value| value.trim_end_matches('/').to_string())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The prefix lands in attributes and in `Location`. A proxy that passes the
+    // client's header through would otherwise let anyone write `"><script>` or
+    // `//evil.example` there, so only plain path segments count.
+    let plain = prefix.split('/').skip(1).all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    });
+    if prefix.is_empty() || (prefix.starts_with('/') && plain && !prefix.contains("..")) {
+        prefix
+    } else {
+        String::new()
+    }
 }
 
 /// Cookie eines entsperrten Links. Der Wert haengt an Transfer und Hash, gilt
@@ -867,6 +912,7 @@ async fn login_submit(
 
 async fn register_submit(
     State(state): State<AppState>,
+    auth::Peer(peer): auth::Peer,
     headers: HeaderMap,
     Form(form): Form<Credentials>,
 ) -> Response {
@@ -881,8 +927,33 @@ async fn register_submit(
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
     }
 
+    // Every registration costs an Argon2id hash (memory and CPU) and a row in the
+    // database, so an open form is a way to fill the one and starve the other.
+    // The same brake as for the abuse form: a handful per network and hour.
+    {
+        let block = state.block_of(&headers, peer);
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        if let Err(wait) =
+            state
+                .unlock_limit
+                .check_with(&format!("register|{block}"), now, 10, 3600)
+        {
+            let text = copy
+                .err_too_many
+                .replace("{n}", &((wait + 59) / 60).to_string());
+            let mut response = html(ui::error_page(&copy, copy.provider_title, &text));
+            *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            if let Ok(value) = wait.to_string().parse() {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return response;
+        }
+    }
+
     let email = form.email.trim().to_lowercase();
-    if !email.contains('@') || form.password.chars().count() < 10 {
+    // The upper bound keeps one request from making the hash run on megabytes.
+    let length = form.password.chars().count();
+    if !email.contains('@') || email.len() > 254 || !(10..=256).contains(&length) {
         return html(ui::register_page(
             &copy,
             Some(copy.err_register_invalid),
@@ -1606,6 +1677,9 @@ impl ApiError {
             Self::Transfer(TransferError::InvalidRecipient(_)) => {
                 (StatusCode::BAD_REQUEST, "invalid_recipient")
             }
+            Self::Transfer(TransferError::TooManyRecipients(_)) => {
+                (StatusCode::BAD_REQUEST, "too_many_recipients")
+            }
             Self::Transfer(TransferError::IncompleteFile { .. }) => {
                 (StatusCode::CONFLICT, "transfer_files_incomplete")
             }
@@ -1816,9 +1890,20 @@ async fn create_transfer(
 async fn get_transfer(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    headers: HeaderMap,
 ) -> Result<Json<TransferView>, ApiError> {
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
-    Ok(Json(view(&transfer)))
+    let mut shown = view(&transfer);
+    // The uploader needs the chunk list to resume while the transfer is still
+    // loading. Once it is finished, the file names of a protected link are for
+    // whoever knows the password, not for whoever knows the address.
+    if !matches!(transfer.state(), TransferState::Uploading) && !share_unlocked(&headers, &transfer)
+    {
+        for file in &mut shown.files {
+            file.name = String::new();
+        }
+    }
+    Ok(Json(shown))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1843,6 +1928,17 @@ async fn add_file(
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
     let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
+    // The client may pick the chunk size, but not so small that one file turns
+    // into billions of chunks: the list of missing chunks is built from it on
+    // every status request, and the process aborts when memory runs out.
+    let chunks = sendwerk_core::chunk::ChunkGrid::new(chunk_size, body.size)
+        .map_err(|_| ApiError::BadRequest("the chunk size is not usable"))?
+        .chunk_count();
+    if chunks > MAX_CHUNKS_PER_FILE {
+        return Err(ApiError::BadRequest(
+            "the chunk size is too small for this file",
+        ));
+    }
 
     // Die Bremse sitzt beim Anlegen, nicht beim ersten Byte: wer zu viel will,
     // erfaehrt es, bevor er etwas hochlaedt.
@@ -1874,7 +1970,7 @@ async fn add_file(
             .flat_map(|t| t.files())
             .map(|f| f.size())
             .sum();
-        if used + body.size > limit {
+        if used.saturating_add(body.size) > limit {
             return Err(ApiError::QuotaExceeded);
         }
     }
@@ -1913,9 +2009,12 @@ async fn add_file(
     }))
 }
 
+/// Most chunks one file may be cut into (500 GB at the default chunk size).
+const MAX_CHUNKS_PER_FILE: u64 = 100_000;
+
 /// Nimmt an, was ein Browser schickt, und gibt zurueck, was wir speichern:
 /// Ordner ja, Ausbruch aus dem eigenen Verzeichnis nein.
-fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
     let cleaned = raw.trim().replace('\\', "/");
     let parts: Vec<&str> = cleaned
         .split('/')
@@ -1926,7 +2025,7 @@ fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
         && parts.len() <= 16
         && !parts.contains(&"..")
         && joined.chars().count() <= 255
-        && !parts.iter().any(|part| part.contains('\0'));
+        && !parts.iter().any(|part| part.chars().any(char::is_control));
     if !usable {
         return Err(ApiError::BadRequest("the file name is not usable"));
     }
@@ -2681,9 +2780,10 @@ pub async fn serve(
         }
     }
 
-    let auth_required_early = std::env::var("SENDWERK_AUTH_REQUIRED")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    // The same default as `auth_required` below: closed unless switched off. The
+    // two used to differ, so a bare start had no access code but also no
+    // sign-in wall, and anyone could register.
+    let auth_required_early = auth_required_from_env();
     let access_code = match std::env::var("SENDWERK_ACCESS_CODE")
         .ok()
         .filter(|code| !code.trim().is_empty())
@@ -2739,9 +2839,7 @@ pub async fn serve(
     // Ein offener Dienst ist der Ausnahmefall, nicht der Anfangszustand: wer
     // die Instanz ins Netz stellt und nichts setzt, bekommt eine Tuer mit
     // Schloss. Zum Aufmachen steht `0` da, wie in jeder Anleitung.
-    let auth_required = std::env::var("SENDWERK_AUTH_REQUIRED").map_or(true, |value| {
-        !(value == "0" || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no"))
-    });
+    let auth_required = auth_required_from_env();
 
     let app = router(AppState::new(
         store,
