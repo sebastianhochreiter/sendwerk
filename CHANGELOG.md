@@ -3,9 +3,23 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
-## Unreleased
+## 0.6.0
 
-Findings of a code review, fixed together with a regression test each.
+### Added
+
+- The download page shows pictures as a masonry wall (CSS columns, no layout
+  script) with a selection: tick what you want and the archive contains only
+  that. A lightbox opens a picture in place. Without a selection the archive is
+  still the whole transfer.
+- A CI job reads `Cargo.lock` and fails when `redb` is not on major 2. The file
+  format on disk is the one every installation has, and a binary built on
+  redb 5 cannot open it (see DEPLOY.md, why this stays on redb 2.6).
+
+Findings of a code review, fixed together with a regression test each. Opening a
+database written by 0.5.0 was checked against a real file: transfers and
+sessions survive, and 0.5.0 still opens a file this version has touched. People
+who entered the access code before enter it once more, because the cookie value
+changed.
 
 ### Security
 
@@ -49,6 +63,7 @@ Findings of a code review, fixed together with a regression test each.
 
 ### Changed
 
+- The demo bar names the password that actually works.
 - Every read opened a durable write transaction to create tables. They are
   created once when the file is opened. Users are looked up by id through an
   index instead of a scan, the transfer count no longer walks the table, and the
