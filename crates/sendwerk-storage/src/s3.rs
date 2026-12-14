@@ -158,31 +158,52 @@ impl S3Chunked {
         })
     }
 
+    /// Every key under the prefix. A listing answers at most 1000 keys at a
+    /// time, so it is followed page by page until the bucket says it is done.
+    /// Stopping after the first page would leave the rest of a large transfer
+    /// behind for ever and under-report its size.
     async fn list(&self, prefix: &str) -> Result<Vec<(String, u64)>, StoreError> {
-        let query = format!("list-type=2&max-keys=1000&prefix={}", uri_encode(prefix));
-        let response = self.request("GET", "", &query, None).await?;
-        if !response.status().is_success() {
-            return Err(StoreError::S3 {
-                status: response.status().as_u16(),
-                message: response.text().await.unwrap_or_default(),
-            });
-        }
-        let body = response.text().await.map_err(|e| StoreError::S3 {
-            status: 0,
-            message: e.to_string(),
-        })?;
-
         let mut entries = Vec::new();
-        for part in body.split("<Contents>").skip(1) {
-            let key = between(part, "<Key>", "</Key>")
-                .unwrap_or_default()
-                .to_string();
-            let size = between(part, "<Size>", "</Size>")
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(0);
-            entries.push((key, size));
+        let mut token: Option<String> = None;
+        loop {
+            // The canonical query string lists its parameters in sorted order.
+            let query = match &token {
+                Some(token) => format!(
+                    "continuation-token={}&list-type=2&max-keys=1000&prefix={}",
+                    uri_encode(token),
+                    uri_encode(prefix)
+                ),
+                None => format!("list-type=2&max-keys=1000&prefix={}", uri_encode(prefix)),
+            };
+            let response = self.request("GET", "", &query, None).await?;
+            if !response.status().is_success() {
+                return Err(StoreError::S3 {
+                    status: response.status().as_u16(),
+                    message: response.text().await.unwrap_or_default(),
+                });
+            }
+            let body = response.text().await.map_err(|e| StoreError::S3 {
+                status: 0,
+                message: e.to_string(),
+            })?;
+
+            for part in body.split("<Contents>").skip(1) {
+                let key = between(part, "<Key>", "</Key>")
+                    .unwrap_or_default()
+                    .to_string();
+                let size = between(part, "<Size>", "</Size>")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0);
+                entries.push((key, size));
+            }
+
+            let truncated = between(&body, "<IsTruncated>", "</IsTruncated>") == Some("true");
+            token = between(&body, "<NextContinuationToken>", "</NextContinuationToken>")
+                .map(str::to_string);
+            if !truncated || token.is_none() {
+                return Ok(entries);
+            }
         }
-        Ok(entries)
     }
 }
 

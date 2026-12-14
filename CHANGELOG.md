@@ -3,6 +3,22 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## Unreleased
+
+### Fixed
+
+- S3 backend: listing a transfer read only the first 1000 keys. Deleting a
+  large transfer left the remaining chunks in the bucket, and its size was
+  under-reported. The listing now follows the continuation token.
+- The abuse report form (`POST /abuse`) could be used by anyone to trigger any
+  number of mails. It is limited to 5 reports per network and hour, and the
+  link and reason are cut to a sane length.
+
+### Changed
+
+- Line coverage rose from 55 % to about 74 % (request links, accounts, admin,
+  abuse form, S3 against an in-process fake). The CI floor is now 65 %.
+
 ## 0.6.0
 
 ### Added

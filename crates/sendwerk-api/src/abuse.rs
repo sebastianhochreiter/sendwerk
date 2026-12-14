@@ -46,6 +46,7 @@ struct Texts {
     missing: &'static str,
     required: &'static str,
     nomail: &'static str,
+    too_many: &'static str,
 }
 
 fn texts(lang: &str) -> Texts {
@@ -62,6 +63,7 @@ fn texts(lang: &str) -> Texts {
             missing: "This instance has no abuse address configured, so there is nobody to write to. Whoever runs it should set SENDWERK_ABUSE_EMAIL.",
             nomail: "This instance cannot send mail, so the report cannot reach anybody. Whoever runs it should configure SENDWERK_SMTP_HOST and the address SENDWERK_ABUSE_EMAIL.",
             required: "A link and a description are needed, otherwise nobody can act.",
+            too_many: "Too many reports from this network just now. Please try again later.",
         }
     } else {
         Texts {
@@ -76,6 +78,7 @@ fn texts(lang: &str) -> Texts {
             missing: "Auf dieser Instanz ist keine Missbrauchsadresse hinterlegt, es gibt also niemanden, der die Meldung liest. Wer sie betreibt, sollte SENDWERK_ABUSE_EMAIL setzen.",
             nomail: "Diese Instanz kann keine Mail verschicken, die Meldung erreicht also niemanden. Wer sie betreibt, sollte SENDWERK_SMTP_HOST und SENDWERK_ABUSE_EMAIL setzen.",
             required: "Ein Link und eine Beschreibung werden gebraucht, sonst kann niemand etwas tun.",
+            too_many: "Zu viele Meldungen aus diesem Netz in kurzer Zeit. Bitte später erneut versuchen.",
         }
     }
 }
@@ -178,6 +181,7 @@ pub struct Report {
 /// POST /abuse
 pub async fn page_post(
     State(state): State<AppState>,
+    crate::auth::Peer(peer): crate::auth::Peer,
     headers: HeaderMap,
     Form(report): Form<Report>,
 ) -> Response {
@@ -194,6 +198,33 @@ pub async fn page_post(
         )
             .into_response();
     }
+
+    // The form needs no account, and every report becomes a mail to the
+    // operator, so it is a way to flood a mailbox. Five per network and hour,
+    // and a length that fits a report and not a novel.
+    let key = format!("abuse|{}", state.block_of(&headers, peer));
+    if let Err(wait) = state.unlock_limit.check_with(
+        &key,
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+        5,
+        3600,
+    ) {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Html(page(&lang, &pre, &format!(r##"<p>{}</p>"##, t.too_many))),
+        )
+            .into_response();
+        if let Ok(value) = wait.to_string().parse() {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+        return response;
+    }
+    let link: String = link.chars().take(2_000).collect();
+    let reason: String = reason.chars().take(8_000).collect();
+    let link = link.as_str();
+    let reason = reason.as_str();
 
     let Some(address) = contact() else {
         return (
