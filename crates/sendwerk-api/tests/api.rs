@@ -1258,30 +1258,25 @@ async fn the_preview_closes_with_the_download_limit() {
     )
     .await;
 
+    // A link with a limit has no preview: a look at the whole file would not
+    // be counted, so "one download" would be one download and endless looks.
     let view = format!("/t/{id}/view/{file_id}");
-    let (status, headers, _) = raw(&app, get(&view)).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "a look is free while downloads remain"
-    );
-    assert!(
-        headers
-            .get("content-security-policy")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.contains("sandbox")),
-        "an inline file is sandboxed"
-    );
-
-    let (status, _, _) = raw(&app, get(&format!("/download/{id}/{file_id}"))).await;
-    assert_eq!(status, StatusCode::OK);
-
     let (status, _, _) = raw(&app, get(&view)).await;
     assert_eq!(
         status,
         StatusCode::FORBIDDEN,
-        "the limit holds for the preview"
+        "no preview on a limited link"
     );
+    let (_, _, page) = raw_text(&app, get(&format!("/t/{id}"))).await;
+    assert!(
+        !page.contains("/view/"),
+        "the page offers no preview either"
+    );
+
+    let (status, _, _) = raw(&app, get(&format!("/download/{id}/{file_id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = raw(&app, get(&format!("/download/{id}/{file_id}"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the limit holds");
     tokio::fs::remove_dir_all(&root).await.ok();
 }
 
@@ -1821,5 +1816,25 @@ async fn resubmitting_a_confirmed_address_keeps_its_token() {
     assert_eq!(used, "first");
     assert!(db.news_by_token("first").expect("read").is_some());
     assert!(db.news_by_token("second").expect("read").is_none());
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// An answer that differs for an account without a password tells a stranger
+/// which addresses have an account.
+#[tokio::test]
+async fn sign_in_answers_the_same_for_unknown_and_password_less_accounts() {
+    let (app, db, root) = app_with_store().await;
+    db.upsert_user(&sendwerk_db::User::new("sso@example.org", "Sso", None))
+        .expect("user");
+    let attempt = |email: &str| {
+        Request::post("/auth/login")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("email={email}&password=whatever-long")))
+            .expect("request")
+    };
+    let (known_status, _, known) = raw_text(&app, attempt("sso%40example.org")).await;
+    let (unknown_status, _, unknown) = raw_text(&app, attempt("nobody%40example.org")).await;
+    assert_eq!(known_status, unknown_status);
+    assert_eq!(known, unknown);
     std::fs::remove_dir_all(root).ok();
 }
