@@ -10,7 +10,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-redb = "5.0"
+redb = "2"
 sendwerk-core = { path = "../sendwerk-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }

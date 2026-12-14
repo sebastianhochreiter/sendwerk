@@ -10,10 +10,7 @@
 //! the seam where a Postgres implementation goes when a deployment needs more
 //! than one instance.
 
-use redb::{
-    Database, DatabaseError, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition,
-};
+use redb::{Database, DatabaseError, ReadableTable, ReadableTableMetadata, TableDefinition};
 use sendwerk_core::{
     DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState, Validity,
 };
