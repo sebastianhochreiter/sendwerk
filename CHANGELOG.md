@@ -376,7 +376,7 @@ cost a database, a daemon or a byte of memory per file.
   the file again from zero. The server now finishes what is in flight, and leaves
   after `SENDWERK_SHUTDOWN_GRACE` seconds (20 by default) no matter what.
 
-## 0.6.1
+## Unreleased
 
 ### Added
 
