@@ -41,7 +41,7 @@
   sign in with <code>demo@sendwerk.local</code> / <code>sendwerk-demo</code>
 </p>
 <p align="center">
-  Nothing leaves the instance, 25 MB per transfer, three files, wiped every hour
+  Nothing leaves the instance, 60 MB per transfer, twelve files, wiped every hour
 </p>
 
 <p align="center">
