@@ -507,7 +507,10 @@ async fn transfer_page(
         .iter()
         .map(|file| {
             let kind = content_type_for(file.name());
-            let showable = kind != "application/octet-stream";
+            // A link with a download limit shows nothing inline: a look at the
+            // whole file is the download, and it would not be counted.
+            let showable =
+                kind != "application/octet-stream" && transfer.policy().max_downloads() == 0;
             ui::DownloadFile {
                 name: file.name().to_string(),
                 size_label: human_size(file.size()),
@@ -889,7 +892,9 @@ async fn login_submit(
             &copy,
             state.oidc.is_some(),
             state.saml,
-            Some(copy.err_no_password),
+            // The same words as for a wrong password: an answer that differs
+            // tells a stranger which addresses have an account here.
+            Some(copy.err_bad_credentials),
             &prefix_of(&headers),
         ));
     };
@@ -2304,6 +2309,15 @@ async fn view_file(
     headers: HeaderMap,
 ) -> Response {
     let copy = ui::copy_for(&lang_of(&headers, &HashMap::new()));
+    // Viewing is free of the counter, so on a link with a limit it is not
+    // offered: "one download" would otherwise mean one download and any number
+    // of looks at the full file.
+    match state.transfers.get(id) {
+        Ok(Some(transfer)) if transfer.policy().max_downloads() > 0 => {
+            return error_for(ApiError::Forbidden, &copy, &headers);
+        }
+        _ => {}
+    }
     match serve_file(state, id, file_id, headers.clone(), false).await {
         Ok(response) => response,
         Err(error) => error_for(error, &copy, &headers),

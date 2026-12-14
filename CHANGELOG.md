@@ -67,13 +67,24 @@ Found by a review of the live code; each has a regression test.
   does not let a stolen cookie be used to guess the code offline. **Change:**
   everyone enters the access code once more after a restart.
 
+- ClamAV: a file goes to the scanner as one stream (up to 25 MiB, or
+  `SENDWERK_CLAMAV_STREAM_MAX` when clamd's `StreamMaxLength` was raised), so
+  signatures across what were chunk boundaries and archives are seen. Larger
+  files are scanned chunk by chunk with 1 MiB of the previous chunk in front.
+  A scan that does not finish in 10 minutes per file ends with an error instead
+  of holding the transfer.
+- Sign in gives the same answer for an account without a password (OIDC only)
+  as for a wrong password.
+- A link with a download limit has no inline preview. A look at the whole file
+  was not counted, so "one download" meant one download and unlimited looks.
+  **Change:** previews are gone for links with a limit.
+
 ### Known and not changed here
 
-- ClamAV scans per chunk, so a signature across a chunk boundary is missed.
-- `POST /auth/login` tells an OIDC-only account apart from a wrong password.
-- A previewable file can be viewed without using up a download limit of 1.
 - A password registration of an address in `SENDWERK_ADMIN_EMAILS` is admin as
-  documented; register it before the instance is public.
+  documented. With sign-in required (the default) registering needs the access
+  code; with it switched off, register that address before the instance is
+  public.
 
 ### Fixed
 
