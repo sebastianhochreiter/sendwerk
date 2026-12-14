@@ -77,6 +77,13 @@ changed.
   `SENDWERK_RETENTION_DAYS` days (30 by default).
 - The admin actions redirected without the URL prefix behind a sub path.
 
+### Added
+
+- A `security` workflow (weekly, and on changes to `Cargo.lock` or the
+  `Dockerfile`): OSV-Scanner on `Cargo.lock`, Trivy on the built image
+  (fixable high and critical findings fail), and a weekly `cargo-mutants` run
+  on the core and database crates that reports which changes no test notices.
+
 ### Changed
 
 - The demo bar names the password that actually works.
