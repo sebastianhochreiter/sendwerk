@@ -95,8 +95,11 @@ A link can also be more than a link:
 
 - a password in front of it (Argon2; the cookie opens that one link only)
 - a line of text from the sender, shown above the files
-- a gallery: pictures as a grid, and everything a browser can show as a look
-  before the download. A look is not a download and does not move the counter.
+- a gallery: pictures as a masonry wall with a lightbox, so a click shows the
+  photograph instead of a new tab. Tick what belongs together and the archive
+  contains only that; a look is not a download and does not move the counter.
+- folders: take a whole directory and the structure comes along, on the page as
+  group headings and in the archive as folders.
 - a mail to the sender on the first download, once, with the file names and how
   many of the allowed downloads are used
 - a virus scan before the link exists: point `SENDWERK_CLAMAV_ADDR` at a clamd,
