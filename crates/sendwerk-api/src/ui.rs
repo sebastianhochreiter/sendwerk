@@ -548,14 +548,29 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         .footer
         .as_deref()
         .map_or_else(|| copy.footer.to_string(), str::to_string);
+    // Was hier steht, muss stimmen: der Balken behauptet, mit welchem Konto man
+    // hineinkommt. Ein erfundenes Passwort schickt jeden Besucher ins Nichts,
+    // also kommt es aus derselben Umgebung, aus der das Konto angelegt wird.
     let demo = if demo_mode() {
-        if copy.lang == "en" {
-            r##"<div class="demobar"><strong>Demo.</strong> Sign in with <b>demo@sendwerk.local</b> / <b>demo</b>. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##
+        let email = std::env::var("SENDWERK_DEMO_EMAIL")
+            .unwrap_or_else(|_| "demo@sendwerk.local".to_string());
+        let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_default();
+        let who = if password.is_empty() {
+            format!("<b>{}</b>", escape(&email))
         } else {
-            r##"<div class="demobar"><strong>Demo.</strong> Anmelden mit <b>demo@sendwerk.local</b> / <b>demo</b>. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##
+            format!("<b>{}</b> / <b>{}</b>", escape(&email), escape(&password))
+        };
+        if copy.lang == "en" {
+            format!(
+                r##"<div class="demobar"><strong>Demo.</strong> Sign in with {who}. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##
+            )
+        } else {
+            format!(
+                r##"<div class="demobar"><strong>Demo.</strong> Anmelden mit {who}. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##
+            )
         }
     } else {
-        ""
+        String::new()
     };
     format!(
         r##"<!doctype html>
