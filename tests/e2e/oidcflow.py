@@ -135,10 +135,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 op = urllib.request.build_opener(NoRedirect)
 
 
+# Der Browser, der den Login startet, bekommt ein Cookie und bringt es beim
+# Callback zurueck. Ohne es wird der Callback abgelehnt (Login-Fixation).
+BROWSER = {"binder": None, "send": True}
+
+
 def get(path, cookie=None):
     r = urllib.request.Request(BASE + path)
-    if cookie:
-        r.add_header("Cookie", cookie)
+    parts = [cookie] if cookie else []
+    if BROWSER["binder"] and BROWSER["send"] and path.startswith("/auth/oidc/callback"):
+        parts.append(BROWSER["binder"])
+    if parts:
+        r.add_header("Cookie", "; ".join(parts))
     try:
         with op.open(r) as resp:
             return resp.status, resp.read(), {k.lower(): v for k, v in resp.headers.items()}
@@ -148,6 +156,7 @@ def get(path, cookie=None):
 
 def start_flow():
     status, body, headers = get("/auth/oidc/start")
+    BROWSER["binder"] = (headers.get("set-cookie") or "").split(";")[0] or None
     loc = headers.get("location")
     if status != 303 or not loc:
         print("    DEBUG", status, {k: v for k, v in headers.items() if k in ("location", "content-type")}, body[:200])
@@ -196,6 +205,14 @@ try:
     # Anmeldeformulars heisst, dass die Sitzung zu einem Konto gehoert.
 
     # 3. Was abgelehnt werden muss
+    # Ein Callback aus einem anderen Browser (ohne das Cookie des Starts) ist
+    # eine Login-Fixation: der Angreifer startet, das Opfer beendet.
+    status, state, _cb = start_flow()
+    BROWSER["send"] = False
+    status, _, _ = get(f"/auth/oidc/callback?code=x&state={state}")
+    BROWSER["send"] = True
+    report("Callback aus anderem Browser abgelehnt", status == 401, str(status))
+
     status, state, _cb = start_flow()
     status, body, _ = get(f"/auth/oidc/callback?code=x&state=fremd")
     report("unbekannter state abgelehnt", status == 401, str(status))

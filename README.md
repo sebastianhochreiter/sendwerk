@@ -325,7 +325,7 @@ is fine for a test on 127.0.0.1 and wrong for the internet.
 | `SENDWERK_CHUNK_SIZE` | `5242880` | chunk size in bytes, must fit the proxy body limit |
 | `SENDWERK_SWEEP_SECONDS` | `300` | interval of the housekeeping pass |
 | `SENDWERK_RETENTION_DAYS` | `30` | days a finished transfer's row is kept after it expired, `0` keeps it |
-| `SENDWERK_TRUST_PROXY` | trusted | `0` when no proxy sits in front: limits then count by the connection address |
+| `SENDWERK_TRUST_PROXY` | trusted | forwarding headers (`X-Real-IP`, `X-Forwarded-For`) are believed only from a loopback or private address, which is where a proxy sits; `0` ignores them always |
 | `SENDWERK_READ_SLOTS` | `8` | chunks held in memory at once across all downloads |
 | `SENDWERK_SHUTDOWN_GRACE` | `20` | seconds a stop may take to finish open connections before the process leaves |
 | `SENDWERK_BASE_URL` | unset | public address with prefix, used for links in mail and on the newsletter pages |

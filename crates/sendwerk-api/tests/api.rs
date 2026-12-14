@@ -756,6 +756,14 @@ async fn raw(
     (status, headers, body)
 }
 
+async fn raw_text(
+    app: &axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let (status, headers, body) = raw(app, request).await;
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
 #[tokio::test]
 async fn a_range_request_returns_only_that_part() {
     let (app, root) = app().await;
@@ -1453,6 +1461,239 @@ async fn the_newsletter_form_is_limited_per_network_not_only_per_address() {
             .body(Body::from(
                 json!({ "email": format!("person{n}@example.org") }).to_string(),
             ))
+            .expect("request");
+        last = raw(&app, request).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// A client may pick its own chunk size. One byte per chunk on a 2 GiB file is
+/// two billion chunks, and the list of missing ones is built from them on every
+/// status request, which ended the process in an out-of-memory abort.
+#[tokio::test]
+async fn a_chunk_size_that_makes_billions_of_chunks_is_refused() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (status, body) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "a.bin", "size": 2_147_483_648u64, "chunk_size": 1 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = send(&app, get(&format!("/rest/transfer/{id}"))).await;
+    assert_eq!(status, StatusCode::OK, "the transfer is still readable");
+    let (status, _) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "b.bin", "size": 10, "chunk_size": 0 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn file_names_with_line_breaks_or_control_characters_are_refused() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(&app, post_json("/rest/transfer", json!({}))).await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    for name in ["a\nb.txt", "a\u{7}b.txt", "x\r.txt", "../up.txt"] {
+        let (status, _) = send(
+            &app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": name, "size": 1, "chunk_size": 1 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn more_than_twenty_recipients_are_refused() {
+    let (app, root) = app().await;
+    let many: Vec<String> = (0..21).map(|n| format!("p{n}@example.org")).collect();
+    let (status, _) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "recipients": many })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let few: Vec<String> = (0..20).map(|n| format!("p{n}@example.org")).collect();
+    let (status, _) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "recipients": few })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// The file names of a finished, password protected transfer are for people who
+/// know the password, not for people who know the address.
+#[tokio::test]
+async fn a_protected_transfer_does_not_list_its_file_names_to_strangers() {
+    let (app, root) = app().await;
+    let (_, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "password": "abcdef" })),
+    )
+    .await;
+    let id = transfer["id"].as_str().expect("id").to_string();
+    let (_, file) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "geheim.pdf", "size": 4, "chunk_size": 4 }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            b"abcd",
+        ),
+    )
+    .await;
+    // While it is loading, the uploader needs the list to resume.
+    let (_, during) = send(&app, get(&format!("/rest/transfer/{id}"))).await;
+    assert_eq!(during["files"][0]["name"], "geheim.pdf");
+
+    send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    let (status, after) = send(&app, get(&format!("/rest/transfer/{id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after["files"][0]["name"], "", "{after}");
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// A guess in the query string counts like a guess in the form.
+#[tokio::test]
+async fn guessing_the_access_code_in_the_address_is_slowed_down() {
+    let (app, root) = app_with_code("sesame-open").await;
+    let mut last = StatusCode::OK;
+    for _ in 0..12 {
+        let attempt = Request::post("/rest/transfer?code=wrong")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .expect("request");
+        last = raw(&app, attempt).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+fn from_public_address(mut request: Request<Body>, address: &str) -> Request<Body> {
+    let peer: std::net::SocketAddr = format!("{address}:40000").parse().expect("address");
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
+    request
+}
+
+/// A client that writes its own `X-Real-IP` got a fresh counter on every
+/// request, which switched every brake off.
+#[tokio::test]
+async fn a_made_up_real_ip_header_does_not_reset_the_brake() {
+    let (app, root) = app_with_code("sesame-open").await;
+    let mut last = StatusCode::OK;
+    for n in 0..12 {
+        let attempt = Request::post("/access")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-real-ip", format!("10.{n}.0.1"))
+            .body(Body::from("code=guess"))
+            .expect("request");
+        last = raw(&app, from_public_address(attempt, "203.0.113.50"))
+            .await
+            .0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+/// A proxy in a private network, which is where one lives, is believed: two
+/// visitors behind it are counted apart.
+#[tokio::test]
+async fn behind_a_private_proxy_the_forwarded_address_counts() {
+    let (app, root) = app_with_code("sesame-open").await;
+    for n in 0..12 {
+        let attempt = Request::post("/access")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-real-ip", format!("198.51.{n}.7"))
+            .body(Body::from("code=guess"))
+            .expect("request");
+        let status = raw(&app, from_public_address(attempt, "172.18.0.2"))
+            .await
+            .0;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "visitor {n}");
+    }
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn a_forwarded_prefix_cannot_carry_markup_or_another_host() {
+    let (app, root) = app().await;
+    for prefix in [
+        "\"><script>alert(1)</script>",
+        "//evil.example",
+        "/a/../b",
+        "/ok path",
+    ] {
+        let request = Request::get("/login")
+            .header("x-forwarded-prefix", prefix)
+            .body(Body::empty())
+            .expect("request");
+        let (_, _, body) = raw_text(&app, request).await;
+        assert!(!body.contains("<script>alert"), "{prefix}");
+        assert!(!body.contains("evil.example"), "{prefix}");
+    }
+    let request = Request::get("/login")
+        .header("x-forwarded-prefix", "/files")
+        .body(Body::empty())
+        .expect("request");
+    let (_, _, body) = raw_text(&app, request).await;
+    assert!(body.contains("/files/"), "a plain prefix still works");
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn registering_is_limited_and_takes_no_absurd_password() {
+    let (app, root) = app().await;
+    let long = "x".repeat(300);
+    let request = Request::post("/auth/register")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "email=a%40example.org&password={long}&name="
+        )))
+        .expect("request");
+    let (status, _, _) = raw_text(&app, request).await;
+    assert_ne!(
+        status,
+        StatusCode::SEE_OTHER,
+        "no session for a 300 character password"
+    );
+
+    let mut last = StatusCode::OK;
+    for n in 0..12 {
+        let request = Request::post("/auth/register")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "email=p{n}%40example.org&password=long-enough-password&name="
+            )))
             .expect("request");
         last = raw(&app, request).await.0;
     }

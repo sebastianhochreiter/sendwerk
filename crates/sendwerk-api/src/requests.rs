@@ -317,9 +317,12 @@ fn split_list(value: &Option<String>) -> Vec<String> {
 }
 
 fn addresses(value: &Option<String>) -> Vec<String> {
+    // Every address gets a mail in the operator's name, so the list is bounded.
     split_list(value)
         .into_iter()
-        .filter(|item| item.contains('@') && item.len() > 5)
+        .filter(|item| item.contains('@') && item.len() > 5 && item.len() <= 254)
+        .filter(|item| !item.contains(|c: char| c.is_whitespace() || c.is_control()))
+        .take(sendwerk_core::transfer::MAX_RECIPIENTS)
         .collect()
 }
 
@@ -712,6 +715,9 @@ pub struct BeginResponse {
     files: Vec<PlannedFile>,
 }
 
+/// Most files one `begin` may announce.
+const MAX_FILES_PER_BEGIN: usize = 1000;
+
 /// POST /r/{token}/begin: legt den Transfer an und prueft die Regeln.
 pub async fn begin(
     State(state): State<AppState>,
@@ -736,24 +742,40 @@ pub async fn begin(
         return Err(ApiError::BadRequest("no files"));
     }
 
+    // Ohne Obergrenze waere eine Liste mit Hunderttausenden Dateien ein Weg,
+    // einen Worker zu blockieren und eine riesige Zeile abzulegen.
+    if body.files.len() > MAX_FILES_PER_BEGIN {
+        return Err(ApiError::TooManyFiles(MAX_FILES_PER_BEGIN));
+    }
+
     // Wie viele Dateien sind schon da, und passen die neuen noch hinein?
+    // Summen mit `saturating_add`: im Release-Build laeuft eine Addition sonst
+    // still ueber, und zwei Dateien mit 2^63 Bytes wuerden als 0 gezaehlt.
     let mut existing = 0u16;
     for id in &request.submissions {
         if let Ok(Some(transfer)) = state.transfers.get(id.parse().unwrap_or_default()) {
-            existing += u16::try_from(transfer.files().len()).unwrap_or(u16::MAX);
+            existing =
+                existing.saturating_add(u16::try_from(transfer.files().len()).unwrap_or(u16::MAX));
         }
     }
     let incoming = u16::try_from(body.files.len()).unwrap_or(u16::MAX);
-    if request.rules.max_files > 0 && existing + incoming > request.rules.max_files {
+    if request.rules.max_files > 0 && existing.saturating_add(incoming) > request.rules.max_files {
         return Err(ApiError::RequestFull);
     }
+    // Namen aus einer Anfrage sind genauso Behauptungen wie die aus dem Browser.
+    let mut names = Vec::with_capacity(body.files.len());
     for file in &body.files {
-        if let Err(reason) = request.rules.accepts(&file.name, file.size) {
+        let name = crate::sanitise_file_name(&file.name)?;
+        if let Err(reason) = request.rules.accepts(&name, file.size) {
             return Err(ApiError::RuleRefused(reason));
         }
+        names.push(name);
     }
 
-    let declared: u64 = body.files.iter().map(|file| file.size).sum();
+    let declared: u64 = body
+        .files
+        .iter()
+        .fold(0u64, |sum, file| sum.saturating_add(file.size));
 
     // Gesamtkontingent: was schon da ist, plus das, was jetzt kommt.
     let cap = if request.rules.total_bytes > 0 {
@@ -765,11 +787,12 @@ pub async fn begin(
         let mut already = 0u64;
         for id in &request.submissions {
             if let Ok(Some(transfer)) = state.transfers.get(id.parse().unwrap_or_default()) {
-                already += transfer
-                    .files()
-                    .iter()
-                    .map(sendwerk_core::FileEntry::size)
-                    .sum::<u64>();
+                already = already.saturating_add(
+                    transfer
+                        .files()
+                        .iter()
+                        .fold(0u64, |sum, file| sum.saturating_add(file.size())),
+                );
             }
         }
         if already.saturating_add(declared) > cap {
@@ -797,8 +820,8 @@ pub async fn begin(
     state.transfers.insert(&transfer)?;
 
     let mut planned = Vec::new();
-    for file in &body.files {
-        let file_id = transfer.add_file(&file.name, file.size, state.chunk_size)?;
+    for (file, name) in body.files.iter().zip(&names) {
+        let file_id = transfer.add_file(name, file.size, state.chunk_size)?;
         let grid = transfer.file(file_id).ok_or(ApiError::FileNotFound)?.grid();
         planned.push(PlannedFile {
             file_id,
@@ -857,6 +880,13 @@ pub async fn put_chunk(
         .transfers
         .get(transfer_id)?
         .ok_or(ApiError::TransferNotFound)?;
+    // Waehrend `done` scannt, ist der Transfer noch "Uploading". Ein Chunk, der
+    // jetzt einen schon geprueften ersetzt, wuerde ungeprueft veroeffentlicht.
+    if state.is_completing(transfer_id) {
+        return Err(ApiError::Transfer(
+            sendwerk_core::TransferError::NotUploading,
+        ));
+    }
     // Wie beim normalen Weg: Chunks nimmt nur ein Transfer an, der noch laedt.
     if !matches!(transfer.state(), sendwerk_core::TransferState::Uploading) {
         return Err(ApiError::Transfer(
@@ -1185,6 +1215,13 @@ pub async fn view_file(
         .filter_map(|id| id.parse::<TransferId>().ok())
         .find_map(|id| {
             state.transfers.get(id).ok().flatten().and_then(|transfer| {
+                // A file that is still arriving, was closed by the scanner or
+                // has expired is not shown, like on the normal download page.
+                if !matches!(transfer.state(), sendwerk_core::TransferState::Available)
+                    || transfer.expires_at() <= OffsetDateTime::now_utc()
+                {
+                    return None;
+                }
                 transfer
                     .file(file_id)
                     .map(|file| (id, file.name().to_string()))

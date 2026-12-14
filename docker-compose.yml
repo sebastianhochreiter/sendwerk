@@ -15,8 +15,21 @@ services:
     # Longer than SENDWERK_SHUTDOWN_GRACE, or docker kills the process before it
     # has finished the downloads that are still running.
     stop_grace_period: 30s
+    # Gehaertet: nichts schreibbar ausser dem Datenvolume, keine Capabilities,
+    # keine neuen Rechte, begrenzte Prozesse. Die Binary braucht nichts davon.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    # Nur lokal erreichbar: davor gehoert ein Reverse Proxy mit TLS (siehe
+    # deploy/nginx-sendwerk.conf). Wer ohne Proxy ins Netz will, schreibt
+    # "8080:8080" und setzt SENDWERK_TRUST_PROXY=0.
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       SENDWERK_ADDR: 0.0.0.0:8080
       SENDWERK_BASE_URL: https://files.example.org

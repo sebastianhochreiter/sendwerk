@@ -5,6 +5,68 @@ state, because there were no releases before it.
 
 ## Unreleased
 
+### Security
+
+Found by a review of the live code; each has a regression test.
+
+- A client could choose a chunk size of 1 byte for a large file. The list of
+  missing chunks (built on every status request) then allocated billions of
+  entries and the process aborted. A file may now have at most 100 000 chunks.
+- Request links added file sizes with a wrapping sum: two files of 2^63 bytes
+  counted as 0, which skipped the size cap and the hourly byte limit. Sums
+  saturate now. A `begin` takes at most 1000 files, and file names go through
+  the same checks as in the normal upload (no `..`, no line breaks or control
+  characters, length).
+- File names with line breaks or other control characters are refused on the
+  normal upload too.
+- Request uploads accepted chunks while `done` was scanning, so a scanned chunk
+  could be replaced by an unscanned one. Chunks are refused during the scan.
+- The request preview served files of transfers that were still uploading,
+  closed by the scanner or expired. It serves only available ones now.
+- Rate limits could be skipped by sending a made-up `X-Real-IP` header. The
+  forwarding headers count only when the connection comes from a loopback or
+  private address, which is where a reverse proxy lives. A connection from a
+  public address is counted by its own address.
+- The access code could be guessed without limit through `?code=` on the API.
+  Wrong guesses count against the same limit as the form.
+- Registration is limited to 10 per network and hour and takes passwords of at
+  most 256 characters (each one costs an Argon2id hash).
+- OIDC: the browser that finishes a sign in must be the one that started it (a
+  cookie binds them), which closes login fixation. Linking an identity to an
+  account that so far had only a password removes the password and ends its
+  sessions, so whoever registered the address first does not keep a way in. Admin
+  by domain needs a real `email` claim. Requests to the provider time out after
+  10 seconds, and the list of started sign ins is bounded.
+- With no environment set, the first start had no access code and no sign-in
+  wall at once, so anyone could register. Both now default to closed.
+- The file names of a finished, password protected transfer are no longer
+  listed by `GET /rest/transfer/{id}` to someone without the password.
+- `X-Forwarded-Prefix` is reflected into pages and redirects, so it is
+  validated: plain path segments only.
+- At most 20 recipients per transfer and per request invitation list.
+- SMTP: when TLS cannot be set up for the host name, the login is no longer
+  sent in the clear, except to a relay on this machine.
+- Webhooks do not follow redirects, so a signed body is not forwarded to another
+  host.
+- CI: the coverage job no longer leaves the write token in `.git/config` while
+  it runs pull request code, a manual run pushes the image only from `main`, and
+  the base commit is passed through `env`.
+- Deployment: `docker-compose.yml` publishes only on `127.0.0.1` and runs
+  read only without capabilities and without new privileges. **Change:** to
+  publish without a proxy, write `8080:8080` and set `SENDWERK_TRUST_PROXY=0`.
+  The systemd unit has an empty capability set and more `Protect*` switches.
+
+### Known and not changed here
+
+- Newsletter confirm and unsubscribe links are GET requests with tokens that do
+  not expire, so a mail scanner that opens links can confirm or unsubscribe.
+- The access cookie is a static digest of the code (no per-browser token).
+- ClamAV scans per chunk, so a signature across a chunk boundary is missed.
+- `POST /auth/login` tells an OIDC-only account apart from a wrong password.
+- A previewable file can be viewed without using up a download limit of 1.
+- A password registration of an address in `SENDWERK_ADMIN_EMAILS` is admin as
+  documented; register it before the instance is public.
+
 ### Fixed
 
 - S3 backend: listing a transfer read only the first 1000 keys. Deleting a

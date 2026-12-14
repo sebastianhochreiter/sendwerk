@@ -112,6 +112,22 @@ pub fn client_ip(headers: &HeaderMap) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Loopback, private (RFC 1918), link-local and unique-local addresses.
+#[must_use]
+pub fn is_private_peer(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local())
+        }
+    }
+}
+
 /// The network block a request counts against. Behind a reverse proxy the
 /// forwarding headers are the truth; on an instance that faces the internet
 /// directly they are whatever the client wrote, so `trust_proxy` can be turned
@@ -124,7 +140,13 @@ pub fn client_block(
     peer: Option<std::net::IpAddr>,
     trust_proxy: bool,
 ) -> String {
-    let from_header = if trust_proxy {
+    // The headers count only when the connection comes from a proxy that sits on
+    // this machine or in a private network, which is where a reverse proxy
+    // lives. A connection from a public address is the client itself, and
+    // whatever it wrote in `X-Real-IP` is a lie that would give every request a
+    // fresh counter and switch every limit off.
+    let from_proxy = peer.is_none_or(is_private_peer);
+    let from_header = if trust_proxy && from_proxy {
         client_ip(headers)
     } else {
         None
@@ -401,8 +423,31 @@ mod tests {
     fn the_block_comes_from_the_socket_when_the_proxy_is_not_trusted() {
         let spoofed = headers(&[("x-real-ip", "1.2.3.4")]);
         let peer = Some("203.0.113.9".parse().expect("ip"));
-        assert_eq!(client_block(&spoofed, peer, true), "1.2.3.0/24");
+        // A public address is the client itself: its header is not believed,
+        // whatever the setting says.
+        assert_eq!(client_block(&spoofed, peer, true), "203.0.113.0/24");
         assert_eq!(client_block(&spoofed, peer, false), "203.0.113.0/24");
+        // A proxy on this machine or in a private network is believed.
+        for proxy in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.18.0.2",
+            "192.168.1.1",
+            "::1",
+            "fd00::2",
+        ] {
+            let ip: std::net::IpAddr = proxy.parse().expect("ip");
+            let proxy = Some(ip);
+            assert_eq!(
+                client_block(&spoofed, proxy, true),
+                "1.2.3.0/24",
+                "{proxy:?}"
+            );
+            assert_eq!(
+                client_block(&spoofed, proxy, false),
+                net_block(&ip.to_string())
+            );
+        }
         assert_eq!(client_block(&HeaderMap::new(), None, false), "unknown");
         assert_eq!(
             client_block(&HeaderMap::new(), peer, true),

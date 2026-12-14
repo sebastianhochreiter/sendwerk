@@ -23,6 +23,9 @@ use time::{Duration, OffsetDateTime};
 pub const DEFAULT_DAYS_VALID: u8 = 7;
 pub const MAX_DAYS_VALID: u8 = 20;
 
+/// Most addresses one transfer is mailed to.
+pub const MAX_RECIPIENTS: usize = 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ValidityError {
     #[error("validity must be between 1 and {MAX_DAYS_VALID} days, got {0}")]
@@ -126,6 +129,8 @@ pub enum TransferError {
     DuplicateFileName,
     #[error("not a usable email address: {0}")]
     InvalidRecipient(String),
+    #[error("at most {0} recipients per transfer")]
+    TooManyRecipients(usize),
     #[error(transparent)]
     Chunk(#[from] ChunkError),
 }
@@ -408,6 +413,11 @@ impl Transfer {
     /// narrow: one `@`, no spaces, no line breaks, which is what keeps a header
     /// injection out of the mail path.
     pub fn set_recipients(&mut self, recipients: Vec<String>) -> Result<(), TransferError> {
+        // Each address gets a mail from the operator's sender, so an open list is
+        // a way to send spam in the operator's name.
+        if recipients.len() > MAX_RECIPIENTS {
+            return Err(TransferError::TooManyRecipients(MAX_RECIPIENTS));
+        }
         let mut clean = Vec::new();
         for raw in recipients {
             let value = raw.trim();
