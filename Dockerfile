@@ -10,7 +10,11 @@
 # The volume is not optional. It carries the redb file with accounts, transfers
 # and sessions; without it every restart loses the instance.
 
-FROM rust:1.89-bookworm AS build
+# Both base images come from the AWS public mirror of the Docker official
+# images, not from Docker Hub: the Hub blob for the Rust toolchain layer stalled
+# and was reset again and again on the CI runners, and this build gates every
+# merge. The tags are the same, the content is the same.
+FROM public.ecr.aws/docker/library/rust:1.89-bookworm AS build
 
 # ring assembles C, so the musl target needs a musl C compiler even though the
 # result is a static Rust binary.
@@ -27,7 +31,7 @@ ENV CC_x86_64_unknown_linux_musl=musl-gcc
 RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
  && strip target/x86_64-unknown-linux-musl/release/sendwerk
 
-FROM alpine:3.22
+FROM public.ecr.aws/docker/library/alpine:3.22
 
 RUN addgroup -g 10001 sendwerk \
  && adduser -D -H -u 10001 -G sendwerk sendwerk \

@@ -53,6 +53,8 @@ Findings of a code review, fixed together with a regression test each.
   created once when the file is opened. Users are looked up by id through an
   index instead of a scan, the transfer count no longer walks the table, and the
   event log keeps the newest 10 000 entries.
+- The Dockerfile takes its base images from the AWS public mirror of the Docker
+  official images instead of Docker Hub, whose Rust layer kept stalling on CI.
 - The newsletter handlers moved to their own module.
 - The access code of a fresh pod now comes from the operating system's random
   source only, with no time based fallback.
