@@ -3,7 +3,7 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
-## Unreleased
+## 0.6.1
 
 ### Security
 
@@ -376,7 +376,7 @@ cost a database, a daemon or a byte of memory per file.
   the file again from zero. The server now finishes what is in flight, and leaves
   after `SENDWERK_SHUTDOWN_GRACE` seconds (20 by default) no matter what.
 
-## Unreleased
+## 0.6.1
 
 ### Added
 
