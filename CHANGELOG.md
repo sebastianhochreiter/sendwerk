@@ -3,7 +3,7 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
-## Unreleased
+## 0.6.1
 
 ### Security
 

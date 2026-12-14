@@ -31,12 +31,12 @@ Basis-URL für Belege: https://github.com/sebastianhochreiter/sendwerk
 | sites_https | Met | Landing page (GitHub Pages), repository, demo and documentation are all served over HTTPS only. |
 | discussion | Met | GitHub issues serve as the discussion channel; the README points there. There is no separate mailing list, and none is needed to reach the maintainer. |
 | english | Met | The documentation, the source comments, the commit messages and the user interface are in English. German exists as a second language under /de/. |
-| maintained | Met | Commits within the last week, releases up to v0.6.0, dependabot active, CI on every push. |
+| maintained | Met | Commits within the last week, releases up to v0.6.1, dependabot active, CI on every push. |
 | repo_public | Met | The repository is public and readable without an account. |
 | repo_track | Met | Git history with meaningful commit messages; every change goes through a pull request. |
 | repo_interim | Met | Work happens in branches and pull requests, not as a single commit per release. |
 | repo_distributed | Met | Git, distributed by design. |
-| version_unique | Met | Every release is a unique identifier: v0.1.0 through v0.6.0, each tagged. |
+| version_unique | Met | Every release is a unique identifier: v0.1.0 through v0.6.1, each tagged. |
 | version_semver | Met | Semantic versioning, 0.x with the usual reading: breaking changes bump the minor until 1.0. |
 | version_tags | Met | Annotated git tags on every release, see https://github.com/sebastianhochreiter/sendwerk/tags |
 | release_notes | Met | CHANGELOG.md lists each version with what changed; GitHub releases carry the same text. |
