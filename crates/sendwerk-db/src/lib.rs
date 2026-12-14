@@ -875,14 +875,18 @@ pub struct Subscriber {
 }
 
 impl Store {
-    /// Stores a pending address and returns the token that proves consent.
+    /// Stores a pending address and returns the token to put in the mail. An
+    /// address that already confirmed keeps its token: a third party who types
+    /// the address into the form must not be able to break the unsubscribe link
+    /// of the person who owns it.
     pub fn news_pending(
         &self,
         email: &str,
         token: &str,
         consent: &str,
         at: i64,
-    ) -> Result<(), DbError> {
+    ) -> Result<String, DbError> {
+        let used = token.to_string();
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(NEWS)?;
@@ -890,21 +894,21 @@ impl Store {
                 .get(email)?
                 .map(|value| serde_json::from_str::<Subscriber>(value.value()))
                 .transpose()?;
-            let state = match existing.as_ref().map(|entry| entry.state.as_str()) {
-                Some("confirmed") => "confirmed",
-                _ => "pending",
-            };
+            if let Some(entry) = existing.as_ref().filter(|entry| entry.state == "confirmed") {
+                // Nothing to change for an address that is in already.
+                return Ok(entry.token.clone());
+            }
             let record = Subscriber {
                 email: email.to_string(),
-                token: token.to_string(),
-                state: state.to_string(),
+                token: used.clone(),
+                state: "pending".to_string(),
                 consent: consent.to_string(),
                 at,
             };
             table.insert(email, serde_json::to_string(&record)?.as_str())?;
         }
         write.commit()?;
-        Ok(())
+        Ok(used)
     }
 
     /// Returns the address that belongs to a confirmation link.

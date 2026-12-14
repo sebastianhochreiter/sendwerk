@@ -186,11 +186,41 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// What the access cookie carries. The code itself is never stored in a cookie,
-/// so a copy of the cookie jar does not reveal the code that opens the instance.
+/// How long an access cookie works.
+pub const ACCESS_TTL_SECONDS: i64 = 30 * 24 * 3600;
+
+/// What the access cookie carries: the time it was issued and a keyed hash of
+/// that time and the code. The key is random per process and never leaves it,
+/// so a stolen cookie cannot be used to guess the code offline, differs from
+/// browser to browser and day to day, and stops working after 30 days or at the
+/// next restart.
 #[must_use]
-pub fn access_token(code: &str) -> String {
-    sendwerk_core::sha256_hex(format!("sendwerk-access:{code}").as_bytes())
+pub fn access_token(secret: &str, code: &str, issued: i64) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(secret.as_bytes())
+        .expect("HMAC takes any key");
+    mac.update(format!("access|{issued}|{code}").as_bytes());
+    let mut out = format!("{issued}.");
+    for byte in mac.finalize().into_bytes() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Whether a cookie value is a token this process issued for this code and has
+/// not run out.
+#[must_use]
+pub fn access_token_valid(secret: &str, code: &str, token: &str, now: i64) -> bool {
+    let Some((issued, _)) = token.split_once('.') else {
+        return false;
+    };
+    let Ok(issued) = issued.parse::<i64>() else {
+        return false;
+    };
+    if issued > now + 60 || now - issued > ACCESS_TTL_SECONDS {
+        return false;
+    }
+    ct_eq(token, &access_token(secret, code, issued))
 }
 
 /// Spends the time a password check takes when there is nobody to check
@@ -465,10 +495,35 @@ mod tests {
 
     #[test]
     fn the_access_cookie_does_not_hold_the_code() {
-        let token = access_token("open sesame");
+        let token = access_token("key", "open sesame", 1_000);
         assert!(!token.contains("sesame"));
-        assert_eq!(token.len(), 64);
-        assert_ne!(token, access_token("open sesame!"));
+        assert_ne!(token, access_token("key", "open sesame!", 1_000));
+        assert_ne!(token, access_token("other key", "open sesame", 1_000));
+    }
+
+    #[test]
+    fn an_access_token_is_valid_for_its_code_key_and_time_only() {
+        let token = access_token("key", "code", 1_000);
+        assert!(access_token_valid("key", "code", &token, 1_000));
+        assert!(access_token_valid(
+            "key",
+            "code",
+            &token,
+            1_000 + ACCESS_TTL_SECONDS
+        ));
+        assert!(!access_token_valid(
+            "key",
+            "code",
+            &token,
+            1_001 + ACCESS_TTL_SECONDS
+        ));
+        assert!(!access_token_valid("other", "code", &token, 1_000));
+        assert!(!access_token_valid("key", "changed", &token, 1_000));
+        assert!(!access_token_valid("key", "code", "1000.deadbeef", 1_000));
+        assert!(!access_token_valid("key", "code", "not-a-token", 1_000));
+        // A token from the future is not believed either.
+        let future = access_token("key", "code", 9_999);
+        assert!(!access_token_valid("key", "code", &future, 1_000));
     }
 
     #[test]

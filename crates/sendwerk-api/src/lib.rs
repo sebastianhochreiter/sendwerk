@@ -92,6 +92,8 @@ pub struct AppState {
     /// address of the connection.
     trust_proxy: bool,
     /// Attempts at a link password, per network block and transfer.
+    /// Key of the access cookie. Random per process.
+    access_secret: Arc<str>,
     unlock_limit: Arc<auth::LoginLimiter>,
     /// Newsletter requests per network block, whatever the address in the form.
     news_block_limit: Arc<auth::LoginLimiter>,
@@ -163,6 +165,12 @@ impl AppState {
                 std::env::var("SENDWERK_TRUST_PROXY").as_deref(),
                 Ok("0" | "false" | "no")
             ),
+            access_secret: format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            )
+            .into(),
             unlock_limit: Arc::new(auth::LoginLimiter::new()),
             news_block_limit: Arc::new(auth::LoginLimiter::new()),
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -203,12 +211,12 @@ impl AppState {
         let Some(expected) = self.access_code.as_deref() else {
             return true;
         };
-        let token = auth::access_token(expected);
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         if let Some(cookies) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
             for cookie in cookies.split(';') {
                 let cookie = cookie.trim();
                 if let Some(value) = cookie.strip_prefix("sendwerk_access=")
-                    && auth::ct_eq(value, &token)
+                    && auth::access_token_valid(&self.access_secret, expected, value, now)
                 {
                     return true;
                 }
@@ -268,10 +276,12 @@ fn auth_required_from_env() -> bool {
 
 /// The cookie that remembers a correct access code. It carries a digest of the
 /// code, not the code.
-fn access_cookie(code: &str, secure: bool) -> String {
+fn access_cookie(state: &AppState, code: &str, secure: bool) -> String {
+    let issued = OffsetDateTime::now_utc().unix_timestamp();
     format!(
-        "sendwerk_access={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{}",
-        auth::access_token(code),
+        "sendwerk_access={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        auth::access_token(&state.access_secret, code, issued),
+        auth::ACCESS_TTL_SECONDS,
         if secure { "; Secure" } else { "" }
     )
 }
@@ -368,7 +378,7 @@ async fn index(
     {
         return redirect_with_cookie(
             &format!("{}/", prefix_of(&headers)),
-            &access_cookie(code, auth::is_https(&headers)),
+            &access_cookie(&state, code, auth::is_https(&headers)),
         );
     }
 
@@ -420,7 +430,7 @@ async fn access_submit(
         state.login_limit.forget(&block);
         return redirect_with_cookie(
             &format!("{prefix}/"),
-            &access_cookie(expected, auth::is_https(&headers)),
+            &access_cookie(&state, expected, auth::is_https(&headers)),
         );
     }
     let mut response = html(ui::login_page(&copy));
@@ -1471,8 +1481,14 @@ pub fn router(state: AppState) -> Router {
             "/news/subscribe",
             post(news::news_subscribe).options(news::news_preflight),
         )
-        .route("/news/confirm", get(news::news_confirm))
-        .route("/news/unsubscribe", get(news::news_unsubscribe))
+        .route(
+            "/news/confirm",
+            get(news::news_confirm_page).post(news::news_confirm),
+        )
+        .route(
+            "/news/unsubscribe",
+            get(news::news_unsubscribe_page).post(news::news_unsubscribe),
+        )
         .route("/my", get(my_page))
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))

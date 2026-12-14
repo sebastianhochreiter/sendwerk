@@ -195,10 +195,13 @@ pub(crate) async fn news_subscribe(
 
     let token = uuid::Uuid::new_v4().simple().to_string();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    if let Err(error) = state.db.news_pending(&email, &token, &consent, now) {
-        tracing::warn!(%error, "newsletter could not be stored");
-        return answer(StatusCode::INTERNAL_SERVER_ERROR, text.failed);
-    }
+    let token = match state.db.news_pending(&email, &token, &consent, now) {
+        Ok(token) => token,
+        Err(error) => {
+            tracing::warn!(%error, "newsletter could not be stored");
+            return answer(StatusCode::INTERNAL_SERVER_ERROR, text.failed);
+        }
+    };
 
     match mail::send_news_confirmation(&mailer, &email, &token, lang).await {
         Ok(()) => {
@@ -212,26 +215,98 @@ pub(crate) async fn news_subscribe(
     }
 }
 
-/// The consent page behind the link in the confirmation mail.
-pub(crate) async fn news_confirm(
+/// How long the link in a confirmation mail works.
+const CONFIRM_WINDOW_SECONDS: i64 = 48 * 3600;
+
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct NewsAction {
+    t: String,
+    lang: Option<String>,
+}
+
+/// GET /news/confirm: only shows the button. A mail scanner that opens every
+/// link in a mail would otherwise confirm (or unsubscribe) on its own, which
+/// makes the double opt in worth nothing. Acting needs a POST.
+pub(crate) async fn news_confirm_page(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    news_ask(&state, &headers, &query, "confirm")
+}
+
+pub(crate) async fn news_unsubscribe_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    news_ask(&state, &headers, &query, "unsubscribe")
+}
+
+fn news_ask(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    action: &str,
+) -> Response {
+    let lang = mail::Lang::parse(&lang_of(headers, query));
+    let text = news_text(lang);
+    let Some(token) = query.get("t").map(String::as_str) else {
+        let message = if action == "confirm" {
+            text.missing_token_retry
+        } else {
+            text.missing_token
+        };
+        return news_page(state, lang, text.page_unknown_link, message);
+    };
+    let token: String = token.chars().filter(char::is_ascii_alphanumeric).collect();
+    let (title, button) = match (action, lang) {
+        ("confirm", mail::Lang::De) => ("Anmeldung bestätigen", "Ja, anmelden"),
+        ("confirm", mail::Lang::En) => ("Confirm your subscription", "Yes, subscribe me"),
+        (_, mail::Lang::De) => ("Abmelden", "Ja, abmelden"),
+        (_, mail::Lang::En) => ("Unsubscribe", "Yes, unsubscribe me"),
+    };
+    let prefix = crate::prefix_of(headers);
+    html(format!(
+        r#"<!DOCTYPE html><html lang="{code}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Sendwerk</title>
+<style>
+body{{margin:0;background:#f5f6f8;color:#151a1f;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
+main{{max-width:560px;margin:12vh auto;padding:36px;background:#fff;border:1px solid #e2e6eb;border-radius:16px}}
+h1{{font-size:24px;margin:0 0 18px}}
+button{{padding:11px 16px;border:0;border-radius:10px;background:#0e4a3a;color:#fff;font:inherit;font-weight:600;cursor:pointer}}
+</style></head><body><main><h1>{title}</h1>
+<form method="post" action="{prefix}/news/{action}"><input type="hidden" name="t" value="{token}"><input type="hidden" name="lang" value="{code}"><button type="submit">{button}</button></form></main></body></html>"#,
+        code = lang.code()
+    ))
+}
+
+/// POST /news/confirm: the consent itself. Only a pending address, only within
+/// 48 hours of the mail, so an old link cannot bring back an address that has
+/// since left.
+pub(crate) async fn news_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<NewsAction>,
+) -> Response {
+    let query: HashMap<String, String> = form
+        .lang
+        .iter()
+        .map(|lang| ("lang".to_string(), lang.clone()))
+        .collect();
     let lang = mail::Lang::parse(&lang_of(&headers, &query));
     let text = news_text(lang);
 
-    let Some(token) = query.get("t").map(String::as_str) else {
-        return news_page(
-            &state,
-            lang,
-            text.page_unknown_link,
-            text.missing_token_retry,
-        );
-    };
-
-    match state.db.news_by_token(token) {
+    match state.db.news_by_token(&form.t) {
         Ok(Some(record)) => {
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            if record.state == "confirmed" {
+                return news_page(&state, lang, text.page_confirmed, text.confirmed);
+            }
+            if record.state != "pending" || now - record.at > CONFIRM_WINDOW_SECONDS {
+                return news_page(&state, lang, text.page_unknown_link, text.link_expired);
+            }
             if state.db.news_set_state(&record.email, "confirmed").is_err() {
                 return news_page(&state, lang, text.page_error, text.store_failed);
             }
@@ -245,20 +320,21 @@ pub(crate) async fn news_confirm(
     }
 }
 
-/// One click out, no questions asked.
+/// POST /news/unsubscribe: one click out, no questions asked.
 pub(crate) async fn news_unsubscribe(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    axum::Form(form): axum::Form<NewsAction>,
 ) -> Response {
+    let query: HashMap<String, String> = form
+        .lang
+        .iter()
+        .map(|lang| ("lang".to_string(), lang.clone()))
+        .collect();
     let lang = mail::Lang::parse(&lang_of(&headers, &query));
     let text = news_text(lang);
 
-    let Some(token) = query.get("t").map(String::as_str) else {
-        return news_page(&state, lang, text.page_unknown_link, text.missing_token);
-    };
-
-    match state.db.news_by_token(token) {
+    match state.db.news_by_token(&form.t) {
         Ok(Some(record)) => {
             let _ = state.db.news_set_state(&record.email, "out");
             let _ = state
