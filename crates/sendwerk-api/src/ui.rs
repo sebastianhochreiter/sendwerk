@@ -105,6 +105,33 @@ const $ = (s) => document.querySelector(s);
 // mit einer Ausnahme anhalten, es faellt nur auf einen leeren Text zurueck.
 const tpl = (id) => { const el = document.getElementById(id); return el ? el.content.textContent : ""; };
 const KEY = "sendwerk-pending";
+
+// Verschluesselung im Browser: AES-256-GCM je Chunk, der Schluessel steht nur im
+// Teil des Links nach dem #, den ein Server nie sieht. Ein Chunk besteht aus
+// 12 Byte IV, dem Geheimtext und 16 Byte Tag, also 28 Byte mehr als der Klartext.
+// Die Position und die Chunk-Zahl stecken im AAD, damit der Server Chunks weder
+// vertauschen noch abschneiden kann, ohne dass das Entschluesseln scheitert.
+const PLAIN_CHUNK = 4 * 1024 * 1024, OVERHEAD = 28;
+const enc = new TextEncoder();
+const b64u = (bytes) => { let s = ""; for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+async function newSecret() {
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  return { key, text: b64u(new Uint8Array(await crypto.subtle.exportKey("raw", key))) };
+}
+async function secretFrom(text) {
+  const key = await crypto.subtle.importKey("raw", unb64u(text), "AES-GCM", false, ["encrypt", "decrypt"]);
+  return { key, text };
+}
+async function seal(secret, bytes, aad) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(aad) }, secret.key, bytes));
+  const out = new Uint8Array(12 + sealed.length);
+  out.set(iv); out.set(sealed, 12);
+  return out;
+}
 let picked = [];
 const list = $("#files"), go = $("#go"), hint = $("#hint");
 
@@ -142,6 +169,10 @@ function add(files) {
   render();
 }
 
+$("#e2ee").addEventListener("change", () => {
+  $("#e2ee-hint").hidden = !$("#e2ee").checked;
+  $("#recipients").disabled = $("#e2ee").checked;
+});
 $("#drop").addEventListener("click", () => $("#file").click());
 $("#pickdir").addEventListener("click", (e) => { e.preventDefault(); $("#dir").click(); });
 $("#dir").addEventListener("change", (e) => add(e.target.files));
@@ -155,14 +186,14 @@ $("#file").addEventListener("change", (e) => add(e.target.files));
 $("#drop").addEventListener("drop", (e) => add(e.dataTransfer.files));
 $("#drop").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("#file").click(); });
 
-function remember(id, entries) {
-  try { localStorage.setItem(KEY, JSON.stringify({ id, entries, at: Date.now() })); } catch {}
+function remember(id, entries, secretText) {
+  try { localStorage.setItem(KEY, JSON.stringify({ id, entries, key: secretText || null, at: Date.now() })); } catch {}
 }
 function forget() {
   try { localStorage.removeItem(KEY); } catch {}
 }
 
-async function send(transferId, entries) {
+async function send(transferId, entries, secret) {
   const view = await get("rest/transfer/" + transferId);
   const total = picked.reduce((a, i) => a + i.file.size, 0);
   let sent = 0;
@@ -190,8 +221,16 @@ async function send(transferId, entries) {
 
     for (const part of missing) {
       await whilePaused();
-      const start = part * entry.chunk_size;
-      const blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
+      let blob;
+      if (secret) {
+        const plainSize = entry.chunk_size - OVERHEAD;
+        const start = part * plainSize;
+        const plain = new Uint8Array(await item.file.slice(start, Math.min(start + plainSize, item.file.size)).arrayBuffer());
+        blob = new Blob([await seal(secret, plain, "chunk|" + part + "|" + entry.chunks)]);
+      } else {
+        const start = part * entry.chunk_size;
+        blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
+      }
       await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item);
       sent += blob.size;
       $("#bar").style.width = Math.min(100, Math.round((sent / total) * 100)) + "%";
@@ -209,7 +248,7 @@ async function send(transferId, entries) {
   paused = false;
   const done = await post("rest/transfer/" + transferId + "/complete", {});
   forget();
-  show(done);
+  show(done, secret ? secret.text : null);
   hint.textContent = tpl("done_text");
   picked = [];
   render();
@@ -223,24 +262,33 @@ go.addEventListener("click", async () => {
 
   try {
     const recipients = ($("#recipients").value || "").split(",").map((s) => s.trim()).filter(Boolean);
+    const secret = $("#e2ee").checked ? await newSecret() : null;
     const transfer = await post("rest/transfer", {
       validity_days: Number($("#days").value),
       max_downloads: Number($("#limit").value),
-      recipients: recipients,
+      encrypted: !!secret,
+      recipients: secret ? [] : recipients,
       password: ($("#password").value || "").trim() || null,
       lang: document.documentElement.lang,
     });
 
     const entries = [];
     for (const item of picked) {
-      const entry = await post("rest/transfer/" + transfer.id + "/file", {
-        name: pathOf(item.file), size: item.file.size,
-      });
+      let body = { name: pathOf(item.file), size: item.file.size };
+      if (secret) {
+        const parts = Math.max(1, Math.ceil(item.file.size / PLAIN_CHUNK));
+        body = {
+          name: b64u(await seal(secret, enc.encode(pathOf(item.file)), "name")),
+          size: item.file.size + parts * OVERHEAD,
+          chunk_size: PLAIN_CHUNK + OVERHEAD,
+        };
+      }
+      const entry = await post("rest/transfer/" + transfer.id + "/file", body);
       entries.push({ ...entry, name: pathOf(item.file), size: item.file.size });
     }
-    remember(transfer.id, entries);
+    remember(transfer.id, entries, secret && secret.text);
 
-    await send(transfer.id, entries);
+    await send(transfer.id, entries, secret);
   } catch (error) {
     hint.className = "hint err";
     hint.textContent = error.message;
@@ -275,7 +323,7 @@ async function offerResume() {
       picked = matching.map((file) => ({ file, busy: false, label: "" }));
       render();
       banner.hidden = true;
-      try { await send(saved.id, saved.entries); } catch (error) {
+      try { await send(saved.id, saved.entries, saved.key ? await secretFrom(saved.key) : null); } catch (error) {
         hint.className = "hint err"; hint.textContent = error.message;
       }
     });
@@ -284,15 +332,17 @@ async function offerResume() {
   } catch { forget(); }
 }
 
-function show(transfer) {
-  const url = new URL("t/" + transfer.id, location.href).href;
+function show(transfer, secretText) {
+  let url = new URL("t/" + transfer.id, location.href).href;
+  if (secretText) url += "#k=" + secretText;
   $("#result").hidden = false;
   $("#link").value = url;
   $("#meta").textContent = tpl("meta_text")
     .replace("{date}", new Date(transfer.expires_at).toLocaleDateString(document.documentElement.lang));
   $("#open").href = url;
-  $("#qr").src = new URL("t/" + transfer.id + "/qr.svg", location.href).href;
-  $("#qr").hidden = false;
+  // The QR code is made on the server, which must not see the key.
+  $("#qr").hidden = !!secretText;
+  if (!secretText) $("#qr").src = new URL("t/" + transfer.id + "/qr.svg", location.href).href;
   $("#copy").onclick = async () => {
     try { await navigator.clipboard.writeText(url); $("#copy").textContent = tpl("copied"); }
     catch { $("#link").select(); }
@@ -419,6 +469,11 @@ pub struct Copy {
     pub link_label: &'static str,
     pub recipients: &'static str,
     pub recipients_hint: &'static str,
+    pub e2ee_label: &'static str,
+    pub e2ee_hint: &'static str,
+    pub e2ee_download: &'static str,
+    pub e2ee_failed: &'static str,
+    pub e2ee_nokey: &'static str,
     pub resume_text: &'static str,
     pub resume_hint: &'static str,
     pub resume_continue: &'static str,
@@ -488,6 +543,11 @@ pub fn copy_for(lang: &str) -> Copy {
             link_label: "Link for the recipients",
             recipients: "Send the link by mail to",
             recipients_hint: "one address, or several separated by commas, optional",
+            e2ee_label: "Encrypt in the browser",
+            e2ee_hint: "The server cannot read the files. Share the full link, including the part after #: whoever has it can open the files, nobody else, not even we. No mail is sent, and there is no virus scan, preview or ZIP.",
+            e2ee_download: "Decrypt and download",
+            e2ee_failed: "Decrypting failed. The link may be incomplete or the file was changed.",
+            e2ee_nokey: "This link is missing its key (the part after #). Ask the sender for the full link.",
             resume_text: "{n} file(s) were interrupted. You can finish the upload.",
             resume_hint: "Choose the same files again, only the missing parts are sent.",
             resume_continue: "Continue",
@@ -555,6 +615,11 @@ pub fn copy_for(lang: &str) -> Copy {
             link_label: "Link für die Empfänger",
             recipients: "Link per Mail an",
             recipients_hint: "eine Adresse, oder mehrere durch Komma getrennt, optional",
+            e2ee_label: "Im Browser verschlüsseln",
+            e2ee_hint: "Der Server kann die Dateien nicht lesen. Geben Sie den vollständigen Link weiter, mit dem Teil nach dem #: Wer ihn hat, kann die Dateien öffnen, sonst niemand, auch wir nicht. Es wird keine Mail verschickt, und es gibt keinen Virenscan, keine Vorschau und kein ZIP.",
+            e2ee_download: "Entschlüsseln und laden",
+            e2ee_failed: "Entschlüsseln hat nicht geklappt. Der Link ist vielleicht unvollständig, oder die Datei wurde verändert.",
+            e2ee_nokey: "Diesem Link fehlt der Schlüssel (der Teil nach dem #). Bitte den Absender um den vollständigen Link.",
             resume_text: "{n} Datei(en) wurden unterbrochen. Der Upload lässt sich fortsetzen.",
             resume_hint: "Wählen Sie dieselben Dateien erneut, gesendet wird nur was fehlt.",
             resume_continue: "Fortsetzen",
@@ -754,6 +819,9 @@ pub fn upload_page(copy: &Copy) -> String {
       <input id="password" type="password" autocomplete="new-password" placeholder="{password_hint}"></div>
     <div></div>
   </div>
+  <div style="margin-top:14px"><label style="display:flex;gap:8px;align-items:center;font-weight:600"><input id="e2ee" type="checkbox"> {e2ee_label}</label>
+    <p class="fsize" id="e2ee-hint" style="margin:6px 0 0" hidden>{e2ee_hint}</p>
+  </div>
   <div style="margin-top:14px"><label class="field" for="recipients">{recipients_label}</label>
     <input id="recipients" type="text" placeholder="name@example.org" autocomplete="off">
     <p class="fsize" style="margin:6px 0 0">{recipients_hint}</p>
@@ -787,6 +855,8 @@ pub fn upload_page(copy: &Copy) -> String {
         resume_discard = copy.resume_discard,
         recipients_label = copy.recipients,
         recipients_hint = copy.recipients_hint,
+        e2ee_label = copy.e2ee_label,
+        e2ee_hint = copy.e2ee_hint,
         password_label = if copy.lang == "de" {
             "Passwort für den Link"
         } else {
@@ -832,10 +902,149 @@ pub fn upload_page(copy: &Copy) -> String {
     shell(copy, &body, &script)
 }
 
+/// The download page of an encrypted transfer. The file names on it are
+/// ciphertext; the script reads the key from the part of the address after `#`,
+/// decrypts the names, and decrypts each file while it downloads.
+pub fn encrypted_download_page(
+    copy: &Copy,
+    title: &str,
+    lead: &str,
+    files: &[DownloadFile],
+    meta: &str,
+    notice: Option<&str>,
+) -> String {
+    let rows: String = files
+        .iter()
+        .map(|file| {
+            format!(
+                r##"<div class="dl"><span class="fname" data-name="{name}">&hellip;</span><span class="fsize">{size}</span><button class="ghost dec" type="button" data-href="{href}" data-bytes="{bytes}">{label}</button></div>"##,
+                name = escape(&file.name),
+                size = escape(&file.size_label),
+                href = escape(&file.href),
+                bytes = file.bytes,
+                label = escape(copy.e2ee_download),
+            )
+        })
+        .collect();
+    let notice = notice
+        .map(|text| format!(r##"<p class="hint err">{}</p>"##, escape(text)))
+        .unwrap_or_default();
+    let body = format!(
+        r##"<h1>{title}</h1>
+<p class="lead">{lead}</p>
+<div class="card">
+  {rows}
+  <p class="meta">{meta}</p>
+  <p class="hint" id="e2ee-status"></p>
+  {notice}
+</div>
+<template id="e2ee_failed">{failed}</template>
+<template id="e2ee_nokey">{nokey}</template>
+<script>{js}</script>"##,
+        title = escape(title),
+        lead = escape(lead),
+        rows = rows,
+        meta = escape(meta),
+        notice = notice,
+        failed = escape(copy.e2ee_failed),
+        nokey = escape(copy.e2ee_nokey),
+        js = DECRYPT_JS,
+    );
+    shell(copy, &body, "")
+}
+
+const DECRYPT_JS: &str = r##"
+(() => {
+  const PLAIN_CHUNK = 4 * 1024 * 1024, OVERHEAD = 28, CIPHER_CHUNK = PLAIN_CHUNK + OVERHEAD;
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const unb64u = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const text = (id) => { const el = document.getElementById(id); return el ? el.content.textContent : ""; };
+  const status = document.getElementById("e2ee-status");
+  const buttons = [...document.querySelectorAll(".dec")];
+  const fail = (message) => { status.className = "hint err"; status.textContent = message; };
+
+  const keyText = new URLSearchParams(location.hash.slice(1)).get("k");
+  if (!keyText) { buttons.forEach((b) => { b.disabled = true; }); fail(text("e2ee_nokey")); return; }
+
+  let keyPromise = null;
+  const getKey = () => keyPromise || (keyPromise =
+    crypto.subtle.importKey("raw", unb64u(keyText), "AES-GCM", false, ["decrypt"]));
+
+  const open = async (bytes, aad) => {
+    const iv = bytes.slice(0, 12), sealed = bytes.slice(12);
+    return new Uint8Array(await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode(aad) }, await getKey(), sealed));
+  };
+
+  // Die Namen stehen als Geheimtext in der Seite.
+  document.querySelectorAll(".fname[data-name]").forEach(async (el) => {
+    try { el.textContent = dec.decode(await open(unb64u(el.dataset.name), "name")); }
+    catch { el.textContent = "?"; fail(text("e2ee_failed")); }
+  });
+
+  buttons.forEach((button) => button.addEventListener("click", async () => {
+    const row = button.closest(".dl");
+    const fullName = row.querySelector(".fname").textContent;
+    const name = fullName.split("/").pop() || "file";
+    const total = Number(button.dataset.bytes);
+    const count = Math.max(1, Math.ceil(total / CIPHER_CHUNK));
+    button.disabled = true; status.className = "hint"; status.textContent = "";
+    try {
+      const response = await fetch(button.dataset.href);
+      if (!response.ok) throw new Error(String(response.status));
+      const reader = response.body.getReader();
+
+      // Ab 1 GiB wird, wenn der Browser es kann, direkt in die Datei geschrieben,
+      // sonst wuerde der ganze Klartext im Speicher liegen.
+      let sink = null, parts = [];
+      if (total > 1024 ** 3 && window.showSaveFilePicker) {
+        const handle = await window.showSaveFilePicker({ suggestedName: name });
+        sink = await handle.createWritable();
+      }
+
+      let buffer = new Uint8Array(CIPHER_CHUNK), filled = 0, index = 0;
+      const flush = async () => {
+        const plain = await open(buffer.slice(0, filled), "chunk|" + index + "|" + count);
+        index++; filled = 0;
+        if (sink) await sink.write(plain); else parts.push(plain);
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        let offset = 0;
+        while (offset < value.length) {
+          const take = Math.min(CIPHER_CHUNK - filled, value.length - offset);
+          buffer.set(value.subarray(offset, offset + take), filled);
+          filled += take; offset += take;
+          if (filled === CIPHER_CHUNK) await flush();
+        }
+      }
+      if (filled > 0) await flush();
+      if (index !== count) throw new Error("incomplete");
+
+      if (sink) { await sink.close(); }
+      else {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob(parts));
+        link.download = name;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      }
+    } catch (error) {
+      fail(text("e2ee_failed"));
+    } finally {
+      button.disabled = false;
+    }
+  }));
+})();
+"##;
+
 pub struct DownloadFile {
     pub name: String,
     pub size_label: String,
     pub href: String,
+    /// Size in bytes, which the decrypting page needs to count the chunks.
+    pub bytes: u64,
     /// Where to look at the file in the browser, for kinds a browser can show.
     pub view_href: Option<String>,
     /// Images become a thumbnail, everything else becomes a link.

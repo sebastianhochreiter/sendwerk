@@ -391,9 +391,19 @@ counted when it starts, so resuming with a `Range` request counts again; and a
 chunk that is read for a download is held in memory whole, bounded by
 `SENDWERK_READ_SLOTS`.
 
-What this does not give you: encryption at rest, client side encryption, or
-protection against an operator who reads the disk. If that is the requirement,
-say so before deploying.
+Optional end-to-end encryption: tick "Encrypt in the browser" and the browser
+encrypts the files and their names with AES-256-GCM before they leave it. The key
+is in the part of the link after `#`, which no server receives, so even an
+operator who reads the disk sees only ciphertext. The price is stated, not
+hidden: such a transfer is not mailed (the mail would lack the key), is not
+virus scanned (ciphertext cannot be), has no preview, QR code or ZIP, and is lost
+for good if the link is lost. Whoever has the full link can open it, so share it
+over a channel you trust. The metadata the server needs stays visible: sizes,
+times, the number of files and downloads.
+
+What this does not give you: encryption at rest for ordinary transfers, or
+protection against an operator who reads the disk when a transfer is not
+encrypted. If that is the requirement, say so before deploying.
 
 Report a vulnerability privately, see `SECURITY.md`. Please do not open a public
 issue.

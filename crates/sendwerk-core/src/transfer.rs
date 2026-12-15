@@ -269,6 +269,9 @@ pub struct Transfer {
     description: Option<String>,
     /// Argon2 hash of the password for the share link, empty when there is none.
     password_hash: Option<String>,
+    /// The browser encrypted the files; the server holds only ciphertext and
+    /// never sees the key.
+    encrypted: bool,
     /// Set once the owner was told that the first download happened.
     notified_download: bool,
     last_download_at: Option<OffsetDateTime>,
@@ -303,6 +306,7 @@ impl Transfer {
             lang: None,
             description: None,
             password_hash: None,
+            encrypted: false,
             notified_download: false,
             last_download_at: None,
             reference: None,
@@ -356,6 +360,7 @@ impl Transfer {
             lang,
             description,
             password_hash,
+            encrypted: false,
             notified_download,
             last_download_at,
             reference,
@@ -516,6 +521,17 @@ impl Transfer {
             self.code_locked = true;
         }
         self.code_locked
+    }
+
+    /// Whether the files were encrypted in the browser. The server cannot read,
+    /// scan, preview or archive such a transfer.
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    pub fn set_encrypted(&mut self, encrypted: bool) {
+        self.encrypted = encrypted;
     }
 
     #[must_use]

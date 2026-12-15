@@ -32,6 +32,19 @@ state, because there were no releases before it.
   than 20 days and loads again.
 - The link of a transfer is a QR code (`GET /t/{id}/qr.svg`), shown after the
   upload and from `/my`. It holds the same address as the link and nothing else.
+- End-to-end encryption, optional per transfer ("Encrypt in the browser"). The
+  browser encrypts every chunk with AES-256-GCM and the file name with the same
+  key; the key lives only in the part of the link after `#`, which a server
+  never receives. The server holds ciphertext under opaque names, and the
+  recipient's browser decrypts while downloading (straight into a file above
+  1 GiB where the browser allows it). Position and chunk count are part of the
+  authenticated data, so reordering or truncating chunks is detected. What it
+  costs, on purpose: no mail (the link would lack the key), no virus scan, no
+  preview, no QR code and no ZIP for such a transfer, and nobody can recover the
+  files if the link is lost.
+- `tests/e2e/e2eeflow.js` checks that in a real browser: the server sees no
+  plaintext and no file name, a fresh browser decrypts byte for byte, and a
+  missing key, a wrong key or a changed chunk fails.
 - `tests/e2e/uploadflow.js` drives the upload page in a real browser: failing
   chunks, pause, the link at the end, and a download that is identical byte for
   byte. CI installs a pinned Playwright for it.

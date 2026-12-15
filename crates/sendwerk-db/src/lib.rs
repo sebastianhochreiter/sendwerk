@@ -117,6 +117,8 @@ struct Row {
     #[serde(default)]
     password_hash: Option<String>,
     #[serde(default)]
+    encrypted: bool,
+    #[serde(default)]
     notified_download: bool,
     #[serde(default)]
     last_download_at: Option<i64>,
@@ -162,6 +164,7 @@ impl Row {
             lang: transfer.lang().map(str::to_string),
             description: transfer.description().map(str::to_string),
             password_hash: transfer.password_hash().map(str::to_string),
+            encrypted: transfer.is_encrypted(),
             notified_download: transfer.notified_download(),
             last_download_at: transfer
                 .last_download_at()
@@ -225,7 +228,8 @@ impl Row {
             ));
         }
 
-        Ok(Transfer::restore(
+        let encrypted = self.encrypted;
+        let mut transfer = Transfer::restore(
             id,
             files,
             state,
@@ -253,7 +257,9 @@ impl Row {
             self.code_locked,
             self.code_sent_at
                 .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
-        ))
+        );
+        transfer.set_encrypted(encrypted);
+        Ok(transfer)
     }
 }
 
@@ -541,6 +547,20 @@ mod tests {
             loaded.files()[0].missing().is_empty(),
             "every chunk is kept"
         );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_encrypted_flag_survives_a_restart() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::new(0));
+        transfer.set_encrypted(true);
+        let id = transfer.id();
+        store.insert(&transfer).expect("insert");
+        drop(store);
+        let store = Store::open(&path).expect("reopen");
+        assert!(store.get(id).expect("get").expect("row").is_encrypted());
         std::fs::remove_file(&path).ok();
     }
 
