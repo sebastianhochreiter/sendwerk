@@ -3,6 +3,19 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## Unreleased
+
+### Added
+
+- Upload in the browser survives a bad connection: a chunk that fails on the
+  network, with 429 or with a 5xx is sent again (1, 2, 4 ... 30 seconds, up to
+  eight times) and the list shows a countdown. Without a network the upload
+  waits until the browser is online again. A refusal by the server (4xx) is not
+  retried. There is a pause button, and the page shows speed and time left.
+- `tests/e2e/uploadflow.js` drives the upload page in a real browser: failing
+  chunks, pause, the link at the end, and a download that is identical byte for
+  byte. CI installs a pinned Playwright for it.
+
 ## 0.6.1
 
 ### Security

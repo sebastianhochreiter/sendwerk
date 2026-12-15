@@ -166,9 +166,12 @@ async function send(transferId, entries) {
   const view = await get("rest/transfer/" + transferId);
   const total = picked.reduce((a, i) => a + i.file.size, 0);
   let sent = 0;
+  let sentAtStart = 0;
 
   $("#progress").hidden = false;
   $("#bar").style.width = "0%";
+  $("#pause").hidden = false;
+  startedAt = Date.now();
 
   for (let index = 0; index < picked.length; index++) {
     const item = picked[index];
@@ -182,15 +185,18 @@ async function send(transferId, entries) {
     const missing = view.files.find((f) => f.id === entry.file_id).missing;
     const doneBefore = entry.chunks - missing.length;
     sent += doneBefore * entry.chunk_size;
+    if (index === 0) sentAtStart = sent;
     item.label = Math.round((doneBefore / entry.chunks) * 100) + " %";
 
     for (const part of missing) {
+      await whilePaused();
       const start = part * entry.chunk_size;
       const blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
-      await put("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob);
+      await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item);
       sent += blob.size;
       $("#bar").style.width = Math.min(100, Math.round((sent / total) * 100)) + "%";
       item.label = Math.round(((part + 1) / entry.chunks) * 100) + " %";
+      showSpeed(sent - sentAtStart, total - sent);
       render();
     }
 
@@ -199,6 +205,8 @@ async function send(transferId, entries) {
     render();
   }
 
+  $("#pause").hidden = true;
+  paused = false;
   const done = await post("rest/transfer/" + transferId + "/complete", {});
   forget();
   show(done);
@@ -240,6 +248,8 @@ go.addEventListener("click", async () => {
     render();
   } finally {
     $("#progress").hidden = true;
+    $("#pause").hidden = true;
+    paused = false;
   }
 });
 
@@ -301,7 +311,63 @@ async function post(path, body) {
 }
 async function put(path, blob) {
   const response = await fetch(path, { method: "PUT", body: blob });
-  if (!response.ok) throw new Error(await describe(response));
+  if (!response.ok) {
+    const error = new Error(await describe(response));
+    error.status = response.status;
+    error.retryAfter = Number(response.headers.get("retry-after")) || 0;
+    throw error;
+  }
+}
+
+// Ein Upload von Gigabytes ueberlebt ein Funkloch: bei einem Netzfehler, 429 oder
+// 5xx wird derselbe Chunk wiederholt (1, 2, 4 ... bis 30 Sekunden), und ohne
+// Netz wird gewartet, bis der Browser wieder online ist. Eine Absage des
+// Servers (4xx) ist endgueltig, sie wird nicht wiederholt.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitOnline = () => navigator.onLine === false
+  ? new Promise((resolve) => window.addEventListener("online", resolve, { once: true }))
+  : Promise.resolve();
+const retryable = (error) => error.status === undefined || error.status === 429 || error.status >= 500;
+
+async function putWithRetry(path, blob, item) {
+  for (let attempt = 0; ; attempt++) {
+    await waitOnline();
+    try {
+      await put(path, blob);
+      return;
+    } catch (error) {
+      if (!retryable(error) || attempt >= 8) throw error;
+      const wait = Math.max(error.retryAfter || 0, Math.min(30, 2 ** attempt));
+      for (let left = wait; left > 0; left--) {
+        item.label = tpl("retry_text").replace("{n}", String(left));
+        render();
+        await sleep(1000);
+      }
+    }
+  }
+}
+
+// Pause: der laufende Chunk wird zu Ende geschickt, danach wartet der Upload.
+let paused = false;
+let startedAt = 0;
+async function whilePaused() { while (paused) await sleep(200); }
+$("#pause").addEventListener("click", () => {
+  paused = !paused;
+  $("#pause").textContent = tpl(paused ? "continue_label" : "pause_label");
+});
+
+const clock = (seconds) => {
+  const s = Math.max(0, Math.round(seconds));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+function showSpeed(bytesSoFar, bytesLeft) {
+  const seconds = (Date.now() - startedAt) / 1000;
+  if (seconds < 2 || bytesSoFar <= 0) return;
+  const rate = bytesSoFar / seconds;
+  hint.className = "hint";
+  hint.textContent = tpl("eta_text")
+    .replace("{speed}", fmt(rate) + "/s")
+    .replace("{time}", clock(bytesLeft / rate));
 }
 async function describe(response) {
   try { const p = await response.json(); return p.error ? p.error : response.statusText; }
@@ -374,6 +440,10 @@ pub struct Copy {
     pub continue_oidc: &'static str,
     pub continue_saml: &'static str,
     pub label_done: &'static str,
+    pub pause_label: &'static str,
+    pub continue_label: &'static str,
+    pub retry_text: &'static str,
+    pub eta_text: &'static str,
     pub files_mismatch: &'static str,
 }
 
@@ -439,6 +509,10 @@ pub fn copy_for(lang: &str) -> Copy {
             continue_oidc: "Continue with the identity provider (OIDC)",
             continue_saml: "Continue with SAML",
             label_done: "done",
+            pause_label: "Pause",
+            continue_label: "Continue",
+            retry_text: "connection lost, trying again in {n} s",
+            eta_text: "{speed} · {time} left",
             files_mismatch: "These files do not belong to the transfer.",
         }
     } else {
@@ -502,6 +576,10 @@ pub fn copy_for(lang: &str) -> Copy {
             continue_oidc: "Weiter mit dem Identity Provider (OIDC)",
             continue_saml: "Weiter mit SAML",
             label_done: "fertig",
+            pause_label: "Pause",
+            continue_label: "Fortsetzen",
+            retry_text: "Verbindung unterbrochen, neuer Versuch in {n} s",
+            eta_text: "{speed} · noch {time}",
             files_mismatch: "Die Dateien passen nicht zum Transfer.",
         }
     }
@@ -680,6 +758,7 @@ pub fn upload_page(copy: &Copy) -> String {
   </div>
   <button class="primary" id="go" type="button" disabled>{send}</button>
   <div class="progress" id="progress" hidden><i id="bar"></i></div>
+  <button class="ghost" id="pause" type="button" hidden style="margin-top:12px">{pause_label}</button>
   <p class="hint" id="hint"></p>
   <div id="result" hidden>
     <label class="field" for="link">{link_label}</label>
@@ -716,6 +795,7 @@ pub fn upload_page(copy: &Copy) -> String {
             "empty means the link is enough"
         },
         send = copy.send,
+        pause_label = copy.pause_label,
         link_label = copy.link_label,
         copy_label = copy.copy,
         open = copy.open,
@@ -728,6 +808,10 @@ pub fn upload_page(copy: &Copy) -> String {
 <template id="resume_text">{resume_text}</template>
 <template id="label_done">{label_done}</template>
 <template id="files_mismatch">{files_mismatch}</template>
+<template id="pause_label">{pause_label}</template>
+<template id="continue_label">{continue_label}</template>
+<template id="retry_text">{retry_text}</template>
+<template id="eta_text">{eta_text}</template>
 <script>{js}</script>"##,
         done = copy.done_text,
         meta = copy.meta_text,
@@ -735,6 +819,10 @@ pub fn upload_page(copy: &Copy) -> String {
         resume_text = copy.resume_text,
         label_done = copy.label_done,
         files_mismatch = copy.files_mismatch,
+        pause_label = copy.pause_label,
+        continue_label = copy.continue_label,
+        retry_text = copy.retry_text,
+        eta_text = copy.eta_text,
         js = UPLOAD_JS,
     );
 
@@ -1516,6 +1604,10 @@ mod tests {
             "resume_text",
             "label_done",
             "files_mismatch",
+            "pause_label",
+            "continue_label",
+            "retry_text",
+            "eta_text",
         ] {
             assert!(
                 page.contains(&format!("<template id=\"{id}\">")),
