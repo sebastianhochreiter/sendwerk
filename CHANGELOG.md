@@ -12,6 +12,16 @@ state, because there were no releases before it.
   eight times) and the list shows a countdown. Without a network the upload
   waits until the browser is online again. A refusal by the server (4xx) is not
   retried. There is a pause button, and the page shows speed and time left.
+- Reminders: recipients who have not picked anything up get a mail two days
+  before the link ends, once. The sender's reminder one day before the end now
+  says whether anyone has picked the files up, and follows the language of the
+  transfer. Nothing is sent to a recipient who already downloaded.
+- A transfer can be extended by 7 days from `/my` ("Extend by 7 days"), as
+  often as wanted, but never to more than 20 days from the day of the request.
+  The 20 day rule counts from today now, so a stored validity may be longer
+  than 20 days and loads again.
+- The link of a transfer is a QR code (`GET /t/{id}/qr.svg`), shown after the
+  upload and from `/my`. It holds the same address as the link and nothing else.
 - `tests/e2e/uploadflow.js` drives the upload page in a real browser: failing
   chunks, pause, the link at the end, and a download that is identical byte for
   byte. CI installs a pinned Playwright for it.

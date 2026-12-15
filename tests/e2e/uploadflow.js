@@ -68,6 +68,8 @@ const server = spawn(bin, [], {
   report("the failed chunks were sent again", puts >= 5, `${puts} PUT requests for 3 chunks`);
 
   const link = await page.inputValue("#link");
+  const qrLoaded = await page.$eval("#qr", (img) => img.complete && img.naturalWidth > 0);
+  report("the link is also shown as a QR code", qrLoaded);
   const id = link.split("/t/")[1];
   const view = await (await fetch(`${base}/rest/transfer/${id}`)).json();
   const downloaded = Buffer.from(await (await fetch(`${base}/download/${id}/${view.files[0].id}`)).arrayBuffer());

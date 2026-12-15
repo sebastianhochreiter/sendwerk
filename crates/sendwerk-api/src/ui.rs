@@ -291,6 +291,8 @@ function show(transfer) {
   $("#meta").textContent = tpl("meta_text")
     .replace("{date}", new Date(transfer.expires_at).toLocaleDateString(document.documentElement.lang));
   $("#open").href = url;
+  $("#qr").src = new URL("t/" + transfer.id + "/qr.svg", location.href).href;
+  $("#qr").hidden = false;
   $("#copy").onclick = async () => {
     try { await navigator.clipboard.writeText(url); $("#copy").textContent = tpl("copied"); }
     catch { $("#link").select(); }
@@ -766,6 +768,7 @@ pub fn upload_page(copy: &Copy) -> String {
       <input id="link" type="text" readonly>
       <button class="ghost" id="copy" type="button">{copy_label}</button>
     </div>
+    <img id="qr" alt="QR" width="160" height="160" hidden style="margin-top:10px;border:1px solid var(--line);border-radius:10px">
     <p class="meta" id="meta"></p>
     <p><a id="open" href="#" class="ghost">{open}</a></p>
   </div>
@@ -1320,6 +1323,27 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
                         "That transfer belongs to someone else."
                     }
                 }
+                "extended" => {
+                    if de {
+                        "Der Transfer läuft jetzt länger."
+                    } else {
+                        "The transfer now lasts longer."
+                    }
+                }
+                "limit" => {
+                    if de {
+                        "Länger als 20 Tage ab heute geht nicht."
+                    } else {
+                        "It cannot last longer than 20 days from today."
+                    }
+                }
+                "gone" => {
+                    if de {
+                        "Der Transfer ist abgelaufen oder noch nicht fertig, er lässt sich nicht verlängern."
+                    } else {
+                        "The transfer has expired or is not finished, it cannot be extended."
+                    }
+                }
                 "notfound" => {
                     if de {
                         "Den Transfer gibt es nicht mehr."
@@ -1373,6 +1397,8 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
   <div class="meta">{files} · {size} · {downloads}</div>
   <div class="actions">
     <button class="ghost copy" type="button" data-link="{link}">{copy_label}</button>
+    <form method="post" action="{prefix}/my/{id}/extend" style="display:inline"><button class="ghost" type="submit">{extend}</button></form>
+    <a class="button ghost" href="{prefix}/t/{id}/qr.svg" target="_blank" rel="noopener">{qr}</a>
     <form method="post" action="{prefix}/my/{id}/resend" style="display:inline"><button class="ghost" type="submit">{resend}</button></form>
     <form method="post" action="{prefix}/my/{id}/delete" style="display:inline" onsubmit="return confirm('{confirm}')"><button class="ghost danger" type="submit">{delete}</button></form>
   </div>
@@ -1395,6 +1421,8 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
                 link = escape(&row.link),
                 copy_label = if copy.lang == "de" { "Link kopieren" } else { "Copy link" },
                 resend = if copy.lang == "de" { "Mail erneut senden" } else { "Send mail again" },
+                extend = if copy.lang == "de" { "7 Tage verlängern" } else { "Extend by 7 days" },
+                qr = "QR",
                 delete = if copy.lang == "de" { "Löschen" } else { "Delete" },
                 confirm = if copy.lang == "de" {
                     "Diesen Transfer und alle Dateien löschen?"

@@ -1203,6 +1203,77 @@ async fn my_resend(
     redirect_with_cookie(&format!("{prefix}/my?ok={message}"), "")
 }
 
+/// GET /t/{id}/qr.svg: the link of a transfer as a QR code, for a phone that
+/// is not the computer the link was made on. The code holds the same address
+/// the page has, nothing else, so it reveals nothing the link does not.
+async fn qr_svg(
+    State(state): State<AppState>,
+    Path(id): Path<TransferId>,
+    headers: HeaderMap,
+) -> Response {
+    if !matches!(state.transfers.get(id), Ok(Some(_))) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let base = if state.base_url.is_empty() {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("localhost");
+        let scheme = if auth::is_https(&headers) {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{host}{}", prefix_of(&headers))
+    } else {
+        state.base_url.trim_end_matches('/').to_string()
+    };
+    let link = format!("{base}/t/{id}");
+    match qrcode::QrCode::new(link.as_bytes()) {
+        Ok(code) => {
+            let svg = code
+                .render::<qrcode::render::svg::Color>()
+                .min_dimensions(220, 220)
+                .quiet_zone(true)
+                .build();
+            ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Gives an available transfer 7 more days, up to 20 days from today.
+async fn my_extend(
+    State(state): State<AppState>,
+    user: auth::CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<TransferId>,
+) -> Response {
+    let prefix = prefix_of(&headers);
+    let Some(user) = user.0 else {
+        return redirect_with_cookie(&format!("{prefix}/login"), "");
+    };
+    let Some(transfer) = state.transfers.get(id).ok().flatten() else {
+        return redirect_with_cookie(&format!("{prefix}/my?ok=notfound"), "");
+    };
+    if transfer.owner() != Some(user.id.as_str()) && !is_admin(&state, &user) {
+        return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
+    }
+    let now = OffsetDateTime::now_utc();
+    let message = match state.transfers.modify(id, &mut |t| t.extend(7, now)) {
+        Ok(_) => {
+            let _ = state
+                .db
+                .record_event("transfer.extended", &user.email, id.as_ref());
+            "extended"
+        }
+        Err(ModifyError::Rule(TransferError::AtTheLimit)) => "limit",
+        Err(ModifyError::Rule(_) | ModifyError::NotFound) => "gone",
+        Err(ModifyError::Db(_)) => "notfound",
+    };
+    redirect_with_cookie(&format!("{prefix}/my?ok={message}"), "")
+}
+
 async fn my_delete(
     State(state): State<AppState>,
     user: auth::CurrentUser,
@@ -1497,6 +1568,8 @@ pub fn router(state: AppState) -> Router {
         .route("/my", get(my_page))
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))
+        .route("/my/{id}/extend", post(my_extend))
+        .route("/t/{id}/qr.svg", get(qr_svg))
         .route("/admin", get(admin_page))
         .route("/admin/users/{id}/toggle", post(admin_toggle))
         .route("/admin/users/{id}/quota", post(admin_quota))
@@ -1698,6 +1771,7 @@ impl ApiError {
             Self::Transfer(TransferError::InvalidRecipient(_)) => {
                 (StatusCode::BAD_REQUEST, "invalid_recipient")
             }
+            Self::Transfer(TransferError::AtTheLimit) => (StatusCode::CONFLICT, "at_the_limit"),
             Self::Transfer(TransferError::TooManyRecipients(_)) => {
                 (StatusCode::BAD_REQUEST, "too_many_recipients")
             }
