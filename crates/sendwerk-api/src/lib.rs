@@ -564,6 +564,7 @@ async fn transfer_page(
     };
 
     if transfer.is_encrypted() {
+        let id_text = id.to_string();
         let page = ui::encrypted_download_page(
             &copy,
             copy.download_title,
@@ -571,7 +572,7 @@ async fn transfer_page(
             &files,
             &meta,
             notice,
-            &id.to_string(),
+            &id_text,
         );
         return with_lang_cookie(html(page), &lang, &headers);
     }
