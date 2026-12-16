@@ -57,7 +57,7 @@ A file transfer service in Rust: one static binary, no PHP, no database server,
 no CDN, no tracking. You run it on your own server, the files stay on your disk
 or in your bucket.
 
-Landing page: <https://sebastianhochreiter.github.io/sendwerk/>
+Landing page: <https://sendwerk.eu/>
 
 ## Who this is for
 

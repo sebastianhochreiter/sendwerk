@@ -26,7 +26,7 @@ pub(crate) struct SubscribeForm {
 fn allowed_origin(headers: &HeaderMap) -> Option<String> {
     let origin = headers.get(header::ORIGIN)?.to_str().ok()?;
     let allowed = std::env::var("SENDWERK_NEWS_ORIGINS").unwrap_or_else(|_| {
-        "https://sebastianhochreiter.github.io,http://127.0.0.1:8899,http://localhost:8899".into()
+        "https://sendwerk.eu,https://sebastianhochreiter.github.io,http://127.0.0.1:8899,http://localhost:8899".into()
     });
     allowed
         .split(',')

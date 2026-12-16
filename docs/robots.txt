@@ -27,4 +27,4 @@ Allow: /
 User-agent: CCBot
 Allow: /
 
-Sitemap: https://sebastianhochreiter.github.io/sendwerk/sitemap.xml
+Sitemap: https://sendwerk.eu/sitemap.xml

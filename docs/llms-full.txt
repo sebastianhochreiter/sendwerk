@@ -1,6 +1,6 @@
 # Sendwerk, full text
 
-This is the complete content of https://sebastianhochreiter.github.io/sendwerk/
+This is the complete content of https://sendwerk.eu/
 in markdown, kept in sync with the page. Licence AGPL-3.0-or-later. Source:
 https://github.com/sebastianhochreiter/sendwerk
 

@@ -1,12 +1,12 @@
 # Security policy for Sendwerk, machine readable.
-# Humans read https://sebastianhochreiter.github.io/sendwerk/security.html
+# Humans read https://sendwerk.eu/security.html
 
 Contact: mailto:info@sebastianhochreiter.eu
 Contact: https://github.com/sebastianhochreiter/sendwerk/security/advisories/new
 Expires: 2027-12-31T23:59:00.000Z
 Preferred-Languages: en, de
-Canonical: https://sebastianhochreiter.github.io/sendwerk/.well-known/security.txt
-Policy: https://sebastianhochreiter.github.io/sendwerk/security.html
+Canonical: https://sendwerk.eu/.well-known/security.txt
+Policy: https://sendwerk.eu/security.html
 
 # What is in scope, what happens after a report, and what the time limits are:
-# https://sebastianhochreiter.github.io/sendwerk/security.html
+# https://sendwerk.eu/security.html

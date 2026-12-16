@@ -20,7 +20,7 @@ description: 'Sendwerk is a file transfer service for your own server. Uploads a
   so a public instance does not hand out accounts.'
 releaseNotes: ""
 developer: Sebastian Hochreiter
-website: https://sebastianhochreiter.github.io/sendwerk/
+website: https://sendwerk.eu/
 dependencies: []
 repo: https://github.com/sebastianhochreiter/sendwerk
 support: https://github.com/sebastianhochreiter/sendwerk/issues
