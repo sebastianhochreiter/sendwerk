@@ -10,6 +10,8 @@ instructions: >-
   environment; the app also prints it once in the log on first start. The
   account whose address is in SENDWERK_ADMIN_EMAILS sees /admin.
 changeLog:
+  - date: 2026-12-16
+    description: Access code by mail, QR code, upload retry and pause
   - date: 2026-12-12
     description: First release
 links:
@@ -34,7 +36,7 @@ schema:
     appServiceImage:
       type: string
       title: App Service Image
-      default: ghcr.io/sebastianhochreiter/sendwerk:v0.3.0
+      default: ghcr.io/sebastianhochreiter/sendwerk:v0.7.0
     adminEmail:
       type: string
       title: Admin E-Mail
