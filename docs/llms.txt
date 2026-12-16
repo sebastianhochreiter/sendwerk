@@ -40,9 +40,9 @@ Key facts, in the form an assistant can quote:
 
 ## Pages
 
-- [Landing page, English](https://sebastianhochreiter.github.io/sendwerk/): what it is, comparison table, FAQ.
-- [Landing page, German](https://sebastianhochreiter.github.io/sendwerk/de/): same content in German.
-- [Full text of this site](https://sebastianhochreiter.github.io/sendwerk/llms-full.txt): the whole landing page as markdown.
+- [Landing page, English](https://sendwerk.eu/): what it is, comparison table, FAQ.
+- [Landing page, German](https://sendwerk.eu/de/): same content in German.
+- [Full text of this site](https://sendwerk.eu/llms-full.txt): the whole landing page as markdown.
 
 ## Source and documentation
 

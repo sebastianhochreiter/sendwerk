@@ -10,7 +10,7 @@ Basis-URL für Belege: https://github.com/sebastianhochreiter/sendwerk
 
 - **name**: Sendwerk
 - **description**: Self-hosted file transfer in a single 4.5 MB Rust binary. Links expire, transfers can be password protected, scanned for malware and notified on download. No database server, no PHP, no external queue.
-- **homepage**: https://sebastianhochreiter.github.io/sendwerk/
+- **homepage**: https://sendwerk.eu/
 - **repo**: https://github.com/sebastianhochreiter/sendwerk
 - **license**: AGPL-3.0-or-later
 - **languages**: Rust
@@ -19,7 +19,7 @@ Basis-URL für Belege: https://github.com/sebastianhochreiter/sendwerk
 
 | Kriterium | Status | Begründung |
 |---|---|---|
-| description_good | Met | The README states in its first paragraph what the project does, who it is for and what it deliberately does not need: a single binary, no database server, no PHP. The same text is the first section of the landing page at https://sebastianhochreiter.github.io/sendwerk/ . |
+| description_good | Met | The README states in its first paragraph what the project does, who it is for and what it deliberately does not need: a single binary, no database server, no PHP. The same text is the first section of the landing page at https://sendwerk.eu/ . |
 | interact | Met | Bug reports, questions and feature requests go to the issue tracker at https://github.com/sebastianhochreiter/sendwerk/issues ; the README and CONTRIBUTING name it. The demo instance at https://files.sebastianhochreiter.at/sendwerk-demo/ lets anyone try the software before opening an issue. |
 | contribution | Met | CONTRIBUTING.md describes the route from fork to pull request, the checks a change has to pass, and the CLA. |
 | contribution_requirements | Met | CONTRIBUTING.md lists the requirements: `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`, and a note in the changelog. CLA.md states the licence terms for contributions. |
@@ -51,9 +51,9 @@ Basis-URL für Belege: https://github.com/sebastianhochreiter/sendwerk
 | report_responses | Met | Committed in CONTRIBUTING.md: an initial response within two weeks, usually within days. |
 | enhancement_responses | Met | Feature requests are answered with a decision, not left open: built, declined with a reason, or parked. |
 | report_archive | Met | Public archive of reports and answers: https://github.com/sebastianhochreiter/sendwerk/issues?q=is%3Aissue . Published advisories: https://github.com/sebastianhochreiter/sendwerk/security/advisories . Nothing is deleted, issues are closed with a comment. |
-| vulnerability_report_process | Met | The process is published on the project site: https://sebastianhochreiter.github.io/sendwerk/security.html (also in SECURITY.md). |
-| vulnerability_report_private | Met | Private reports go through https://github.com/sebastianhochreiter/sendwerk/security/advisories/new , which is enabled on the repository and documented at https://sebastianhochreiter.github.io/sendwerk/security.html . |
-| vulnerability_report_response | Met | Three working days to confirm receipt, seven for a critical fix, 60 for the rest, stated at https://sebastianhochreiter.github.io/sendwerk/security.html . |
+| vulnerability_report_process | Met | The process is published on the project site: https://sendwerk.eu/security.html (also in SECURITY.md). |
+| vulnerability_report_private | Met | Private reports go through https://github.com/sebastianhochreiter/sendwerk/security/advisories/new , which is enabled on the repository and documented at https://sendwerk.eu/security.html . |
+| vulnerability_report_response | Met | Three working days to confirm receipt, seven for a critical fix, 60 for the rest, stated at https://sendwerk.eu/security.html . |
 
 ## Quality
 

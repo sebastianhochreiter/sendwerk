@@ -14,7 +14,7 @@ changeLog:
     description: First release
 links:
   - label: Website
-    url: https://sebastianhochreiter.github.io/sendwerk/
+    url: https://sendwerk.eu/
   - label: Documentation
     url: https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md
   - label: GitHub

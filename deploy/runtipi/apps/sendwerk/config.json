@@ -18,7 +18,7 @@
   "short_desc": "Send files as a link or a mail, or ask someone for files with a deadline.",
   "author": "Sebastian Hochreiter",
   "source": "https://github.com/sebastianhochreiter/sendwerk",
-  "website": "https://sebastianhochreiter.github.io/sendwerk/",
+  "website": "https://sendwerk.eu/",
   "form_fields": [
     {
       "type": "random",
