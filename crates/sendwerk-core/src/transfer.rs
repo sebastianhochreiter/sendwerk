@@ -26,6 +26,15 @@ pub const MAX_DAYS_VALID: u8 = 20;
 /// Most addresses one transfer is mailed to.
 pub const MAX_RECIPIENTS: usize = 20;
 
+/// Length of the access code that is mailed to one bound recipient.
+pub const CODE_LENGTH: usize = 8;
+/// How long a code may be entered after it was sent.
+pub const CODE_TTL_SECONDS: i64 = 15 * 60;
+/// Wrong codes allowed before the transfer locks and a new code has to be issued.
+pub const CODE_MAX_ATTEMPTS: u8 = 5;
+/// Longest neutral reference (a claim number) that travels in the code mail.
+pub const MAX_REFERENCE_CHARS: usize = 80;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ValidityError {
     #[error("validity must be between 1 and {MAX_DAYS_VALID} days, got {0}")]
@@ -263,6 +272,19 @@ pub struct Transfer {
     /// Set once the owner was told that the first download happened.
     notified_download: bool,
     last_download_at: Option<OffsetDateTime>,
+    /// Neutral reference for the code mail, such as a claim number.
+    reference: Option<String>,
+    /// When set, the transfer is opened with a mailed one-time code instead of
+    /// a link. Exactly one address, the only place the code goes.
+    code_recipient: Option<String>,
+    /// Argon2 hash of the current one-time code, empty until one was issued.
+    code_hash: Option<String>,
+    code_expires_at: Option<OffsetDateTime>,
+    code_attempts: u8,
+    code_used_at: Option<OffsetDateTime>,
+    code_locked: bool,
+    /// When the current code was last sent, for the resend throttle.
+    code_sent_at: Option<OffsetDateTime>,
 }
 
 impl Transfer {
@@ -283,6 +305,14 @@ impl Transfer {
             password_hash: None,
             notified_download: false,
             last_download_at: None,
+            reference: None,
+            code_recipient: None,
+            code_hash: None,
+            code_expires_at: None,
+            code_attempts: 0,
+            code_used_at: None,
+            code_locked: false,
+            code_sent_at: None,
         }
     }
 
@@ -304,6 +334,14 @@ impl Transfer {
         password_hash: Option<String>,
         notified_download: bool,
         last_download_at: Option<OffsetDateTime>,
+        reference: Option<String>,
+        code_recipient: Option<String>,
+        code_hash: Option<String>,
+        code_expires_at: Option<OffsetDateTime>,
+        code_attempts: u8,
+        code_used_at: Option<OffsetDateTime>,
+        code_locked: bool,
+        code_sent_at: Option<OffsetDateTime>,
     ) -> Self {
         Self {
             id,
@@ -320,6 +358,14 @@ impl Transfer {
             password_hash,
             notified_download,
             last_download_at,
+            reference,
+            code_recipient,
+            code_hash,
+            code_expires_at,
+            code_attempts,
+            code_used_at,
+            code_locked,
+            code_sent_at,
         }
     }
 
@@ -342,6 +388,134 @@ impl Transfer {
 
     pub fn set_password_hash(&mut self, hash: Option<String>) {
         self.password_hash = hash;
+    }
+
+    /// A neutral label for the code mail, for example a claim number. Control
+    /// characters are dropped so it can never break a mail header or a line.
+    #[must_use]
+    pub fn reference(&self) -> Option<&str> {
+        self.reference.as_deref()
+    }
+
+    pub fn set_reference(&mut self, text: Option<String>) {
+        self.reference = text
+            .map(|value| {
+                value
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .chars()
+                    .take(MAX_REFERENCE_CHARS)
+                    .collect::<String>()
+            })
+            .filter(|value| !value.is_empty());
+    }
+
+    /// The one address the code is mailed to, when the transfer uses a code.
+    #[must_use]
+    pub fn code_recipient(&self) -> Option<&str> {
+        self.code_recipient.as_deref()
+    }
+
+    /// Binds the transfer to one address for the one-time code. Only one
+    /// address, and only one that looks like an address: the code is the only
+    /// key to this transfer, so the mail target must not be a list or a header.
+    pub fn set_code_recipient(&mut self, email: Option<String>) -> Result<(), TransferError> {
+        let Some(raw) = email else {
+            self.code_recipient = None;
+            return Ok(());
+        };
+        let value = raw.trim();
+        let valid = value.len() <= 254
+            && !value.contains(|c: char| c.is_whitespace() || c.is_control())
+            && value.matches('@').count() == 1
+            && !value.starts_with('@')
+            && !value.ends_with('@')
+            && value
+                .split('@')
+                .nth(1)
+                .is_some_and(|domain| domain.contains('.'));
+        if !valid {
+            return Err(TransferError::InvalidRecipient(value.to_string()));
+        }
+        self.code_recipient = Some(value.to_ascii_lowercase());
+        Ok(())
+    }
+
+    /// True when this transfer is opened with a mailed one-time code.
+    #[must_use]
+    pub fn has_code(&self) -> bool {
+        self.code_recipient.is_some()
+    }
+
+    #[must_use]
+    pub fn code_hash(&self) -> Option<&str> {
+        self.code_hash.as_deref()
+    }
+
+    #[must_use]
+    pub fn code_expires_at(&self) -> Option<OffsetDateTime> {
+        self.code_expires_at
+    }
+
+    #[must_use]
+    pub fn code_attempts(&self) -> u8 {
+        self.code_attempts
+    }
+
+    #[must_use]
+    pub fn code_used_at(&self) -> Option<OffsetDateTime> {
+        self.code_used_at
+    }
+
+    #[must_use]
+    pub fn code_locked(&self) -> bool {
+        self.code_locked
+    }
+
+    #[must_use]
+    pub fn code_sent_at(&self) -> Option<OffsetDateTime> {
+        self.code_sent_at
+    }
+
+    /// Stores a freshly hashed code. Every new code resets the failed attempts,
+    /// the lock and the single-use marker: a locked transfer is opened again by
+    /// asking for a new code, as the process requires.
+    pub fn issue_code(&mut self, hash: String, now: OffsetDateTime) {
+        self.code_hash = Some(hash);
+        self.code_expires_at = Some(now + Duration::seconds(CODE_TTL_SECONDS));
+        self.code_attempts = 0;
+        self.code_used_at = None;
+        self.code_locked = false;
+        self.code_sent_at = Some(now);
+    }
+
+    /// Whether the current code can still be entered right now: issued, not
+    /// locked, not used, and inside its 15 minute window.
+    #[must_use]
+    pub fn code_usable(&self, now: OffsetDateTime) -> bool {
+        self.code_hash.is_some()
+            && !self.code_locked
+            && self.code_used_at.is_none()
+            && self.code_expires_at.is_some_and(|expires| now < expires)
+    }
+
+    /// Records the successful entry. The code itself is spent afterwards; the
+    /// cookie derived from its hash is what carries the opened link.
+    pub fn mark_code_used(&mut self, now: OffsetDateTime) {
+        self.code_used_at = Some(now);
+        self.code_attempts = 0;
+    }
+
+    /// Counts a wrong code. Returns true when this attempt locks the transfer.
+    /// The sender or the recipient then asks for a new code, which clears it.
+    pub fn register_code_failure(&mut self) -> bool {
+        self.code_attempts = self.code_attempts.saturating_add(1);
+        if self.code_attempts >= CODE_MAX_ATTEMPTS {
+            self.code_locked = true;
+        }
+        self.code_locked
     }
 
     #[must_use]
@@ -849,5 +1023,76 @@ mod tests {
 
         transfer.mark_download_notified();
         assert!(transfer.notified_download(), "told once, and only once");
+    }
+
+    #[test]
+    fn a_code_is_single_use_short_lived_and_locked_after_five_misses() {
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        assert!(!transfer.has_code(), "no code by default");
+        transfer
+            .set_code_recipient(Some("  Sachbearbeitung@Example.AT ".to_string()))
+            .expect("address");
+        assert_eq!(
+            transfer.code_recipient(),
+            Some("sachbearbeitung@example.at")
+        );
+        assert!(
+            !transfer.code_usable(OffsetDateTime::now_utc()),
+            "no code yet"
+        );
+
+        let now = OffsetDateTime::now_utc();
+        transfer.issue_code("$argon2id$one".to_string(), now);
+        assert_eq!(
+            transfer.code_expires_at(),
+            Some(now + Duration::seconds(CODE_TTL_SECONDS))
+        );
+        assert!(transfer.code_usable(now));
+        assert!(!transfer.code_usable(now + Duration::seconds(CODE_TTL_SECONDS)));
+
+        // Five wrong codes lock the transfer; the sixth correct one does not work.
+        for attempt in 1..CODE_MAX_ATTEMPTS {
+            assert!(!transfer.register_code_failure(), "attempt {attempt}");
+        }
+        assert!(transfer.register_code_failure(), "fifth miss locks");
+        assert!(transfer.code_locked());
+        assert!(!transfer.code_usable(now));
+
+        // A new code clears the lock, the counter and the old spend marker.
+        transfer.issue_code("$argon2id$two".to_string(), now);
+        assert!(!transfer.code_locked());
+        assert_eq!(transfer.code_attempts(), 0);
+        assert_eq!(transfer.code_hash(), Some("$argon2id$two"));
+        assert!(transfer.code_usable(now));
+        transfer.mark_code_used(now);
+        assert!(!transfer.code_usable(now), "a used code is spent");
+        assert_eq!(transfer.code_used_at(), Some(now));
+
+        // Rejecting an address that could smuggle a header or a second recipient.
+        assert!(matches!(
+            transfer.set_code_recipient(Some("a@b.at, c@d.at".to_string())),
+            Err(TransferError::InvalidRecipient(_))
+        ));
+        assert!(matches!(
+            transfer.set_code_recipient(Some("a@b.at\r\nBcc: x@y.at".to_string())),
+            Err(TransferError::InvalidRecipient(_))
+        ));
+    }
+
+    #[test]
+    fn the_neutral_reference_drops_control_characters_and_is_capped() {
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        transfer.set_reference(Some("Schaden-123456\r\nSubject: Diagnose".to_string()));
+        assert_eq!(
+            transfer.reference(),
+            Some("Schaden-123456Subject: Diagnose")
+        );
+        transfer.set_reference(Some("x".repeat(200)));
+        assert_eq!(
+            transfer.reference().map(str::len),
+            Some(MAX_REFERENCE_CHARS)
+        );
+        transfer.set_reference(Some("   ".to_string()));
+        assert!(transfer.reference().is_none());
     }
 }

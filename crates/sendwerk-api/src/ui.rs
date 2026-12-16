@@ -1150,6 +1150,74 @@ pub fn lock_page(copy: &Copy, prefix: &str, id: &str, wrong: bool) -> String {
     shell(copy, &body, "")
 }
 
+/// The page where the recipient enters the address and the 8-digit code from
+/// the mail. Nothing on it names a transfer: the address in the form is the key
+/// that finds the matching transfer, and the code has to match it too.
+pub fn code_entry_page(copy: &Copy, prefix: &str, error: Option<&str>, sent: bool) -> String {
+    let de = copy.lang != "en";
+    let note = error
+        .map(|text| format!(r##"<p class="hint err">{}</p>"##, escape(text)))
+        .unwrap_or_default();
+    let ok = if sent {
+        if de {
+            r##"<p class="hint ok">Falls für diese Adresse Unterlagen vorliegen, ist ein neuer Code unterwegs. Er gilt 15 Minuten.</p>"##
+        } else {
+            r##"<p class="hint ok">If documents are waiting for this address, a new code is on its way. It is valid for 15 minutes.</p>"##
+        }
+    } else {
+        ""
+    };
+    let body = format!(
+        r##"<h1>{title}</h1><p class="lead">{lead}</p>{note}{ok}
+<div class="card">
+<form method="post" action="{prefix}/code">
+  <label class="field" for="email">{email}</label>
+  <input id="email" name="email" type="email" autocomplete="email" required>
+  <div style="margin-top:12px"><label class="field" for="code">{code}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{{8}}" maxlength="8" autocomplete="one-time-code" required></div>
+  <button class="primary" type="submit">{open}</button>
+</form>
+<p class="meta" style="margin-top:18px">{resend_hint}</p>
+<form method="post" action="{prefix}/code/resend">
+  <label class="field" for="email_resend">{email}</label>
+  <input id="email_resend" name="email" type="email" autocomplete="email" required>
+  <p style="margin-top:10px"><button class="ghost" type="submit">{resend}</button></p>
+</form>
+</div>"##,
+        title = if de {
+            "Zugangscode eingeben"
+        } else {
+            "Enter access code"
+        },
+        lead = if de {
+            "Geben Sie die E-Mail-Adresse ein, an die die Nachricht ging, und den 8-stelligen Code daraus."
+        } else {
+            "Enter the email address the message was sent to, and the 8-digit code from it."
+        },
+        note = note,
+        ok = ok,
+        prefix = prefix,
+        email = if de {
+            "E-Mail-Adresse"
+        } else {
+            "Email address"
+        },
+        code = if de { "Zugangscode" } else { "Access code" },
+        open = if de { "Öffnen" } else { "Open" },
+        resend_hint = if de {
+            "Code abgelaufen oder gesperrt? Dann lassen Sie sich einen neuen Code an dieselbe Adresse schicken."
+        } else {
+            "Code expired or locked? Have a new code sent to the same address."
+        },
+        resend = if de {
+            "Neuen Code anfordern"
+        } else {
+            "Request a new code"
+        },
+    );
+    shell(copy, &body, "")
+}
+
 fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -1642,5 +1710,42 @@ mod tests {
                 "template {id} is missing from the upload page"
             );
         }
+    }
+
+    #[test]
+    fn the_code_page_asks_for_address_and_code_and_speaks_the_right_language() {
+        let de = copy_for("de");
+        let page = code_entry_page(&de, "/sendwerk", None, false);
+        assert!(
+            page.contains(r#"action="/sendwerk/code""#),
+            "form keeps the prefix"
+        );
+        assert!(page.contains(r#"action="/sendwerk/code/resend""#));
+        assert!(page.contains(r#"name="email""#));
+        assert!(page.contains(r#"name="code""#));
+        assert!(
+            page.contains(r#"pattern="[0-9]{8}""#),
+            "eight digits asked for"
+        );
+        assert!(page.contains("Zugangscode eingeben"));
+        assert!(!page.contains("Enter access code"));
+
+        let en = copy_for("en");
+        let page = code_entry_page(&en, "", None, false);
+        assert!(page.contains("Enter access code"));
+        for german in [
+            "Zugangscode",
+            "E-Mail-Adresse",
+            "Öffnen",
+            "anfordern",
+            "Stunden",
+        ] {
+            assert!(!page.contains(german), "English page shows {german}");
+        }
+
+        let sent = code_entry_page(&en, "", None, true);
+        assert!(sent.contains("a new code is on its way"));
+        let error = code_entry_page(&de, "", Some("Der Code passt nicht."), false);
+        assert!(error.contains("Der Code passt nicht."));
     }
 }

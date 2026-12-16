@@ -22,6 +22,8 @@
           "recipients": { "type": "array", "items": { "type": "string", "format": "email" } },
           "password": { "type": "string", "minLength": 4, "description": "Protects the share page, the download and the archive." },
           "description": { "type": "string", "maxLength": 400, "description": "One line the sender writes for the recipient." },
+          "code_email": { "type": "string", "format": "email", "description": "Single recipient address. Instead of mailing the link, the instance mails an 8-digit one-time code (valid 15 minutes, one use, 5 attempts) to this address. The recipient enters address and code at /code; no link is mailed. Cannot be combined with recipients or password." },
+          "reference": { "type": "string", "maxLength": 80, "description": "Neutral reference in the code mail, for example a claim number. Only used together with code_email." },
           "lang": { "type": "string", "enum": ["de", "en"] }
         }
       },
