@@ -68,7 +68,41 @@ pub async fn sweep(
 
 /// Starts the periodic task. Returns immediately; the task lives as long as the
 /// process.
-/// Tells the sender one day before a transfer runs out, once per transfer.
+/// Who has to be reminded about a transfer right now.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Reminders {
+    /// The sender, one day before the end.
+    pub sender: bool,
+    /// The recipients who have not picked anything up, two days before the end.
+    pub recipients: bool,
+}
+
+/// Pure, so the rules can be tested without a mail server. Only an available
+/// transfer that has not run out yet is a candidate. Recipients are reminded
+/// only while nothing has been downloaded: a reminder to someone who already
+/// has the files is noise.
+pub(crate) fn reminders_due(transfer: &sendwerk_core::Transfer, now: OffsetDateTime) -> Reminders {
+    let none = Reminders {
+        sender: false,
+        recipients: false,
+    };
+    if transfer.state() != TransferState::Available {
+        return none;
+    }
+    let left = transfer.expires_at() - now;
+    if left <= time::Duration::ZERO {
+        return none;
+    }
+    Reminders {
+        sender: left <= time::Duration::days(1) && transfer.owner().is_some(),
+        recipients: left <= time::Duration::days(2)
+            && transfer.downloads() == 0
+            && !transfer.recipients().is_empty(),
+    }
+}
+
+/// Tells the sender one day before a transfer runs out and the recipients who
+/// have not picked it up two days before, once each.
 async fn remind_expiring(
     db: &Store,
     repository: &dyn TransferRepository,
@@ -82,31 +116,42 @@ async fn remind_expiring(
         return;
     };
     for transfer in transfers {
-        if transfer.state() != TransferState::Available {
-            continue;
+        let due = reminders_due(&transfer, now);
+        let lang = mail::Lang::parse(transfer.lang().unwrap_or("de"));
+        let link = mailer.link(&transfer);
+
+        if due.recipients
+            && matches!(
+                db.mark_once(&format!("reminder-recipients:{}", transfer.id())),
+                Ok(true)
+            )
+        {
+            let days = ((transfer.expires_at() - now).whole_hours() + 23) / 24;
+            let (subject, text) = mail::expiry_notice_recipient(&link, days.max(1), lang);
+            for address in transfer.recipients() {
+                if let Err(error) = mail::send_notice(mailer, address, &subject, &text).await {
+                    tracing::warn!(%error, "recipient reminder failed");
+                }
+            }
         }
-        let left = transfer.expires_at() - now;
-        if left > time::Duration::days(1) || left <= time::Duration::ZERO {
+
+        if !due.sender {
             continue;
         }
         let Some(owner) = transfer.owner().map(str::to_string) else {
             continue;
         };
-        let key = format!("reminder:{}", transfer.id());
-        if !matches!(db.mark_once(&key), Ok(true)) {
+        if !matches!(
+            db.mark_once(&format!("reminder:{}", transfer.id())),
+            Ok(true)
+        ) {
             continue;
         }
         let Ok(Some(user)) = db.user_by_id(&owner) else {
             continue;
         };
-        let link = mailer.link(&transfer);
-        let to = user.email.clone();
-        let text = format!(
-            "Guten Tag\n\nIhr Transfer läuft morgen ab und wird danach gelöscht.\n\n{link}\n"
-        );
-        if let Err(error) =
-            mail::send_notice(mailer, &to, "Ihr Transfer läuft morgen ab", &text).await
-        {
+        let (subject, text) = mail::expiry_notice_sender(&transfer, &link, lang);
+        if let Err(error) = mail::send_notice(mailer, &user.email, &subject, &text).await {
             tracing::warn!(%error, "expiry reminder failed");
         }
     }
@@ -356,6 +401,91 @@ pub fn spawn(
 
 #[cfg(test)]
 mod tests {
+    use time::Duration as TD;
+
+    fn mailed(recipients: &[&str], downloads: u32) -> sendwerk_core::Transfer {
+        let mut transfer = sendwerk_core::Transfer::new(
+            sendwerk_core::Validity::default(),
+            sendwerk_core::DownloadPolicy::new(0),
+        );
+        transfer.set_owner("owner");
+        transfer
+            .set_recipients(recipients.iter().map(ToString::to_string).collect())
+            .expect("recipients");
+        let id = transfer.add_file("a.bin", 1, 1).expect("file");
+        transfer.receive_chunk(id, 0).expect("chunk");
+        transfer.complete().expect("complete");
+        for _ in 0..downloads {
+            transfer
+                .register_download(OffsetDateTime::now_utc())
+                .expect("download");
+        }
+        transfer
+    }
+
+    #[test]
+    fn nothing_is_reminded_far_from_the_end() {
+        let transfer = mailed(&["a@example.org"], 0);
+        let now = transfer.expires_at() - TD::days(5);
+        assert_eq!(
+            super::reminders_due(&transfer, now),
+            super::Reminders {
+                sender: false,
+                recipients: false
+            }
+        );
+    }
+
+    #[test]
+    fn recipients_come_first_two_days_out_and_the_sender_one_day_out() {
+        let transfer = mailed(&["a@example.org"], 0);
+        let two = transfer.expires_at() - TD::hours(47);
+        assert_eq!(
+            super::reminders_due(&transfer, two),
+            super::Reminders {
+                sender: false,
+                recipients: true
+            }
+        );
+        let one = transfer.expires_at() - TD::hours(20);
+        assert_eq!(
+            super::reminders_due(&transfer, one),
+            super::Reminders {
+                sender: true,
+                recipients: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_recipient_who_has_the_files_is_not_reminded() {
+        let transfer = mailed(&["a@example.org"], 1);
+        let one = transfer.expires_at() - TD::hours(20);
+        assert_eq!(
+            super::reminders_due(&transfer, one),
+            super::Reminders {
+                sender: true,
+                recipients: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_transfer_without_recipients_or_after_the_end_reminds_no_one() {
+        let transfer = mailed(&[], 0);
+        let one = transfer.expires_at() - TD::hours(20);
+        assert!(!super::reminders_due(&transfer, one).recipients);
+        let gone = transfer.expires_at() + TD::hours(1);
+        let with = mailed(&["a@example.org"], 0);
+        assert_eq!(
+            super::reminders_due(&with, gone),
+            super::Reminders {
+                sender: false,
+                recipients: false
+            }
+        );
+    }
+
     use super::*;
     use sendwerk_core::{DownloadPolicy, Transfer, Validity};
     use sendwerk_db::Store;

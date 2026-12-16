@@ -1838,3 +1838,127 @@ async fn sign_in_answers_the_same_for_unknown_and_password_less_accounts() {
     assert_eq!(known, unknown);
     std::fs::remove_dir_all(root).ok();
 }
+
+async fn finished_transfer_of(app: &axum::Router, cookie: &str, days: u8) -> String {
+    let create = Request::post("/rest/transfer")
+        .header("content-type", "application/json")
+        .header("cookie", cookie)
+        .body(Body::from(json!({ "validity_days": days }).to_string()))
+        .expect("request");
+    let (_, _, body) = raw(app, create).await;
+    let id = serde_json::from_slice::<Value>(&body).expect("json")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let (_, file) = send(
+        app,
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": "a.bin", "size": 1, "chunk_size": 1 }),
+        ),
+    )
+    .await;
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+    send(
+        app,
+        put_bytes(&format!("/rest/transfer/{id}/file/{file_id}/chunk/0"), b"x"),
+    )
+    .await;
+    send(
+        app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    id
+}
+
+fn with_cookie(mut request: Request<Body>, cookie: &str) -> Request<Body> {
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().expect("cookie"));
+    request
+}
+
+#[tokio::test]
+async fn an_owner_extends_a_transfer_up_to_twenty_days_from_today() {
+    let (app, root) = app().await;
+    let owner = register(&app, "eins@example.org").await;
+    let other = register(&app, "zwei@example.org").await;
+    let id = finished_transfer_of(&app, &owner, 3).await;
+
+    let expires = |app: &axum::Router, id: &str| {
+        let app = app.clone();
+        let uri = format!("/rest/transfer/{id}");
+        async move {
+            let (_, v) = send(&app, get(&uri)).await;
+            time::OffsetDateTime::parse(
+                v["expires_at"].as_str().expect("date"),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .expect("parse")
+        }
+    };
+    let before = expires(&app, &id).await;
+
+    let extend = |cookie: &str| {
+        with_cookie(
+            Request::post(format!("/my/{id}/extend"))
+                .body(Body::empty())
+                .expect("request"),
+            cookie,
+        )
+    };
+    let (status, headers, _) = raw(&app, extend(&owner)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(
+        headers["location"]
+            .to_str()
+            .expect("loc")
+            .ends_with("ok=extended")
+    );
+    let after = expires(&app, &id).await;
+    assert!(
+        after >= before + time::Duration::days(7),
+        "{before} -> {after}"
+    );
+
+    // Someone else's transfer is not theirs to extend.
+    let (_, headers, _) = raw(&app, extend(&other)).await;
+    assert!(
+        headers["location"]
+            .to_str()
+            .expect("loc")
+            .ends_with("ok=denied")
+    );
+
+    // Again and again until the ceiling, then the answer says so.
+    let mut last = String::new();
+    for _ in 0..4 {
+        let (_, headers, _) = raw(&app, extend(&owner)).await;
+        last = headers["location"].to_str().expect("loc").to_string();
+    }
+    assert!(last.ends_with("ok=limit"), "{last}");
+    let end = expires(&app, &id).await;
+    assert!(
+        end <= time::OffsetDateTime::now_utc() + time::Duration::days(20),
+        "never more than 20 days ahead: {end}"
+    );
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn the_link_of_a_transfer_is_a_qr_code() {
+    let (app, root) = app().await;
+    let owner = register(&app, "eins@example.org").await;
+    let id = finished_transfer_of(&app, &owner, 3).await;
+
+    let (status, headers, body) = raw_text(&app, get(&format!("/t/{id}/qr.svg"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/svg+xml");
+    assert!(body.contains("<svg"), "{body}");
+
+    let unknown = uuid::Uuid::new_v4();
+    let (status, _, _) = raw(&app, get(&format!("/t/{unknown}/qr.svg"))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}

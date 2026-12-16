@@ -298,6 +298,61 @@ pub fn download_notice(transfer: &Transfer, lang: &Lang) -> String {
     }
 }
 
+/// What an expiring transfer says to its sender. It tells whether anyone has
+/// picked the files up yet, which is what a sender wants to know.
+#[must_use]
+pub fn expiry_notice_sender(transfer: &Transfer, link: &str, lang: Lang) -> (String, String) {
+    let downloads = transfer.downloads();
+    match lang {
+        Lang::De => {
+            let status = if downloads == 0 {
+                "Bisher hat niemand die Dateien abgeholt.".to_string()
+            } else {
+                format!("Die Dateien wurden bisher {downloads}-mal abgeholt.")
+            };
+            (
+                "Ihr Transfer läuft morgen ab".to_string(),
+                format!(
+                    "Guten Tag\n\nIhr Transfer läuft morgen ab und wird danach gelöscht.\n{status}\n\n{link}\n"
+                ),
+            )
+        }
+        Lang::En => {
+            let status = if downloads == 0 {
+                "Nobody has picked up the files yet.".to_string()
+            } else {
+                format!("The files have been picked up {downloads} time(s) so far.")
+            };
+            (
+                "Your transfer expires tomorrow".to_string(),
+                format!(
+                    "Hello\n\nYour transfer expires tomorrow and is deleted after that.\n{status}\n\n{link}\n"
+                ),
+            )
+        }
+    }
+}
+
+/// What a recipient gets who has not picked the files up and whose link is
+/// about to run out.
+#[must_use]
+pub fn expiry_notice_recipient(link: &str, days_left: i64, lang: Lang) -> (String, String) {
+    match lang {
+        Lang::De => (
+            "Erinnerung: Dateien warten auf Sie".to_string(),
+            format!(
+                "Guten Tag\n\nfür Sie liegen Dateien bereit, die Sie noch nicht abgeholt haben. Der Link läuft in {days_left} Tag(en) ab.\n\n{link}\n"
+            ),
+        ),
+        Lang::En => (
+            "Reminder: files are waiting for you".to_string(),
+            format!(
+                "Hello\n\nfiles are waiting for you that you have not picked up yet. The link expires in {days_left} day(s).\n\n{link}\n"
+            ),
+        ),
+    }
+}
+
 pub async fn send_notice(
     config: &MailerConfig,
     to: &str,
@@ -442,6 +497,32 @@ mod tests {
 
     /// The language has to travel in the link, otherwise the page behind it
     /// cannot know which language the subscriber signed up in.
+    #[test]
+    fn the_sender_is_told_whether_anyone_picked_the_files_up() {
+        let transfer = Transfer::new(
+            sendwerk_core::Validity::default(),
+            sendwerk_core::DownloadPolicy::new(0),
+        );
+        let (subject, text) = expiry_notice_sender(&transfer, "https://x/t/1", Lang::En);
+        assert!(subject.contains("tomorrow"));
+        assert!(text.contains("Nobody has picked up"), "{text}");
+        assert!(text.contains("https://x/t/1"));
+        let (_, text) = expiry_notice_sender(&transfer, "https://x/t/1", Lang::De);
+        assert!(text.contains("niemand"), "{text}");
+    }
+
+    #[test]
+    fn the_recipient_reminder_names_the_days_and_the_link() {
+        let (subject, text) = expiry_notice_recipient("https://x/t/1", 2, Lang::De);
+        assert!(subject.contains("Erinnerung"));
+        assert!(
+            text.contains("2 Tag(en)") && text.contains("https://x/t/1"),
+            "{text}"
+        );
+        let (_, text) = expiry_notice_recipient("https://x/t/1", 1, Lang::En);
+        assert!(text.contains("1 day(s)"), "{text}");
+    }
+
     #[test]
     fn newsletter_links_carry_the_language() {
         let link = config().news_link("abc", "confirm", Lang::En);

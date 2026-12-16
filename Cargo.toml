@@ -36,6 +36,7 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }
 
 # Size before speed: this binary ships as a release artefact and runs on a
