@@ -51,7 +51,7 @@ No adjectives, only numbers and decisions that sit in the code.
    MariaDB. One systemd unit, one data directory, one binary. An update means:
    replace the file, restart the service, two seconds.
 3. Auditable. Code you can read. About 12,000 lines of Rust including tests, split into domain,
-   storage, database and HTTP. Plus 73 tests, a SECURITY.md, Dependabot and CI.
+   storage, database and HTTP. Plus 186 unit tests, a SECURITY.md, Dependabot and CI.
    If you want to, you read all of it in one evening.
 
 ## The honest comparison
@@ -113,7 +113,7 @@ is tested, not planned.
 
 Done: upload with resume, streamed download, ZIP, mail with link, accounts with
 Argon2id, my transfers, administration with quotas and blocks, S3 or disk,
-cleanup job, German and English, 73 tests.
+cleanup job, German and English, 186 unit tests.
 
 Next: SAML for universities, encryption in the browser, vouchers for
 guest uploads, public release of the source.
