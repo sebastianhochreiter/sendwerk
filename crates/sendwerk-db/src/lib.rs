@@ -120,6 +120,22 @@ struct Row {
     notified_download: bool,
     #[serde(default)]
     last_download_at: Option<i64>,
+    #[serde(default)]
+    reference: Option<String>,
+    #[serde(default)]
+    code_recipient: Option<String>,
+    #[serde(default)]
+    code_hash: Option<String>,
+    #[serde(default)]
+    code_expires_at: Option<i64>,
+    #[serde(default)]
+    code_attempts: u8,
+    #[serde(default)]
+    code_used_at: Option<i64>,
+    #[serde(default)]
+    code_locked: bool,
+    #[serde(default)]
+    code_sent_at: Option<i64>,
     files: Vec<FileRow>,
 }
 
@@ -150,6 +166,16 @@ impl Row {
             last_download_at: transfer
                 .last_download_at()
                 .map(OffsetDateTime::unix_timestamp),
+            reference: transfer.reference().map(str::to_string),
+            code_recipient: transfer.code_recipient().map(str::to_string),
+            code_hash: transfer.code_hash().map(str::to_string),
+            code_expires_at: transfer
+                .code_expires_at()
+                .map(OffsetDateTime::unix_timestamp),
+            code_attempts: transfer.code_attempts(),
+            code_used_at: transfer.code_used_at().map(OffsetDateTime::unix_timestamp),
+            code_locked: transfer.code_locked(),
+            code_sent_at: transfer.code_sent_at().map(OffsetDateTime::unix_timestamp),
             files: transfer
                 .files()
                 .iter()
@@ -215,6 +241,17 @@ impl Row {
             self.password_hash,
             self.notified_download,
             self.last_download_at
+                .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
+            self.reference,
+            self.code_recipient,
+            self.code_hash,
+            self.code_expires_at
+                .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
+            self.code_attempts,
+            self.code_used_at
+                .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
+            self.code_locked,
+            self.code_sent_at
                 .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
         ))
     }

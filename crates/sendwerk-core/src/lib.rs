@@ -17,6 +17,7 @@ pub use digest::sha256_hex;
 pub use ids::{FileId, TransferId};
 pub use request::{FileRequest, MAX_REQUEST_DAYS, RequestError, RequestRules};
 pub use transfer::{
-    DEFAULT_DAYS_VALID, DownloadPolicy, FileEntry, MAX_DAYS_VALID, Transfer, TransferError,
-    TransferState, Validity, ValidityError,
+    CODE_LENGTH, CODE_MAX_ATTEMPTS, CODE_TTL_SECONDS, DEFAULT_DAYS_VALID, DownloadPolicy,
+    FileEntry, MAX_DAYS_VALID, MAX_REFERENCE_CHARS, Transfer, TransferError, TransferState,
+    Validity, ValidityError,
 };

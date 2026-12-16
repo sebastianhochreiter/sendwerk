@@ -7,6 +7,16 @@ state, because there were no releases before it.
 
 ### Added
 
+- Access code by mail instead of a link: `code_email` binds a transfer to one
+  address, `reference` sets a neutral label (claim number). On completion an
+  8-digit code is generated (argon2 hash stored only), valid 15 minutes, single
+  use, five wrong attempts lock the transfer until a new code is requested via
+  `/code/resend` or from `/my`. The mail carries the code and the reference and
+  nothing else; the recipient enters address and code at `/code`; a successful
+  entry sets the one-transfer cookie. Events `code.issued`, `code.used`,
+  `code.failed`, `code.locked` and `code.resent` and the download events go to
+  the audit log. Covered by `tests/e2e/codeflow.py` against a recording SMTP
+  server.
 - Upload in the browser survives a bad connection: a chunk that fails on the
   network, with 429 or with a 5xx is sent again (1, 2, 4 ... 30 seconds, up to
   eight times) and the list shows a countdown. Without a network the upload

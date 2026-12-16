@@ -61,6 +61,7 @@ wait_ready() {
 run "Downloadlimit und Fehlerseiten" python3 "$HERE/limitflow.py" "$BIN"
 run "Virenscan vor dem Link" python3 "$HERE/scanflow.py" "$BIN"
 run "Marke und Beschreibung" python3 "$HERE/brandflow.py" "$BIN"
+run "Zugangscode per Mail" python3 "$HERE/codeflow.py" "$BIN"
 run "OIDC mit echtem RSA und PKCE" python3 "$HERE/oidcflow.py" "$BIN"
 if command -v node >/dev/null 2>&1; then
   run "Upload im Browser" node "$HERE/uploadflow.js" "$BIN"

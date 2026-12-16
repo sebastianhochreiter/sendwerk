@@ -95,6 +95,8 @@ pub struct AppState {
     /// Key of the access cookie. Random per process.
     access_secret: Arc<str>,
     unlock_limit: Arc<auth::LoginLimiter>,
+    /// Entries and resends of the emailed one-time code, per network block.
+    code_limit: Arc<auth::LoginLimiter>,
     /// Newsletter requests per network block, whatever the address in the form.
     news_block_limit: Arc<auth::LoginLimiter>,
     /// Transfers that are being completed right now (the scan can take a while).
@@ -172,6 +174,7 @@ impl AppState {
             )
             .into(),
             unlock_limit: Arc::new(auth::LoginLimiter::new()),
+            code_limit: Arc::new(auth::LoginLimiter::new()),
             news_block_limit: Arc::new(auth::LoginLimiter::new()),
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
@@ -473,18 +476,14 @@ async fn transfer_page(
     };
 
     if !share_unlocked(&headers, &transfer) {
+        let page = if transfer.has_code() {
+            ui::code_entry_page(&copy, &prefix_of(&headers), None, false)
+        } else {
+            ui::lock_page(&copy, &prefix_of(&headers), id.as_ref(), false)
+        };
         return (
             StatusCode::UNAUTHORIZED,
-            with_lang_cookie(
-                html(ui::lock_page(
-                    &copy,
-                    &prefix_of(&headers),
-                    id.as_ref(),
-                    false,
-                )),
-                &lang,
-                &headers,
-            ),
+            with_lang_cookie(html(page), &lang, &headers),
         )
             .into_response();
     }
@@ -641,24 +640,43 @@ fn share_value(id: TransferId, hash: &str) -> String {
     sendwerk_core::sha256_hex(format!("{id}:{hash}").as_bytes())
 }
 
+fn share_cookie_matches(headers: &HeaderMap, id: TransferId, hash: &str) -> bool {
+    let wanted = share_value(id, hash);
+    headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|cookies| {
+            cookies.split(';').any(|cookie| {
+                cookie
+                    .trim()
+                    .strip_prefix(SHARE_COOKIE)
+                    .and_then(|rest| rest.strip_prefix('='))
+                    .is_some_and(|value| value == wanted)
+            })
+        })
+}
+
+fn share_cookie_header(id: TransferId, hash: &str, max_age: i64, secure: bool) -> String {
+    format!(
+        "{SHARE_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        share_value(id, hash),
+        max_age.max(0),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// A transfer with a mailed one-time code never opens from the link alone:
+/// the cookie derived from the code hash is the only way in, exactly like a
+/// password, except that the code itself is spent once it was entered.
 fn share_unlocked(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
+    if transfer.has_code() {
+        return transfer
+            .code_hash()
+            .is_some_and(|hash| share_cookie_matches(headers, transfer.id(), hash));
+    }
     match transfer.password_hash() {
         None => true,
-        Some(hash) => {
-            let wanted = share_value(transfer.id(), hash);
-            headers
-                .get(header::COOKIE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|cookies| {
-                    cookies.split(';').any(|cookie| {
-                        cookie
-                            .trim()
-                            .strip_prefix(SHARE_COOKIE)
-                            .and_then(|rest| rest.strip_prefix('='))
-                            .is_some_and(|value| value == wanted)
-                    })
-                })
-        }
+        Some(hash) => share_cookie_matches(headers, transfer.id(), hash),
     }
 }
 
@@ -738,6 +756,283 @@ async fn unlock_transfer(
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
+}
+
+/// Eight decimal digits from the operating system's randomness. Rejection
+/// sampling over 0..250 keeps every digit equally likely; a fixed modulo would
+/// make six digits a bit more common than the other four.
+fn random_digits(count: usize) -> String {
+    use rand::RngCore;
+    let mut out = String::with_capacity(count);
+    for _ in 0..count {
+        let digit = loop {
+            let mut byte = [0u8; 1];
+            rand::rngs::OsRng.fill_bytes(&mut byte);
+            if byte[0] < 250 {
+                break byte[0] % 10;
+            }
+        };
+        out.push(char::from(b'0' + digit));
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct CodeForm {
+    email: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct CodeResendForm {
+    email: String,
+}
+
+fn code_invalid_text(copy: &ui::Copy) -> &'static str {
+    if copy.lang == "en" {
+        "That code is not valid. Maybe it has expired or was already used. Request a new one if you still need the documents."
+    } else {
+        "Der Code passt nicht, ist abgelaufen oder wurde schon verwendet. Lassen Sie sich bei Bedarf einen neuen Code schicken."
+    }
+}
+
+/// GET /code: enter the address and the 8-digit code from the mail.
+async fn code_page(
+    State(_state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let lang = lang_of(&headers, &query);
+    let copy = ui::copy_for(&lang);
+    let sent = query.get("sent").is_some_and(|value| value == "1");
+    with_lang_cookie(
+        html(ui::code_entry_page(&copy, &prefix_of(&headers), None, sent)),
+        &lang,
+        &headers,
+    )
+}
+
+/// POST /code: looks up the transfers bound to that address, checks the code
+/// against the argon2 hash, spends it and sets the one transfer cookie.
+async fn code_submit(
+    State(state): State<AppState>,
+    auth::Peer(peer): auth::Peer,
+    headers: HeaderMap,
+    Form(form): Form<CodeForm>,
+) -> Response {
+    let lang = lang_of(&headers, &HashMap::new());
+    let copy = ui::copy_for(&lang);
+    let prefix = prefix_of(&headers);
+    let now = OffsetDateTime::now_utc();
+    let block = state.block_of(&headers, peer);
+    let key = format!("{block}|code");
+    if let Err(wait) = state.code_limit.check_with(
+        &key,
+        now.unix_timestamp(),
+        auth::LOGIN_LIMIT,
+        auth::LOGIN_WINDOW_SECONDS,
+    ) {
+        let mut response = html(ui::code_entry_page(
+            &copy,
+            &prefix,
+            Some(
+                &copy
+                    .err_too_many
+                    .replace("{n}", &((wait + 59) / 60).to_string()),
+            ),
+            false,
+        ));
+        *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        if let Ok(value) = wait.to_string().parse() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
+
+    let email = form.email.trim().to_ascii_lowercase();
+    let code = form.code.trim();
+    let invalid = || -> Response {
+        let mut response = html(ui::code_entry_page(
+            &copy,
+            &prefix,
+            Some(code_invalid_text(&copy)),
+            false,
+        ));
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        response
+    };
+    if email.is_empty()
+        || code.len() != sendwerk_core::CODE_LENGTH
+        || !code.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return invalid();
+    }
+
+    let Ok(transfers) = state.transfers.list() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "storage error").into_response();
+    };
+    // Only transfers that are still available, have a code and are bound to
+    // exactly this address. No other address can ever match.
+    let candidates: Vec<Transfer> = transfers
+        .into_iter()
+        .filter(|t| {
+            t.has_code()
+                && t.code_recipient() == Some(email.as_str())
+                && matches!(t.state(), TransferState::Available)
+                && t.expires_at() > now
+        })
+        .collect();
+
+    let matched = candidates
+        .iter()
+        .find(|t| {
+            t.code_hash()
+                .is_some_and(|hash| auth::verify_password(code, hash))
+        })
+        .cloned();
+
+    if let Some(found) = matched {
+        if !found.code_usable(now) {
+            let _ = state
+                .db
+                .record_event("code.failed", &email, found.id().as_ref());
+            return invalid();
+        }
+        let Some(hash) = found.code_hash().map(str::to_string) else {
+            return invalid();
+        };
+        let updated = match state.transfers.modify(found.id(), &mut |t| {
+            t.mark_code_used(now);
+            Ok(())
+        }) {
+            Ok(transfer) => transfer,
+            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "storage error").into_response(),
+        };
+        state.code_limit.forget(&key);
+        let _ = state
+            .db
+            .record_event("code.used", &email, updated.id().as_ref());
+        let max_age = (updated.expires_at() - now)
+            .whole_seconds()
+            .clamp(0, 30 * 24 * 3600);
+        let cookie = share_cookie_header(updated.id(), &hash, max_age, auth::is_https(&headers));
+        let mut response =
+            axum::response::Redirect::to(&format!("{prefix}/t/{}/", updated.id())).into_response();
+        if let Ok(value) = cookie.parse() {
+            response.headers_mut().insert(header::SET_COOKIE, value);
+        }
+        return response;
+    }
+
+    // Wrong code: count it on every matching transfer whose code is still
+    // active, so five misses lock it and a new code has to be requested.
+    let mut recorded = false;
+    for candidate in &candidates {
+        if !candidate.code_usable(now) {
+            continue;
+        }
+        if let Ok(updated) = state.transfers.modify(candidate.id(), &mut |t| {
+            let _ = t.register_code_failure();
+            Ok(())
+        }) {
+            recorded = true;
+            let _ = state
+                .db
+                .record_event("code.failed", &email, updated.id().as_ref());
+            if updated.code_locked() {
+                let _ = state
+                    .db
+                    .record_event("code.locked", &email, updated.id().as_ref());
+            }
+        }
+    }
+    if !recorded {
+        let _ = state.db.record_event("code.failed", &email, "-");
+    }
+    invalid()
+}
+
+/// POST /code/resend: sends a fresh code to the bound address. The answer is
+/// the same whether or not anything matched, so the page cannot be used to
+/// find out which addresses have documents waiting.
+async fn code_resend(
+    State(state): State<AppState>,
+    auth::Peer(peer): auth::Peer,
+    headers: HeaderMap,
+    Form(form): Form<CodeResendForm>,
+) -> Response {
+    let prefix = prefix_of(&headers);
+    let now = OffsetDateTime::now_utc();
+    let block = state.block_of(&headers, peer);
+    let key = format!("{block}|resend");
+    if state
+        .code_limit
+        .check_with(&key, now.unix_timestamp(), 5, auth::LOGIN_WINDOW_SECONDS)
+        .is_err()
+    {
+        let lang = lang_of(&headers, &HashMap::new());
+        let copy = ui::copy_for(&lang);
+        let mut response = html(ui::code_entry_page(
+            &copy,
+            &prefix,
+            Some(
+                &copy
+                    .err_too_many
+                    .replace("{n}", &((auth::LOGIN_WINDOW_SECONDS + 59) / 60).to_string()),
+            ),
+            false,
+        ));
+        *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        return response;
+    }
+    let email = form.email.trim().to_ascii_lowercase();
+    if !email.is_empty()
+        && let Ok(transfers) = state.transfers.list()
+    {
+        for transfer in transfers.into_iter().filter(|t| {
+            t.has_code()
+                && t.code_recipient() == Some(email.as_str())
+                && matches!(t.state(), TransferState::Available)
+                && t.expires_at() > now
+        }) {
+            // One code per minute and transfer: a page reload must not burn
+            // through SMS-like limits on the recipient's mailbox.
+            if transfer
+                .code_sent_at()
+                .is_some_and(|sent| now - sent < time::Duration::seconds(60))
+            {
+                continue;
+            }
+            let code = random_digits(sendwerk_core::CODE_LENGTH);
+            let Ok(hash) = auth::hash_password(&code) else {
+                continue;
+            };
+            let Ok(updated) = state.transfers.modify(transfer.id(), &mut |t| {
+                t.issue_code(hash.clone(), now);
+                Ok(())
+            }) else {
+                continue;
+            };
+            let _ = state
+                .db
+                .record_event("code.resent", "system", updated.id().as_ref());
+            if let Some(mailer) = state.mailer.clone() {
+                let snapshot = updated.clone();
+                let lang = mail::Lang::parse(updated.lang().unwrap_or("de"));
+                tokio::spawn(async move {
+                    if let Err(error) = mail::send_code(&mailer, &snapshot, &code, lang).await {
+                        tracing::warn!(%error, "sending a resent code failed");
+                    }
+                });
+            }
+        }
+    }
+    let lang = lang_of(&headers, &HashMap::new());
+    with_lang_cookie(
+        axum::response::Redirect::to(&format!("{prefix}/code?sent=1")).into_response(),
+        &lang,
+        &headers,
+    )
 }
 
 async fn transfer_redirect(State(_state): State<AppState>, request: Request) -> Response {
@@ -1183,7 +1478,43 @@ async fn my_resend(
     }
 
     let mut message = "sent";
-    if transfer.recipients().is_empty() {
+    if transfer.has_code() {
+        if let Some(mailer) = state.mailer.clone() {
+            if matches!(transfer.state(), TransferState::Available)
+                && transfer.expires_at() > OffsetDateTime::now_utc()
+            {
+                let code = random_digits(sendwerk_core::CODE_LENGTH);
+                if let Ok(hash) = auth::hash_password(&code) {
+                    let now = OffsetDateTime::now_utc();
+                    if let Ok(updated) = state.transfers.modify(id, &mut |t| {
+                        t.issue_code(hash.clone(), now);
+                        Ok(())
+                    }) {
+                        let _ = state
+                            .db
+                            .record_event("code.resent", &user.email, id.as_ref());
+                        let snapshot = updated.clone();
+                        let lang = mail::Lang::parse(updated.lang().unwrap_or("de"));
+                        tokio::spawn(async move {
+                            if let Err(error) =
+                                mail::send_code(&mailer, &snapshot, &code, lang).await
+                            {
+                                tracing::warn!(%error, "resending the access code failed");
+                            }
+                        });
+                    } else {
+                        message = "failed";
+                    }
+                } else {
+                    message = "failed";
+                }
+            } else {
+                message = "notactive";
+            }
+        } else {
+            message = "nomail";
+        }
+    } else if transfer.recipients().is_empty() {
         message = "norecipients";
     } else if let Some(mailer) = state.mailer.clone() {
         let snapshot = transfer.clone();
@@ -1545,6 +1876,8 @@ pub fn router(state: AppState) -> Router {
         .route("/access", post(access_submit))
         .route("/auth/login", post(login_submit))
         .route("/abuse", get(abuse::page_get).post(abuse::page_post))
+        .route("/code", get(code_page).post(code_submit))
+        .route("/code/resend", post(code_resend))
         .route("/openapi.json", get(openapi))
         .route("/auth/oidc/login", get(oidc::start))
         .route("/auth/oidc/start", get(oidc::start))
@@ -1851,6 +2184,11 @@ struct CreateTransfer {
     password: Option<String>,
     /// Optional. One line for the recipient, shown above the files.
     description: Option<String>,
+    /// Optional. Mails an 8-digit access code to exactly this address instead
+    /// of sending the link. The recipient opens /code and enters address+code.
+    code_email: Option<String>,
+    /// Optional neutral reference in the code mail, for example a claim number.
+    reference: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1960,6 +2298,24 @@ async fn create_transfer(
             Ok(hash) => transfer.set_password_hash(Some(hash)),
             Err(_) => return Err(ApiError::BadRequest("the password could not be stored")),
         }
+    }
+
+    if let Some(email) = body
+        .code_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if !transfer.recipients().is_empty() || transfer.password_hash().is_some() {
+            return Err(ApiError::BadRequest(
+                "code_email cannot be combined with recipients or a password",
+            ));
+        }
+        if state.mailer.is_none() {
+            return Err(ApiError::BadRequest("code_email needs a configured mailer"));
+        }
+        transfer.set_code_recipient(Some(email.to_string()))?;
+        transfer.set_reference(body.reference.clone());
     }
 
     state.transfers.insert(&transfer)?;
@@ -2218,6 +2574,36 @@ async fn complete(
                     "expires_at": transfer.expires_at().unix_timestamp(),
                 }),
             );
+
+            if transfer.has_code() {
+                // A code transfer never mails the link. A fresh 8-digit code is
+                // issued and only its argon2 hash is stored; the mail carries
+                // the code and the neutral reference, nothing else.
+                let code = random_digits(sendwerk_core::CODE_LENGTH);
+                let hash = match auth::hash_password(&code) {
+                    Ok(hash) => hash,
+                    Err(_) => {
+                        return Err(ApiError::BadRequest("the access code could not be stored"));
+                    }
+                };
+                let issued = OffsetDateTime::now_utc();
+                let transfer = state.transfers.modify(id, &mut |t| {
+                    t.issue_code(hash.clone(), issued);
+                    Ok(())
+                })?;
+                let _ = state.db.record_event("code.issued", "system", id.as_ref());
+                if let Some(mailer) = state.mailer.clone() {
+                    let snapshot = transfer.clone();
+                    let lang = mail::Lang::parse(transfer.lang().unwrap_or("de"));
+                    tokio::spawn(async move {
+                        match mail::send_code(&mailer, &snapshot, &code, lang).await {
+                            Ok(()) => tracing::info!("access code mail sent"),
+                            Err(error) => tracing::warn!(%error, "sending the access code failed"),
+                        }
+                    });
+                }
+                return Ok(Json(view(&transfer)));
+            }
 
             if let Some(mailer) = state.mailer.clone() {
                 let snapshot = transfer.clone();
@@ -2563,10 +2949,17 @@ async fn serve_file(
     // Ein Ereignis je Download, damit die eigene Seite die Historie zeigen kann.
     // Die Mail dagegen geht genau einmal raus, beim ersten Download, im Block
     // oben: eine Mail pro Download ist Spam, keine Mail ist schlimmer.
-    if let Some(transfer) = counted
-        && let Some(owner) = transfer.owner().map(str::to_string)
-    {
-        let _ = state.db.record_event("transfer.downloaded", &name, &owner);
+    if let Some(transfer) = counted {
+        if let Some(recipient) = transfer.code_recipient() {
+            // The audit trail asks who downloaded and when. For a code transfer
+            // the bound address is the closest thing to a person, and the
+            // transfer id is the subject.
+            let _ = state
+                .db
+                .record_event("transfer.downloaded", recipient, transfer.id().as_ref());
+        } else if let Some(owner) = transfer.owner().map(str::to_string) {
+            let _ = state.db.record_event("transfer.downloaded", &name, &owner);
+        }
     }
 
     let length = range.map_or(size, ByteRange::len);

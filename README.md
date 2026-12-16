@@ -94,6 +94,13 @@ Working today, on a test instance, not version 1.0:
 A link can also be more than a link:
 
 - a password in front of it (Argon2; the cookie opens that one link only)
+- a one-time code by mail instead of a link: bind the transfer to one address
+  (`code_email` plus an optional neutral `reference`, for example a claim
+  number). Only that address gets an 8-digit code, valid 15 minutes, single
+  use, five attempts, then the transfer locks until a new code is requested.
+  The recipient enters address and code under `/code`, no link, file name or
+  description travels in that mail. Every download and failed attempt is in the
+  event log.
 - a line of text from the sender, shown above the files
 - a gallery: pictures as a masonry wall with a lightbox, so a click shows the
   photograph instead of a new tab. Tick what belongs together and the archive

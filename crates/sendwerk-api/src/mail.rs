@@ -49,6 +49,16 @@ impl MailerConfig {
 
     fn transport(&self) -> AsyncSmtpTransport<Tokio1Executor> {
         let credentials = Credentials::new(self.username.clone(), self.password.clone());
+        // A relay on this machine is spoken to in the clear: tests and a local
+        // sendmail sidecar do not carry a trusted certificate. Any other host
+        // goes through STARTTLS or gets no credentials at all.
+        let local = matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1");
+        if local {
+            return AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
+                .port(self.port)
+                .credentials(credentials)
+                .build();
+        }
         match AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host) {
             Ok(builder) => builder.port(self.port).credentials(credentials).build(),
             // No TLS possible for this host name. Credentials are sent in the
@@ -57,19 +67,14 @@ impl MailerConfig {
             // password to the network. The server will refuse the mail, which
             // is what the log line says.
             Err(error) => {
-                let local = matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1");
                 tracing::error!(
                     %error,
                     host = %self.host,
                     "SMTP over TLS is not possible for this host"
                 );
-                let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
-                    .port(self.port);
-                if local {
-                    builder.credentials(credentials).build()
-                } else {
-                    builder.build()
-                }
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
+                    .port(self.port)
+                    .build()
             }
         }
     }
@@ -451,6 +456,66 @@ pub async fn send_news_farewell(config: &MailerConfig, to: &str, lang: Lang) -> 
     deliver(config, to, subject, body.to_string()).await
 }
 
+/// Sends the one-time access code to the single address the transfer is bound
+/// to. Nothing else travels in this mail: no file names, no description, no
+/// link to the transfer. The recipient opens the code page and enters the code.
+pub async fn send_code(
+    config: &MailerConfig,
+    transfer: &Transfer,
+    code: &str,
+    lang: Lang,
+) -> Result<(), String> {
+    let Some(to) = transfer.code_recipient() else {
+        return Ok(());
+    };
+    let subject = code_subject(transfer, lang);
+    let text = code_text(transfer, code, &config.base_url, lang);
+    send_notice(config, to, &subject, &text).await
+}
+
+/// Neutral subject line: only the word for documents and the reference, never
+/// a file name, a patient name or a diagnosis.
+#[must_use]
+pub fn code_subject(transfer: &Transfer, lang: Lang) -> String {
+    match (lang, transfer.reference()) {
+        (Lang::De, Some(reference)) => format!("Unterlagen {reference}"),
+        (Lang::De, None) => "Unterlagen".to_string(),
+        (Lang::En, Some(reference)) => format!("Documents {reference}"),
+        (Lang::En, None) => "Documents".to_string(),
+    }
+}
+
+/// The body of the code mail. Pure, so the wording and the promise not to leak
+/// anything beyond the reference can be checked without an SMTP server.
+#[must_use]
+pub fn code_text(transfer: &Transfer, code: &str, base_url: &str, lang: Lang) -> String {
+    let page = format!("{}/code", base_url.trim_end_matches('/'));
+    match lang {
+        Lang::De => {
+            let head = match transfer.reference() {
+                Some(reference) => {
+                    format!("für Sie liegen Unterlagen bereit (Schadennummer: {reference}).")
+                }
+                None => "für Sie liegen Unterlagen bereit.".to_string(),
+            };
+            format!(
+                "Guten Tag\n\n{head}\n\nZugangscode: {code}\n\nGeben Sie den Code zusammen mit der E-Mail-Adresse, an die diese Nachricht ging, unter {page} ein. Der Code ist 15 Minuten gültig und lässt sich einmal verwenden.\n\nWar es nicht Ihre Anfrage, ignorieren Sie diese Nachricht.\n"
+            )
+        }
+        Lang::En => {
+            let head = match transfer.reference() {
+                Some(reference) => {
+                    format!("documents are ready for you (claim number: {reference}).")
+                }
+                None => "documents are ready for you.".to_string(),
+            };
+            format!(
+                "Hello\n\n{head}\n\nAccess code: {code}\n\nEnter the code together with the email address this message was sent to at {page}. The code is valid for 15 minutes and can be used once.\n\nIf this was not your request, ignore this message.\n"
+            )
+        }
+    }
+}
+
 async fn deliver(
     config: &MailerConfig,
     to: &str,
@@ -558,5 +623,52 @@ mod tests {
         assert_eq!(Lang::parse("de").code(), "de");
         assert_eq!(Lang::parse("fr").code(), "de");
         assert_eq!(Lang::parse("").code(), "de");
+    }
+
+    #[test]
+    fn the_code_mail_carries_only_the_code_and_the_reference() {
+        let mut transfer = Transfer::new(
+            sendwerk_core::Validity::default(),
+            sendwerk_core::DownloadPolicy::new(5),
+        );
+        transfer
+            .set_code_recipient(Some("sachbearbeitung@versicherung.example".into()))
+            .expect("address");
+        transfer.set_reference(Some("Schaden-123456".into()));
+        transfer.set_description(Some("Patientin Erika Mustermann, Diagnose X".into()));
+        let file = transfer
+            .add_file("Befund-Erkaeltung.pdf", 4, 4)
+            .expect("file");
+        transfer
+            .file_mut(file)
+            .expect("file")
+            .mark_chunk(0)
+            .expect("chunk");
+        transfer.complete().expect("complete");
+
+        let base = config().base_url;
+        let subject = code_subject(&transfer, Lang::De);
+        assert_eq!(subject, "Unterlagen Schaden-123456");
+        let body = code_text(&transfer, "12345678", &base, Lang::De);
+        assert!(body.contains("Zugangscode: 12345678"), "{body}");
+        assert!(body.contains("15 Minuten"), "{body}");
+        assert!(body.contains("einmal"), "{body}");
+        assert!(body.contains("Schadennummer: Schaden-123456"), "{body}");
+        assert!(
+            body.contains("https://files.example.org/sendwerk/code"),
+            "{body}"
+        );
+        // Neither the file name, the description, nor a direct transfer link.
+        for forbidden in ["Befund", "Erkaeltung", "Erika", "Muster", "/t/"] {
+            assert!(!subject.contains(forbidden), "subject leaked {forbidden}");
+            assert!(!body.contains(forbidden), "body leaked {forbidden}");
+        }
+
+        let subject = code_subject(&transfer, Lang::En);
+        assert_eq!(subject, "Documents Schaden-123456");
+        let body = code_text(&transfer, "12345678", &base, Lang::En);
+        assert!(body.contains("Access code: 12345678"), "{body}");
+        assert!(!body.contains("Zugangscode"), "{body}");
+        assert!(!body.contains("Erika"), "{body}");
     }
 }

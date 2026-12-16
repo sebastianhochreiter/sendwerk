@@ -97,7 +97,8 @@ pub(crate) fn reminders_due(transfer: &sendwerk_core::Transfer, now: OffsetDateT
         sender: left <= time::Duration::days(1) && transfer.owner().is_some(),
         recipients: left <= time::Duration::days(2)
             && transfer.downloads() == 0
-            && !transfer.recipients().is_empty(),
+            && !transfer.recipients().is_empty()
+            && !transfer.has_code(),
     }
 }
 
