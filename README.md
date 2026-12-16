@@ -129,7 +129,6 @@ Single sign on:
 Not there yet, and not pretending to be:
 
 - SAML. The button answers 501 with an explanation.
-- a QR code for handing a link over on a phone
 - client side encryption, guest vouchers, multi tenancy, deduplication
 - packages beyond the container image and the one-line installer
 

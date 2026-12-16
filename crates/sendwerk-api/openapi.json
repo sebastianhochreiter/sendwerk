@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sendwerk",
-    "version": "0.6.1",
+    "version": "0.7.0",
     "summary": "Self hosted file transfer with resumable chunked uploads.",
     "description": "Everything the web interface does goes through these endpoints. A chunk is the only unit that is uploaded, so a dropped connection resumes at the last chunk that was acknowledged and not at the start. Authenticate with the session cookie from /login, or with the access code in the X-Access-Code header.",
     "license": { "name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later" }
