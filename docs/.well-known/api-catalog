@@ -1,0 +1,37 @@
+{
+  "linkset": [
+    {
+      "anchor": "https://files.sebastianhochreiter.at/sendwerk/",
+      "service-desc": [
+        {
+          "href": "https://files.sebastianhochreiter.at/sendwerk/openapi.json",
+          "type": "application/json"
+        }
+      ],
+      "service-doc": [
+        {
+          "href": "https://sendwerk.eu/",
+          "type": "text/html"
+        }
+      ],
+      "status": [
+        {
+          "href": "https://files.sebastianhochreiter.at/sendwerk/status",
+          "type": "application/json"
+        }
+      ],
+      "license": [
+        {
+          "href": "https://www.gnu.org/licenses/agpl-3.0.html",
+          "type": "text/html"
+        }
+      ],
+      "describedby": [
+        {
+          "href": "https://sendwerk.eu/llms.txt",
+          "type": "text/plain"
+        }
+      ]
+    }
+  ]
+}
