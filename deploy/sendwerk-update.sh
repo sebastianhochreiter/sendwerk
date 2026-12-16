@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Pull the newest Sendwerk release, verify its published checksum, swap the
+# binary and roll back when the instance does not answer afterwards.
+#
+# Defaults match the unit in this repository. Override with environment
+# variables for a second instance, for example:
+#   SENDWERK_BIN=/opt/sendwerk-files/sendwerk
+#   SENDWERK_SERVICE=sendwerk-files
+#   SENDWERK_HEALTH_URL=http://127.0.0.1:8095/status
+set -euo pipefail
+
+BIN="${SENDWERK_BIN:-/opt/sendwerk/sendwerk}"
+SERVICE="${SENDWERK_SERVICE:-sendwerk}"
+HEALTH_URL="${SENDWERK_HEALTH_URL:-http://127.0.0.1:8093/status}"
+REPO="${SENDWERK_REPO:-sebastianhochreiter/sendwerk}"
+ASSET="${SENDWERK_ASSET:-sendwerk-x86_64-unknown-linux-musl}"
+LOCK="${SENDWERK_UPDATE_LOCK:-/run/lock/sendwerk-update.lock}"
+
+log() { logger -t sendwerk-update -- "$*" 2>/dev/null || true; echo "$*"; }
+
+exec 9>"$LOCK"
+flock -n 9 || { log "another update is running"; exit 0; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+BASE="https://github.com/${REPO}/releases/latest/download"
+curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 --max-time 300 \
+  -o "$WORK/$ASSET" "$BASE/$ASSET"
+curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 --max-time 60 \
+  -o "$WORK/$ASSET.sha256" "$BASE/$ASSET.sha256"
+
+EXPECTED="$(awk '{print $1}' "$WORK/$ASSET.sha256")"
+ACTUAL="$(sha256sum "$WORK/$ASSET" | awk '{print $1}')"
+if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+  log "checksum mismatch: expected '$EXPECTED', got '$ACTUAL'; leaving $BIN untouched"
+  exit 1
+fi
+
+CURRENT="$(sha256sum "$BIN" 2>/dev/null | awk '{print $1}' || true)"
+if [ "$ACTUAL" = "$CURRENT" ]; then
+  log "already current ($ACTUAL)"
+  exit 0
+fi
+
+BACKUP="${BIN}.prev"
+cp -p "$BIN" "$BACKUP"
+install -m 755 -o root -g root "$WORK/$ASSET" "${BIN}.new"
+mv -f "${BIN}.new" "$BIN"
+systemctl restart "$SERVICE"
+
+healthy=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 1
+  if curl -fsS --max-time 5 "$HEALTH_URL" 2>/dev/null | grep -q '"status":"ok"'; then
+    healthy=1
+    break
+  fi
+done
+
+if [ "$healthy" != "1" ]; then
+  log "health check failed after update, restoring previous binary"
+  install -m 755 -o root -g root "$BACKUP" "$BIN"
+  systemctl restart "$SERVICE"
+  exit 1
+fi
+
+VERSION="$(curl -fsS --max-time 5 "$HEALTH_URL" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+log "updated to ${VERSION:-unknown version} ($ACTUAL)"
