@@ -122,7 +122,16 @@ jobs:
       - name: build the artifact under test
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
 
+      # Der Upload laeuft im echten Browser, weil er JavaScript ist, das kein
+      # Rust-Test sieht. Die Version ist festgelegt, nichts wird ungeprueft geholt.
+      - name: a browser for the upload flow
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+
       - name: the flows
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
         run: bash tests/e2e/run.sh target/x86_64-unknown-linux-musl/release/sendwerk
 
   # Zwei Grenzen, die still verrutschen, wenn niemand sie bewacht: die Größe der

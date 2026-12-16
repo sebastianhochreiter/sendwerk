@@ -45,6 +45,16 @@ impl Validity {
         Ok(Self { days })
     }
 
+    /// A validity read back from storage. A transfer that was extended has
+    /// more than 20 days counted from its creation, although it never ends more
+    /// than 20 days after the extension, so reading it back must accept that.
+    pub fn from_stored(days: u8) -> Result<Self, ValidityError> {
+        if days == 0 {
+            return Err(ValidityError::OutOfRange(days));
+        }
+        Ok(Self { days })
+    }
+
     #[must_use]
     pub fn days(self) -> u8 {
         self.days
@@ -129,6 +139,8 @@ pub enum TransferError {
     DuplicateFileName,
     #[error("not a usable email address: {0}")]
     InvalidRecipient(String),
+    #[error("this transfer already runs as long as it may")]
+    AtTheLimit,
     #[error("at most {0} recipients per transfer")]
     TooManyRecipients(usize),
     #[error(transparent)]
@@ -442,6 +454,30 @@ impl Transfer {
         Ok(())
     }
 
+    /// Moves the end of an available transfer back by `days`, so that it runs
+    /// out `days` after the later of now and its current end. The 20 day limit
+    /// holds from today: a transfer can be extended again and again, but never
+    /// ends more than 20 days from the moment of the request.
+    pub fn extend(&mut self, days: u8, now: OffsetDateTime) -> Result<(), TransferError> {
+        if self.state != TransferState::Available || now >= self.expires_at() {
+            return Err(TransferError::NotAvailable);
+        }
+        let base = self.expires_at();
+        let wanted = base + Duration::days(i64::from(days));
+        let ceiling = now + Duration::days(i64::from(MAX_DAYS_VALID));
+        let end = wanted.min(ceiling);
+        // Whole days from creation, rounded down: the end then never lies past
+        // the ceiling. A request that would gain less than a day gains nothing,
+        // which is how the ceiling shows itself.
+        let total = (end - self.created_at).whole_days();
+        let total = u8::try_from(total).unwrap_or(u8::MAX);
+        if total <= self.validity.days {
+            return Err(TransferError::AtTheLimit);
+        }
+        self.validity = Validity { days: total };
+        Ok(())
+    }
+
     #[must_use]
     pub fn expires_at(&self) -> OffsetDateTime {
         self.created_at + Duration::days(i64::from(self.validity.days()))
@@ -553,6 +589,49 @@ impl Transfer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extending_moves_the_end_but_never_past_twenty_days_from_now() {
+        use time::Duration as D;
+        let mut t = Transfer::new(Validity::new(3).expect("v"), DownloadPolicy::new(0));
+        let id = t.add_file("a", 1, 1).expect("file");
+        t.receive_chunk(id, 0).expect("chunk");
+        t.complete().expect("complete");
+        let now = t.expires_at() - D::days(1);
+        let before = t.expires_at();
+
+        t.extend(5, now).expect("extend");
+        assert!(
+            t.expires_at() >= before + D::days(5),
+            "moved by the days asked"
+        );
+        assert!(t.expires_at() <= now + D::days(20));
+
+        // Asked for more than fits: it stops at 20 days from now.
+        t.extend(20, now).expect("extend");
+        let end = t.expires_at();
+        assert!(end <= now + D::days(20), "{end}");
+        assert!(end >= now + D::days(19), "reaches the ceiling");
+
+        // At the ceiling there is nothing left to give.
+        assert_eq!(t.extend(1, now), Err(TransferError::AtTheLimit));
+    }
+
+    #[test]
+    fn an_expired_or_unfinished_transfer_cannot_be_extended() {
+        use time::Duration as D;
+        let mut uploading = Transfer::new(Validity::default(), DownloadPolicy::new(0));
+        assert_eq!(
+            uploading.extend(1, OffsetDateTime::now_utc()),
+            Err(TransferError::NotAvailable)
+        );
+        let mut done = Transfer::new(Validity::new(1).expect("v"), DownloadPolicy::new(0));
+        let id = done.add_file("a", 1, 1).expect("file");
+        done.receive_chunk(id, 0).expect("chunk");
+        done.complete().expect("complete");
+        let late = done.expires_at() + D::seconds(1);
+        assert_eq!(done.extend(3, late), Err(TransferError::NotAvailable));
+    }
+
     use super::*;
     use crate::chunk::DEFAULT_CHUNK_SIZE;
 

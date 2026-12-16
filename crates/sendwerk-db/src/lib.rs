@@ -180,8 +180,8 @@ impl Row {
             "closed" => TransferState::Closed,
             other => return Err(DbError::Invalid(format!("unknown state {other}"))),
         };
-        let validity =
-            Validity::new(self.validity_days).map_err(|e| DbError::Invalid(e.to_string()))?;
+        let validity = Validity::from_stored(self.validity_days)
+            .map_err(|e| DbError::Invalid(e.to_string()))?;
 
         let mut files = Vec::with_capacity(self.files.len());
         for file in self.files {
@@ -504,6 +504,29 @@ mod tests {
             loaded.files()[0].missing().is_empty(),
             "every chunk is kept"
         );
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// A transfer that was extended counts more than 20 days from its creation.
+    /// It must still load, or the extension would make it unreadable.
+    #[test]
+    fn an_extended_transfer_loads_again() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut transfer = Transfer::new(Validity::new(15).expect("v"), DownloadPolicy::new(0));
+        let file = transfer.add_file("a.bin", 1, 1).expect("file");
+        transfer.receive_chunk(file, 0).expect("chunk");
+        transfer.complete().expect("complete");
+        let now = transfer.expires_at() - time::Duration::days(1);
+        transfer.extend(20, now).expect("extend");
+        assert!(transfer.validity().days() > 20);
+        let id = transfer.id();
+        store.insert(&transfer).expect("insert");
+        drop(store);
+
+        let store = Store::open(&path).expect("reopen");
+        let again = store.get(id).expect("get").expect("row");
+        assert_eq!(again.validity().days(), transfer.validity().days());
         std::fs::remove_file(&path).ok();
     }
 
