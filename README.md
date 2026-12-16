@@ -47,8 +47,8 @@
 <p align="center">
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/sebastianhochreiter/sendwerk"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/sebastianhochreiter/sendwerk/badge"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
-  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-108-127a52?style=flat-square">
-  <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-74%20in%207%20flows-127a52?style=flat-square">
+  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-186-127a52?style=flat-square">
+  <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-120%20in%209%20flows-127a52?style=flat-square">
 </p>
 
 # Sendwerk
@@ -400,10 +400,10 @@ issue.
 
 ## Numbers, with their method
 
-- binary 10.6 MB, statically linked against musl (`ls -l` on the release build)
+- binary 4.68 MB, statically linked against musl (`stat -c %s` on the release build)
 - idle 4.7 MB RSS (`ps -o rss` on the test instance, 2026-12-12)
 - 100 parallel downloads of a 20 MB file peak at 18 MB, 40 peak at 16 MB
-- 73 tests, `cargo test --target x86_64-unknown-linux-musl`
+- 186 tests, `cargo test --target x86_64-unknown-linux-musl`
 - around 5,400 lines of Rust without the test modules
 - builds and tests with Rust 1.89.0 and 1.100.1, target `x86_64-unknown-linux-musl`
 
