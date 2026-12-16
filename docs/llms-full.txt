@@ -51,7 +51,7 @@ No adjectives, only numbers and decisions that sit in the code.
    MariaDB. One systemd unit, one data directory, one binary. An update means:
    replace the file, restart the service, two seconds.
 3. Auditable. Code you can read. About 12,000 lines of Rust including tests, split into domain,
-   storage, database and HTTP. Plus 186 unit tests, a SECURITY.md, Dependabot and CI.
+   storage, database and HTTP. Plus 188 unit tests, a SECURITY.md, Dependabot and CI.
    If you want to, you read all of it in one evening.
 
 ## The honest comparison
@@ -111,12 +111,12 @@ economy.
 Sendwerk runs on a test instance but is not version 1.0 yet. What is listed here
 is tested, not planned.
 
-Done: upload with resume, streamed download, ZIP, mail with link, accounts with
-Argon2id, my transfers, administration with quotas and blocks, S3 or disk,
-cleanup job, German and English, 186 unit tests.
+Done: upload with resume, streamed download, ZIP, mail with link, end-to-end
+encryption in the browser (on by default), accounts with Argon2id, my transfers,
+administration with quotas and blocks, S3 or disk, cleanup job, German and
+English, 188 unit tests.
 
-Next: SAML for universities, encryption in the browser, vouchers for
-guest uploads, public release of the source.
+Next: SAML for universities, vouchers for guest uploads, public release of the source.
 
 Later: multi tenancy, load tests beyond 10 GB per file, packages for Debian and
 containers.
@@ -130,7 +130,7 @@ passed on. Double opt-in, the consent wording is stored with the address.
 ## Common questions
 
 **Why not simply FileSender?** FileSender is a good project and does more than
-Sendwerk today, SAML and client side encryption for example. But it is a PHP
+Sendwerk today, SAML for example. But it is a PHP
 stack: web server, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Anyone running that
 maintains five moving parts. Sendwerk is one binary. If you need SAML and have
 someone who likes PHP, FileSender is the more mature choice. If you want a

@@ -1980,6 +1980,16 @@ async fn an_encrypted_transfer_is_opaque_to_the_server() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
+    let (status, body) = send(
+        &app,
+        post_json(
+            "/rest/transfer",
+            json!({ "encrypted": true, "code_email": "a@example.org" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
     let (status, transfer) = send(
         &app,
         post_json("/rest/transfer", json!({ "encrypted": true })),

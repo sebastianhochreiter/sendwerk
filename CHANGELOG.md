@@ -3,6 +3,22 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.8.0 (2026-12-16)
+
+### Added
+
+- End-to-end encryption in the browser, on by default. AES-256-GCM per 4 MB
+  chunk and for the file names, random 256-bit key that lives only in the part
+  of the link after `#`. Every chunk's authenticated data binds transfer id,
+  file id, position and total count, and names bind transfer id and position.
+  On the download page the browser decrypts names and streams the plaintext, and
+  writes files above 1 GiB straight to disk where `showSaveFilePicker` exists.
+  The server stores ciphertext only. Encrypted transfers cannot be mailed, use
+  the code mail, be previewed, scanned, zipped or given a QR code. Untick the
+  box for those. Added `tests/e2e/e2eeflow.js`.
+- The resume key stays in `sessionStorage` for the tab, never in `localStorage`;
+  without the key in the tab an encrypted upload is not resumed.
+
 ## 0.7.0 (2026-12-16)
 
 ### Added

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sendwerk",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "summary": "Self hosted file transfer with resumable chunked uploads.",
     "description": "Everything the web interface does goes through these endpoints. A chunk is the only unit that is uploaded, so a dropped connection resumes at the last chunk that was acknowledged and not at the start. Authenticate with the session cookie from /login, or with the access code in the X-Access-Code header.",
     "license": { "name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later" }
@@ -24,6 +24,7 @@
           "description": { "type": "string", "maxLength": 400, "description": "One line the sender writes for the recipient." },
           "code_email": { "type": "string", "format": "email", "description": "Single recipient address. Instead of mailing the link, the instance mails an 8-digit one-time code (valid 15 minutes, one use, 5 attempts) to this address. The recipient enters address and code at /code; no link is mailed. Cannot be combined with recipients or password." },
           "reference": { "type": "string", "maxLength": 80, "description": "Neutral reference in the code mail, for example a claim number. Only used together with code_email." },
+          "encrypted": { "type": "boolean", "default": false, "description": "The browser encrypts the files with AES-256-GCM and the key stays in the link's # fragment; the server stores ciphertext only. Cannot be combined with recipients or code_email." },
           "lang": { "type": "string", "enum": ["de", "en"] }
         }
       },

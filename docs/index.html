@@ -24,7 +24,7 @@
 <meta name="twitter:title" content="Sendwerk · File transfer you run yourself, one binary, no PHP">
 <meta name="twitter:description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
 <meta name="twitter:image" content="https://sendwerk.eu/og.png">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sendwerk","applicationCategory":"FileTransferApplication","applicationSubCategory":"Self hosted file transfer","operatingSystem":"Linux","softwareVersion":"0.7.0","programmingLanguage":"Rust","license":"https://www.gnu.org/licenses/agpl-3.0.html","isAccessibleForFree":true,"codeRepository":"https://github.com/sebastianhochreiter/sendwerk","url":"https://sendwerk.eu/","image":"https://sendwerk.eu/og.png","author":{"@type":"Person","name":"Sebastian K. Hochreiter"},"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"description":"Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else."}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sendwerk","applicationCategory":"FileTransferApplication","applicationSubCategory":"Self hosted file transfer","operatingSystem":"Linux","softwareVersion":"0.8.0","programmingLanguage":"Rust","license":"https://www.gnu.org/licenses/agpl-3.0.html","isAccessibleForFree":true,"codeRepository":"https://github.com/sebastianhochreiter/sendwerk","url":"https://sendwerk.eu/","image":"https://sendwerk.eu/og.png","author":{"@type":"Person","name":"Sebastian K. Hochreiter"},"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"description":"Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else."}</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4a3a'/%3E%3Cpath d='M9 11h14l-5 5 5 5H9z' fill='white'/%3E%3C/svg%3E">
 <style>
   :root{
@@ -347,7 +347,7 @@
       <div class="gcard">
         <p class="num">03 · Auditable</p>
         <h3>Code you can read</h3>
-        <p>About 12,000 lines of Rust including tests, split into domain, storage, database and HTTP. Plus 186 unit tests and 120 checks in nine end-to-end runs, a browser upload flow runs in CI, a SECURITY.md, Dependabot and CI. If you want to, you read all of it in one evening.</p>
+        <p>About 12,000 lines of Rust including tests, split into domain, storage, database and HTTP. Plus 188 unit tests and 120 checks in nine end-to-end runs, browser flows run in CI, a SECURITY.md, Dependabot and CI. If you want to, you read all of it in one evening.</p>
       </div>
     </div>
   </div>
@@ -381,7 +381,7 @@
         </tbody>
       </table>
     </div>
-    <p class="note">No marketing: FileSender can do more than Sendwerk, SAML and client side encryption for example. Nextcloud can do far more, because it is a whole platform. The difference is the operation: one binary against a stack.</p>
+    <p class="note">No marketing: FileSender can do more than Sendwerk, SAML for example. Nextcloud can do far more, because it is a whole platform. The difference is the operation: one binary against a stack.</p>
   </div>
 </section>
 
@@ -425,8 +425,8 @@
     <h2>Honest state</h2>
     <p class="sub">Sendwerk runs on a test instance but is not version 1.0 yet. What is listed here is tested, not planned.</p>
     <div class="panel">
-      <div class="row"><span class="tag done">done</span><p style="margin:0">Upload with resume, streamed download, ZIP, mail with link, accounts with Argon2id, My transfers, administration with quotas and blocks, S3 or disk, cleanup job, German and English, password on a link, gallery, virus scan, branding, webhook, OIDC, access code by mail, QR code, 186 tests.</p></div>
-      <div class="row"><span class="tag next">next</span><p style="margin:0">SAML for universities, encryption in the browser, vouchers for guest uploads.</p></div>
+      <div class="row"><span class="tag done">done</span><p style="margin:0">Upload with resume, streamed download, ZIP, mail with link, accounts with Argon2id, My transfers, administration with quotas and blocks, S3 or disk, cleanup job, German and English, password on a link, gallery, virus scan, branding, webhook, OIDC, access code by mail, QR code, browser encryption by default, 188 tests.</p></div>
+      <div class="row"><span class="tag next">next</span><p style="margin:0">SAML for universities, vouchers for guest uploads.</p></div>
       <div class="row"><span class="tag next">later</span><p style="margin:0">Multi tenancy, load tests beyond 10 GB per file, packages for Debian and containers.</p></div>
     </div>
   </div>
@@ -457,7 +457,7 @@
     <h2>Common questions</h2>
     <details>
       <summary>Why not simply FileSender?</summary>
-      <p>FileSender is a good project and does more than Sendwerk today, SAML and client side encryption for example. But it is a PHP stack: web server, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Anyone running that maintains five moving parts. Sendwerk is one binary. If you need SAML and have someone who likes PHP, FileSender is the more mature choice. If you want a service that takes five minutes to install and one evening to read, it is Sendwerk.</p>
+      <p>FileSender is a good project and does more than Sendwerk today, SAML for example. But it is a PHP stack: web server, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Anyone running that maintains five moving parts. Sendwerk is one binary. If you need SAML and have someone who likes PHP, FileSender is the more mature choice. If you want a service that takes five minutes to install and one evening to read, it is Sendwerk.</p>
     </details>
     <details>
       <summary>Why not Nextcloud?</summary>

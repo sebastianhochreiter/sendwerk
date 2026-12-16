@@ -39,7 +39,7 @@ const server = spawn(bin, [], {
   const browser = await chromium.launch();
   const sender = await browser.newPage();
   await sender.goto(base + "/?lang=en");
-  await sender.check("#e2ee");
+  report("encryption is on by default", await sender.isChecked("#e2ee"));
   report("the recipients field is off while encrypting", await sender.isDisabled("#recipients"));
   await sender.setInputFiles("#file", file);
   await sender.click("#go");

@@ -564,8 +564,15 @@ async fn transfer_page(
     };
 
     if transfer.is_encrypted() {
-        let page =
-            ui::encrypted_download_page(&copy, copy.download_title, &lead, &files, &meta, notice);
+        let page = ui::encrypted_download_page(
+            &copy,
+            copy.download_title,
+            &lead,
+            &files,
+            &meta,
+            notice,
+            id.as_ref(),
+        );
         return with_lang_cookie(html(page), &lang, &headers);
     }
     let page = ui::download_page(
@@ -2288,10 +2295,21 @@ async fn create_transfer(
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
     let mut transfer = Transfer::new(validity, policy);
     if body.encrypted {
-        // A mail would carry a link without the key, which cannot open anything.
+        // A mail would carry a link without the key, which cannot open anything;
+        // the same holds for a one-time code: the key never reaches the server.
         if !body.recipients.is_empty() {
             return Err(ApiError::BadRequest(
                 "an encrypted transfer is not mailed: the key lives only in the link you share",
+            ));
+        }
+        if body
+            .code_email
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            return Err(ApiError::BadRequest(
+                "an encrypted transfer cannot use a code mail: the key lives only in the link",
             ));
         }
         transfer.set_encrypted(true);
