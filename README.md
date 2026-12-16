@@ -47,7 +47,7 @@
 <p align="center">
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/sebastianhochreiter/sendwerk"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/sebastianhochreiter/sendwerk/badge"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
-  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-186-127a52?style=flat-square">
+  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-188-127a52?style=flat-square">
   <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-120%20in%209%20flows-127a52?style=flat-square">
 </p>
 
@@ -81,6 +81,8 @@ Working today, on a test instance, not version 1.0:
 
 - upload in chunks with resume after a broken connection, streamed download,
   ZIP of a whole transfer
+- end-to-end encryption in the browser, on by default: AES-256-GCM per chunk,
+  the key lives only in the link's `#` fragment, the server stores ciphertext
 - accounts (Argon2id), sessions, `/my` panel, `/admin` with quotas per account,
   blocking and an event log
 - link by mail, per recipient, in the language the sender used, through your own
@@ -129,7 +131,7 @@ Single sign on:
 Not there yet, and not pretending to be:
 
 - SAML. The button answers 501 with an explanation.
-- client side encryption, guest vouchers, multi tenancy, deduplication
+- guest vouchers, multi tenancy, deduplication
 - packages beyond the container image and the one-line installer
 
 ## Asking for files
@@ -391,9 +393,26 @@ counted when it starts, so resuming with a `Range` request counts again; and a
 chunk that is read for a download is held in memory whole, bounded by
 `SENDWERK_READ_SLOTS`.
 
-What this does not give you: encryption at rest, client side encryption, or
-protection against an operator who reads the disk. If that is the requirement,
-say so before deploying.
+End-to-end encryption in the browser is on by default: the box "Encrypt in the
+browser" is ticked, and the browser encrypts every chunk and the file names with
+AES-256-GCM under a random 256-bit key before they leave it. A fresh 96-bit IV
+per chunk, the transfer id, file id, chunk position and total chunk count in the
+authenticated data, so the server cannot reorder, truncate or swap chunks
+unnoticed. The key is in the part of the link after `#`, which no server
+receives, so even an operator who reads the disk sees only ciphertext. The meta
+the server needs stays visible: sizes, times, number of files and downloads.
+
+The price is stated, not hidden: an encrypted transfer is not mailed (the mail
+would lack the key), cannot use the mailed access code, is not virus scanned
+(ciphertext cannot be), has no preview, QR code or ZIP, and is lost for good if
+the link is lost. Untick the box for those; then the server sees the files.
+Whoever has the full link can open it, so share it over a channel you trust.
+Over REST the flag is `encrypted: true`; there the default stays false so
+existing integrations keep working.
+
+What this does not give you: encryption at rest for ordinary transfers, or
+protection against an operator who reads the disk when a transfer is not
+encrypted. If that is the requirement, say so before deploying.
 
 Report a vulnerability privately, see `SECURITY.md`. Please do not open a public
 issue.
@@ -403,7 +422,7 @@ issue.
 - binary 4.68 MB, statically linked against musl (`stat -c %s` on the release build)
 - idle 4.7 MB RSS (`ps -o rss` on the test instance, 2026-12-12)
 - 100 parallel downloads of a 20 MB file peak at 18 MB, 40 peak at 16 MB
-- 186 tests, `cargo test --target x86_64-unknown-linux-musl`
+- 188 tests, `cargo test --target x86_64-unknown-linux-musl`
 - around 5,400 lines of Rust without the test modules
 - builds and tests with Rust 1.89.0 and 1.100.1, target `x86_64-unknown-linux-musl`
 

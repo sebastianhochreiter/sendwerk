@@ -1962,3 +1962,91 @@ async fn the_link_of_a_transfer_is_a_qr_code() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     tokio::fs::remove_dir_all(&root).await.ok();
 }
+
+/// What the server does with a transfer whose files the browser encrypted: it
+/// holds ciphertext under opaque names and refuses what needs plaintext.
+#[tokio::test]
+async fn an_encrypted_transfer_is_opaque_to_the_server() {
+    let (app, root) = app().await;
+
+    // A mail would carry a link without the key.
+    let (status, body) = send(
+        &app,
+        post_json(
+            "/rest/transfer",
+            json!({ "encrypted": true, "recipients": ["a@example.org"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = send(
+        &app,
+        post_json(
+            "/rest/transfer",
+            json!({ "encrypted": true, "code_email": "a@example.org" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "encrypted": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = transfer["id"].as_str().expect("id").to_string();
+
+    // A plain name with a folder is not an opaque name; base64url is.
+    let add = |name: &str| {
+        post_json(
+            &format!("/rest/transfer/{id}/file"),
+            json!({ "name": name, "size": 38, "chunk_size": 38 }),
+        )
+    };
+    let (status, _) = send(&app, add("ordner/vertrag.pdf")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "plain names are refused");
+    let long = "A".repeat(400);
+    let (status, file) = send(&app, add(&long)).await;
+    assert_eq!(status, StatusCode::OK, "{file}");
+    let file_id = file["file_id"].as_str().expect("file").to_string();
+
+    send(
+        &app,
+        put_bytes(
+            &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+            &[7u8; 38],
+        ),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Nothing that needs plaintext is offered.
+    for uri in [
+        format!("/t/{id}/zip"),
+        format!("/t/{id}/view/{file_id}"),
+        format!("/t/{id}/qr.svg"),
+    ] {
+        let (status, _, _) = raw(&app, get(&uri)).await;
+        assert!(
+            status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+            "{uri} answered {status}"
+        );
+    }
+    // The page asks the browser to decrypt instead of offering a link.
+    let (status, _, page) = raw_text(&app, get(&format!("/t/{id}/"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("class=\"ghost dec\""), "{page}");
+    assert!(!page.contains("/zip"), "no archive link");
+    // The bytes themselves download as they are.
+    let (status, _, bytes) = raw(&app, get(&format!("/download/{id}/{file_id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, vec![7u8; 38]);
+    tokio::fs::remove_dir_all(&root).await.ok();
+}

@@ -65,6 +65,7 @@ run "Zugangscode per Mail" python3 "$HERE/codeflow.py" "$BIN"
 run "OIDC mit echtem RSA und PKCE" python3 "$HERE/oidcflow.py" "$BIN"
 if command -v node >/dev/null 2>&1; then
   run "Upload im Browser" node "$HERE/uploadflow.js" "$BIN"
+  run "Verschluesselung im Browser" node "$HERE/e2eeflow.js" "$BIN"
 fi
 run "Webhook und OpenAPI" python3 "$HERE/hookflow.py" "$BIN"
 

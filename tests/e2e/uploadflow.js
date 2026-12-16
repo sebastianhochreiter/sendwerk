@@ -38,6 +38,8 @@ const server = spawn(bin, [], {
   const browser = await chromium.launch();
   const page = await browser.newPage();
   await page.goto(base + "/?lang=en");
+  // Encryption is on by default; this flow covers the plain path and its QR code.
+  if (await page.isChecked("#e2ee")) await page.uncheck("#e2ee");
 
   // Die ersten zwei Chunk-Uploads scheitern am Netz, einer mit 503.
   let puts = 0, failed = 0;

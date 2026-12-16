@@ -513,6 +513,7 @@ async fn transfer_page(
             ui::DownloadFile {
                 name: file.name().to_string(),
                 size_label: human_size(file.size()),
+                bytes: file.size(),
                 href: format!("{}/download/{id}/{}", prefix_of(&headers), file.id()),
                 view_href: showable
                     .then(|| format!("{}/t/{id}/view/{}", prefix_of(&headers), file.id())),
@@ -562,6 +563,19 @@ async fn transfer_page(
         None
     };
 
+    if transfer.is_encrypted() {
+        let id_text = id.to_string();
+        let page = ui::encrypted_download_page(
+            &copy,
+            copy.download_title,
+            &lead,
+            &files,
+            &meta,
+            notice,
+            &id_text,
+        );
+        return with_lang_cookie(html(page), &lang, &headers);
+    }
     let page = ui::download_page(
         &copy,
         copy.download_title,
@@ -1542,8 +1556,11 @@ async fn qr_svg(
     Path(id): Path<TransferId>,
     headers: HeaderMap,
 ) -> Response {
-    if !matches!(state.transfers.get(id), Ok(Some(_))) {
-        return StatusCode::NOT_FOUND.into_response();
+    // The key sits in the part of the link after `#`, which a server never
+    // sees. A code made here would open a link that cannot decrypt anything.
+    match state.transfers.get(id) {
+        Ok(Some(transfer)) if !transfer.is_encrypted() => {}
+        _ => return StatusCode::NOT_FOUND.into_response(),
     }
     let base = if state.base_url.is_empty() {
         let host = headers
@@ -2189,6 +2206,10 @@ struct CreateTransfer {
     code_email: Option<String>,
     /// Optional neutral reference in the code mail, for example a claim number.
     reference: Option<String>,
+    /// The browser encrypts every file and the key stays in the link's `#`
+    /// part. The server then holds ciphertext only.
+    #[serde(default)]
+    encrypted: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -2274,6 +2295,26 @@ async fn create_transfer(
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
     let mut transfer = Transfer::new(validity, policy);
+    if body.encrypted {
+        // A mail would carry a link without the key, which cannot open anything;
+        // the same holds for a one-time code: the key never reaches the server.
+        if !body.recipients.is_empty() {
+            return Err(ApiError::BadRequest(
+                "an encrypted transfer is not mailed: the key lives only in the link you share",
+            ));
+        }
+        if body
+            .code_email
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            return Err(ApiError::BadRequest(
+                "an encrypted transfer cannot use a code mail: the key lives only in the link",
+            ));
+        }
+        transfer.set_encrypted(true);
+    }
     transfer.set_recipients(body.recipients)?;
     transfer.set_description(body.description.clone());
     if let Some(lang) = body.lang.as_deref() {
@@ -2445,7 +2486,13 @@ async fn add_file(
 
     // Ein Name aus dem Browser ist eine Behauptung. Ein Ordner darf mitkommen
     // ("urlaub/strand.jpg"), ein Pfad nach oben nicht.
-    let name = sanitise_file_name(&body.name)?;
+    // The name of an encrypted file is ciphertext in base64url, longer than a
+    // plain one and without any folder structure.
+    let name = if transfer.is_encrypted() {
+        sanitise_opaque_name(&body.name)?
+    } else {
+        sanitise_file_name(&body.name)?
+    };
     let mut file_id = None;
     let transfer = state.transfers.modify(id, &mut |t| {
         file_id = Some(t.add_file(name.clone(), body.size, chunk_size)?);
@@ -2458,6 +2505,21 @@ async fn add_file(
         chunk_size,
         chunks: file.grid().chunk_count(),
     }))
+}
+
+/// The stored name of a file in an encrypted transfer: base64url text only.
+fn sanitise_opaque_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    let usable = !name.is_empty()
+        && name.len() <= 1024
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if usable {
+        Ok(name.to_string())
+    } else {
+        Err(ApiError::BadRequest("the file name is not usable"))
+    }
 }
 
 /// Most chunks one file may be cut into (500 GB at the default chunk size).
@@ -2540,7 +2602,10 @@ async fn complete(
         Ok(()) => {
             // Vor dem Link wird geprueft, nicht danach: was schon als krank
             // bekannt ist, geht nicht raus.
-            if let Some(scanner) = state.scanner.clone() {
+            // Ciphertext cannot be scanned: for an encrypted transfer the scan is
+            // skipped, which is the price of the server never seeing the files.
+            let scanner = state.scanner.clone().filter(|_| !checked.is_encrypted());
+            if let Some(scanner) = scanner {
                 match scan::scan_transfer(&scanner, &state.store, &checked).await {
                     Ok(scan::Verdict::Clean) => {}
                     Ok(scan::Verdict::Infected(what)) => {
@@ -2773,7 +2838,7 @@ async fn view_file(
     // offered: "one download" would otherwise mean one download and any number
     // of looks at the full file.
     match state.transfers.get(id) {
-        Ok(Some(transfer)) if transfer.policy().max_downloads() > 0 => {
+        Ok(Some(transfer)) if transfer.policy().max_downloads() > 0 || transfer.is_encrypted() => {
             return error_for(ApiError::Forbidden, &copy, &headers);
         }
         _ => {}
@@ -3138,6 +3203,11 @@ async fn zip_inner(
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         if !share_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
+        }
+        // An archive of ciphertext opens nothing. Each file is decrypted in the
+        // browser, one by one.
+        if transfer.is_encrypted() {
+            return Err(ApiError::Forbidden);
         }
         let now = OffsetDateTime::now_utc();
         if transfer.state() == TransferState::Expired || transfer.expire_if_due(now) {
