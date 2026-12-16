@@ -267,3 +267,30 @@ import, with a checked backup before it.
 - [ ] a 1 GB transfer uploaded and downloaded, ZIP opened once
 - [ ] restore from the backup tried once
 - [ ] disk space and the sweep interval known, `/status` reachable
+
+
+## Automatic updates
+
+`deploy/sendwerk-update.sh` pulls the newest GitHub release, verifies the
+published `.sha256`, installs the binary, restarts the service and puts the
+previous binary back when `/status` does not answer `"status":"ok"` within ten
+seconds. The release job publishes assets on every tag, so no configuration
+change is needed on the host.
+
+Install it once (the defaults target `/opt/sendwerk/sendwerk`, unit `sendwerk`
+and `http://127.0.0.1:8093/status`; override with `Environment=` lines for a
+second instance):
+
+```bash
+sudo install -m 755 deploy/sendwerk-update.sh /usr/local/sbin/sendwerk-update.sh
+sudo install -m 644 deploy/sendwerk-update.service /etc/systemd/system/
+sudo install -m 644 deploy/sendwerk-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sendwerk-update.timer
+sudo systemctl start sendwerk-update.service   # one run now
+journalctl -u sendwerk-update.service -n 20
+```
+
+The timer runs daily at 05:30 with up to fifteen minutes of jitter, and five
+minutes after boot. The previous binary stays as `sendwerk.prev` beside the
+running one.

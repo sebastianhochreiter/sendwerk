@@ -1,0 +1,8 @@
+[Unit]
+Description=Update Sendwerk to the newest GitHub release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sendwerk-update.sh
