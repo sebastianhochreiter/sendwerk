@@ -571,7 +571,7 @@ async fn transfer_page(
             &files,
             &meta,
             notice,
-            id.as_ref(),
+            &id.to_string(),
         );
         return with_lang_cookie(html(page), &lang, &headers);
     }
