@@ -13,7 +13,13 @@ BIN="${SENDWERK_BIN:-/opt/sendwerk/sendwerk}"
 SERVICE="${SENDWERK_SERVICE:-sendwerk}"
 HEALTH_URL="${SENDWERK_HEALTH_URL:-http://127.0.0.1:8093/status}"
 REPO="${SENDWERK_REPO:-sebastianhochreiter/sendwerk}"
-ASSET="${SENDWERK_ASSET:-sendwerk-x86_64-unknown-linux-musl}"
+case "${SENDWERK_ARCH:-$(uname -m)}" in
+  x86_64|amd64) DEFAULT_ASSET="sendwerk-x86_64-unknown-linux-musl" ;;
+  aarch64|arm64) DEFAULT_ASSET="sendwerk-aarch64-unknown-linux-musl" ;;
+  *) DEFAULT_ASSET="" ;;
+esac
+ASSET="${SENDWERK_ASSET:-$DEFAULT_ASSET}"
+[ -n "$ASSET" ] || { echo "unsupported architecture $(uname -m); set SENDWERK_ASSET" >&2; exit 1; }
 LOCK="${SENDWERK_UPDATE_LOCK:-/run/lock/sendwerk-update.lock}"
 
 log() { logger -t sendwerk-update -- "$*" 2>/dev/null || true; echo "$*"; }

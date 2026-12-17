@@ -11,6 +11,7 @@ pub mod digest;
 pub mod ids;
 pub mod request;
 pub mod transfer;
+pub mod voucher;
 
 pub use chunk::{ChunkError, ChunkGrid};
 pub use digest::sha256_hex;
@@ -20,4 +21,7 @@ pub use transfer::{
     CODE_LENGTH, CODE_MAX_ATTEMPTS, CODE_TTL_SECONDS, DEFAULT_DAYS_VALID, DownloadPolicy,
     FileEntry, MAX_DAYS_VALID, MAX_REFERENCE_CHARS, Transfer, TransferError, TransferState,
     Validity, ValidityError,
+};
+pub use voucher::{
+    MAX_VOUCHER_DAYS, MAX_VOUCHER_LABEL_CHARS, MAX_VOUCHER_USES, Voucher, VoucherError,
 };

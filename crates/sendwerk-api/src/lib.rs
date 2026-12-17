@@ -25,7 +25,7 @@ use sendwerk_core::{
     ChunkError, DownloadPolicy, FileId, Transfer, TransferError, TransferId, TransferState,
     Validity, ValidityError,
 };
-use sendwerk_db::{DbError, ModifyError, Store, TransferRepository, User};
+use sendwerk_db::{DbError, ModifyError, Store, TransferRepository, User, VoucherRepository};
 use sendwerk_storage::{ChunkStore, FileSystemChunked, S3Chunked, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -43,6 +43,7 @@ mod requests;
 mod scan;
 mod sweep;
 mod ui;
+mod vouchers;
 mod zip;
 
 #[derive(Clone)]
@@ -294,7 +295,9 @@ async fn require_access(State(state): State<AppState>, request: Request, next: N
         .uri()
         .query()
         .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")));
-    if state.is_authorized(request.headers(), from_query) {
+    if state.is_authorized(request.headers(), from_query)
+        || vouchers::access_allowed(&state, request.headers())
+    {
         return next.run(request).await;
     }
     // A wrong code in the query string is a guess like any other, so it counts
@@ -356,7 +359,7 @@ fn with_lang_cookie(mut response: Response, lang: &str, headers: &HeaderMap) -> 
         && let Ok(value) =
             format!("sendwerk_lang={lang}; Path=/; SameSite=Lax; Max-Age=31536000").parse()
     {
-        response.headers_mut().insert(header::SET_COOKIE, value);
+        response.headers_mut().append(header::SET_COOKIE, value);
     }
     response
 }
@@ -368,6 +371,17 @@ async fn index(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
+
+    let current = auth::current_user(&state.db, &headers).await;
+    // A voucher link is its own invitation, so a guest does not need the
+    // instance access code to use it. The voucher route is still checked in
+    // create_transfer and in the write middleware.
+    if current.is_none()
+        && let Some(voucher) = vouchers::active_from_headers(&state, &headers)
+    {
+        let page = vouchers::upload_page(&voucher, &copy);
+        return with_lang_cookie(Html(page).into_response(), &lang, &headers);
+    }
 
     let provided = query.get("code").map(String::as_str);
     if !state.is_authorized(&headers, provided) {
@@ -384,8 +398,7 @@ async fn index(
             &access_cookie(&state, code, auth::is_https(&headers)),
         );
     }
-
-    if state.auth_required && auth::current_user(&state.db, &headers).await.is_none() {
+    if state.auth_required && current.is_none() {
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
     }
 
@@ -1470,8 +1483,33 @@ async fn my_page(
     };
 
     let rows = my_rows(&state, &user, &lang);
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let base = if state.base_url.is_empty() {
+        String::new()
+    } else {
+        state.base_url.clone()
+    };
+    let vouchers = state
+        .db
+        .vouchers_owned(&user.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|voucher| ui::MyVoucher {
+            id: voucher.id.clone(),
+            label: voucher.label.clone(),
+            link: voucher.link(&base),
+            expires: OffsetDateTime::from_unix_timestamp(voucher.expires_at)
+                .ok()
+                .and_then(|value| value.format(&DATE_FORMAT).ok())
+                .unwrap_or_default(),
+            uses: voucher.uses,
+            max_uses: voucher.max_uses,
+            active: voucher.active_at(now),
+            revoked: voucher.closed,
+        })
+        .collect::<Vec<_>>();
     let flash = query.get("ok").map(String::as_str);
-    html(ui::my_page(&copy, &rows, &prefix, flash))
+    html(ui::my_page(&copy, &rows, &vouchers, &prefix, flash))
 }
 
 async fn my_resend(
@@ -1919,6 +1957,9 @@ pub fn router(state: AppState) -> Router {
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))
         .route("/my/{id}/extend", post(my_extend))
+        .route("/vouchers", post(vouchers::create))
+        .route("/vouchers/{id}/revoke", post(vouchers::revoke))
+        .route("/v/{token}", get(vouchers::open))
         .route("/t/{id}/qr.svg", get(qr_svg))
         .route("/admin", get(admin_page))
         .route("/admin/users/{id}/toggle", post(admin_toggle))
@@ -2278,10 +2319,25 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
 async fn create_transfer(
     State(state): State<AppState>,
     user: auth::CurrentUser,
+    headers: HeaderMap,
     Json(body): Json<CreateTransfer>,
 ) -> Result<Json<TransferView>, ApiError> {
-    if state.auth_required && user.0.is_none() {
-        return Err(ApiError::Unauthorized);
+    let presented = if user.0.is_none() {
+        vouchers::presented_from_headers(&state, &headers)
+    } else {
+        None
+    };
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let voucher = presented
+        .as_ref()
+        .filter(|voucher| voucher.active_at(now))
+        .cloned();
+    if state.auth_required && user.0.is_none() && voucher.is_none() {
+        return Err(if presented.is_some() {
+            ApiError::Forbidden
+        } else {
+            ApiError::Unauthorized
+        });
     }
     let validity = match body.validity_days {
         Some(days) => match u8::try_from(days) {
@@ -2323,6 +2379,8 @@ async fn create_transfer(
 
     if let Some(user) = &user.0 {
         transfer.set_owner(user.id.clone());
+    } else if let Some(voucher) = &voucher {
+        transfer.set_owner(voucher.issuer.clone());
     }
     if let Some(password) = body
         .password
@@ -2360,14 +2418,29 @@ async fn create_transfer(
     }
 
     state.transfers.insert(&transfer)?;
+    let transfer_id = transfer.id().to_string();
+    if let Some(voucher) = &voucher
+        && let Err(error) = vouchers::consume(&state, &voucher.token, &transfer_id)
+    {
+        let _ = state.transfers.delete(transfer.id());
+        return Err(error);
+    }
     let actor = user
         .0
         .as_ref()
         .map(|u| u.email.clone())
+        .or_else(|| {
+            voucher
+                .as_ref()
+                .map(|voucher| format!("guest:{}", voucher.id))
+        })
         .unwrap_or_else(|| "anonymous".into());
     let _ = state
         .db
-        .record_event("transfer.created", &actor, transfer.id().as_ref());
+        .record_event("transfer.created", &actor, &transfer_id);
+    if let Some(voucher) = &voucher {
+        let _ = state.db.record_event("voucher.used", &actor, &voucher.id);
+    }
     hook::send(
         "transfer.created",
         serde_json::json!({

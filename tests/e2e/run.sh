@@ -96,6 +96,34 @@ for pair in "8941:pwflow.py:Passwort, Vorschau, Download-Limit" \
   wait "$PID" 2>/dev/null || true
 done
 
+# Der Gast-Gutschein braucht die Anmeldepflicht, damit ein Transfer ohne
+# Gutschein wirklich abgelehnt wird, und einen bekannten Zugangscode fuer den
+# Einladenden. Der Gast selbst kommt nur mit dem Gutschein-Cookie durch.
+total=$((total + 1))
+echo
+echo "== Gast-Gutschein"
+work="/tmp/sendwerk-e2e-8935"
+rm -rf "$work" && mkdir -p "$work"
+SENDWERK_ADDR="127.0.0.1:8935" \
+SENDWERK_STORAGE="$work/chunks" \
+SENDWERK_DB="$work/db.redb" \
+SENDWERK_AUTH_REQUIRED=1 \
+SENDWERK_ACCESS_CODE="voucher-test-code" \
+SENDWERK_BASE_URL="http://127.0.0.1:8935" \
+  "$BIN" >"$work/log" 2>&1 &
+PID=$!
+if wait_ready "http://127.0.0.1:8935"; then
+  python3 "$HERE/voucherflow.py" "http://127.0.0.1:8935" "voucher-test-code" \
+    || { failed=$((failed + 1)); names+=("Gast-Gutschein"); }
+else
+  failed=$((failed + 1))
+  names+=("Gast-Gutschein: Instanz startete nicht")
+  echo "the voucher instance did not come up" >&2
+  tail -5 "$work/log" >&2 || true
+fi
+kill "$PID" 2>/dev/null || true
+wait "$PID" 2>/dev/null || true
+
 echo
 if [ "$failed" -eq 0 ]; then
   echo "$total von $total Durchläufen grün"

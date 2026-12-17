@@ -783,6 +783,27 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 }
 
 pub fn upload_page(copy: &Copy) -> String {
+    upload_page_inner(copy, None)
+}
+
+/// Upload page shown to a guest who arrived through a voucher link. It carries
+/// the voucher notice and no account links, because the guest has no account.
+pub fn voucher_upload_page(copy: &Copy, label: &str, remaining: u16, expires: &str) -> String {
+    let de = copy.lang != "en";
+    let label = label.trim();
+    let mut text = if de {
+        format!("Gastzugang · noch {remaining} Transfer(s), gültig bis {expires}.")
+    } else {
+        format!("Guest access · {remaining} transfer(s) left, valid until {expires}.")
+    };
+    if !label.is_empty() {
+        let prefix = if de { "Für: " } else { "For: " };
+        text = format!("{prefix}{label} · {text}");
+    }
+    upload_page_inner(copy, Some(&text))
+}
+
+fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
     let mut day_options = String::new();
     for days in [1u8, 3, 7, 14, 20] {
         let label = if days == 1 {
@@ -804,9 +825,22 @@ pub fn upload_page(copy: &Copy) -> String {
         limit_options.push_str(&format!(r##"<option value="{limit}">{limit}</option>"##));
     }
 
+    let notice = voucher_notice
+        .map(|text| {
+            format!(
+                r##"<div class="card" style="margin-bottom:16px;border-color:#bfe3d1;background:#f2fbf6"><strong>{}</strong></div>"##,
+                escape(text)
+            )
+        })
+        .unwrap_or_default();
+    let account_row = if voucher_notice.is_some() {
+        String::new()
+    } else {
+        r##"<p style="margin:16px 0 0;text-align:right"><a href="my" style="margin-right:16px">Meine Transfers</a><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>"##.to_string()
+    };
     let body = format!(
         r##"<h1>{title}</h1>
-<p class="lead">{tagline}</p>
+<p class="lead">{tagline}</p>{notice}
 <div class="card" id="resume" hidden style="margin-bottom:16px;border-color:#cfdcff;background:#f4f7ff">
   <p id="resume-text" style="margin:0;font-weight:600"></p>
   <p style="margin:6px 0 0;color:var(--muted);font-size:14px">{resume_hint}</p>
@@ -825,7 +859,7 @@ pub fn upload_page(copy: &Copy) -> String {
   <p class="fsize" style="margin:8px 0 0"><a href="#" id="pickdir">{folder_hint}</a></p>
   <ul class="files" id="files"></ul>
   <p class="fsize" id="summary"></p>
-  <p style="margin:16px 0 0;text-align:right"><a href="my" style="margin-right:16px">Meine Transfers</a><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>
+  {account_row}
   <div class="opts">
     <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
     <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
@@ -859,6 +893,8 @@ pub fn upload_page(copy: &Copy) -> String {
 </div>"##,
         title = copy.title,
         tagline = copy.tagline,
+        notice = notice,
+        account_row = account_row,
         drop_title = copy.drop_title,
         drop_hint = copy.drop_hint,
         folder_hint = copy.folder_hint,
@@ -1590,7 +1626,25 @@ pub struct MyTransfer {
     pub link: String,
 }
 
-pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&str>) -> String {
+/// One guest voucher on the "my transfers" page.
+pub struct MyVoucher {
+    pub id: String,
+    pub label: String,
+    pub link: String,
+    pub expires: String,
+    pub uses: u16,
+    pub max_uses: u16,
+    pub active: bool,
+    pub revoked: bool,
+}
+
+pub fn my_page(
+    copy: &Copy,
+    rows: &[MyTransfer],
+    vouchers: &[MyVoucher],
+    prefix: &str,
+    flash: Option<&str>,
+) -> String {
     let note = flash
         .map(|code| {
             let de = copy.lang != "en";
@@ -1649,6 +1703,34 @@ pub fn my_page(copy: &Copy, rows: &[MyTransfer], prefix: &str, flash: Option<&st
                         "Der Transfer ist abgelaufen oder noch nicht fertig, er lässt sich nicht verlängern."
                     } else {
                         "The transfer has expired or is not finished, it cannot be extended."
+                    }
+                }
+                "voucher_created" => {
+                    if de {
+                        "Der Gastzugang ist angelegt."
+                    } else {
+                        "The guest voucher is created."
+                    }
+                }
+                "voucher_revoked" => {
+                    if de {
+                        "Der Gastzugang ist widerrufen."
+                    } else {
+                        "The guest voucher is revoked."
+                    }
+                }
+                "voucher_denied" => {
+                    if de {
+                        "Diesen Gastzugang dürfen Sie nicht ändern."
+                    } else {
+                        "You cannot change that guest voucher."
+                    }
+                }
+                "bad_voucher" => {
+                    if de {
+                        "Bitte prüfen Sie die Angaben für den Gastzugang."
+                    } else {
+                        "Please check the guest voucher fields."
                     }
                 }
                 "notfound" => {
@@ -1784,7 +1866,136 @@ document.querySelectorAll('.copy').forEach(function (button) {{
         )
     };
 
-    let body = format!("{body}{note}");
+    let de = copy.lang != "en";
+    let mut voucher_items = String::new();
+    for voucher in vouchers {
+        let status = if voucher.revoked {
+            if de { "widerrufen" } else { "revoked" }
+        } else if voucher.active {
+            if de { "aktiv" } else { "active" }
+        } else if de {
+            "abgelaufen"
+        } else {
+            "expired"
+        };
+        let title = if voucher.label.is_empty() {
+            if de { "Gastzugang" } else { "Guest access" }
+        } else {
+            voucher.label.as_str()
+        };
+        let copy_button = if voucher.revoked {
+            String::new()
+        } else {
+            format!(
+                r##" <button class="ghost copy" type="button" data-link="{link}">{copy}</button>"##,
+                link = escape(&voucher.link),
+                copy = if de { "Link kopieren" } else { "Copy link" },
+            )
+        };
+        let revoke = if !voucher.revoked {
+            format!(
+                r##" <form method="post" action="{prefix}/vouchers/{id}/revoke" style="display:inline"><button class="ghost danger" type="submit">{revoke}</button></form>"##,
+                prefix = prefix,
+                id = escape(&voucher.id),
+                revoke = if de { "Widerrufen" } else { "Revoke" },
+            )
+        } else {
+            String::new()
+        };
+        voucher_items.push_str(&format!(
+            r##"<li class="transfer">
+  <div class="tline"><strong>{title}</strong><span class="meta">{status}</span></div>
+  <div class="meta">{uses}/{max} {uses_label} · {expires}</div>
+  <div class="actions">{copy_button}{revoke}</div>
+</li>"##,
+            title = escape(title),
+            status = status,
+            uses = voucher.uses,
+            max = voucher.max_uses,
+            uses_label = if de { "Transfers" } else { "transfers" },
+            expires = escape(&voucher.expires),
+        ));
+    }
+    let empty_vouchers = if de {
+        "Noch keine Gastzugänge angelegt."
+    } else {
+        "No guest vouchers yet."
+    };
+    let mut day_options = String::new();
+    for days in [1u16, 3, 7, 14, 30, 90] {
+        let selected = if days == 7 { " selected" } else { "" };
+        day_options.push_str(&format!(
+            r#"<option value="{days}"{selected}>{days}</option>"#
+        ));
+    }
+    let mut use_options = String::new();
+    for uses in [1u16, 3, 5, 10, 20] {
+        let selected = if uses == 1 { " selected" } else { "" };
+        use_options.push_str(&format!(
+            r#"<option value="{uses}"{selected}>{uses}</option>"#
+        ));
+    }
+    let voucher_section = format!(
+        r##"<div class="card" id="vouchers" style="margin-top:18px">
+<h2 style="margin:0 0 4px;font-size:20px">{title}</h2>
+<p class="meta" style="margin:0 0 8px">{intro}</p>
+<ul class="transfers">{items}{empty}</ul>
+<form method="post" action="{prefix}/vouchers" style="margin-top:18px;display:grid;gap:10px">
+  <div><label class="field" for="voucher-label">{label}</label>
+    <input id="voucher-label" name="label" type="text" maxlength="80" placeholder="{label_ph}"></div>
+  <div class="opts" style="margin-top:0">
+    <div><label class="field" for="voucher-days">{days}</label><select id="voucher-days" name="days">{day_options}</select></div>
+    <div><label class="field" for="voucher-uses">{uses}</label><select id="voucher-uses" name="max_uses">{use_options}</select></div>
+  </div>
+  <button class="primary" type="submit" style="margin-top:0">{create}</button>
+</form>
+<p class="meta" style="margin-bottom:0">{hint}</p>
+</div>"##,
+        title = if de { "Gastzugänge" } else { "Guest vouchers" },
+        intro = if de {
+            "Ein Gastzugang ist ein Link, mit dem jemand ohne Konto einen Transfer senden kann. Der Transfer läuft auf Ihr Konto und zählt auf Ihr Kontingent."
+        } else {
+            "A guest voucher is a link that lets someone send a transfer without an account. The transfer belongs to your account and counts against your quota."
+        },
+        items = voucher_items,
+        empty = if voucher_items.is_empty() {
+            format!(
+                r#"<li class="transfer"><p class="meta" style="margin:0">{empty_vouchers}</p></li>"#
+            )
+        } else {
+            String::new()
+        },
+        prefix = prefix,
+        label = if de { "Bezeichnung" } else { "Label" },
+        label_ph = if de {
+            "z. B. Steuerunterlagen"
+        } else {
+            "e.g. tax documents"
+        },
+        days = if de {
+            "Gültig für Tage"
+        } else {
+            "Valid for days"
+        },
+        uses = if de {
+            "Anzahl Transfers"
+        } else {
+            "Number of transfers"
+        },
+        day_options = day_options,
+        use_options = use_options,
+        create = if de {
+            "Gastzugang anlegen"
+        } else {
+            "Create guest voucher"
+        },
+        hint = if de {
+            "Der Link erscheint danach in der Liste. Widerrufen sperrt ihn sofort."
+        } else {
+            "The link appears in the list below. Revoking blocks it immediately."
+        },
+    );
+    let body = format!("{body}{voucher_section}{note}");
     shell(copy, &body, "")
 }
 

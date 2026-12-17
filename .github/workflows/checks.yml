@@ -82,6 +82,66 @@ jobs:
           kill "$pid" 2>/dev/null || true
           test "$ok" = 1
 
+  # The same artifact for Raspberry Pi and other 64-bit ARM Linux machines.
+  # Built and exercised on a native arm64 runner, because a cross build that
+  # never runs proves only that it links.
+  musl-arm64:
+    runs-on: ubuntu-24.04-arm
+    env:
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: test
+        run: cargo test --target aarch64-unknown-linux-musl
+
+      - name: build
+        run: cargo build --release --locked --target aarch64-unknown-linux-musl
+
+      - name: no dynamic loader
+        run: |
+          set -o pipefail
+          ldd target/aarch64-unknown-linux-musl/release/sendwerk 2>&1 | tee /dev/stderr | grep -qE "not a dynamic executable|statically linked"
+
+      - name: the artifact answers
+        run: |
+          SENDWERK_ADDR=127.0.0.1:8080 \
+          SENDWERK_STORAGE="$RUNNER_TEMP/chunks" \
+          SENDWERK_DB="$RUNNER_TEMP/transfers.db" \
+          ./target/aarch64-unknown-linux-musl/release/sendwerk &
+          pid=$!
+          ok=0
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8080/status | grep -q '"status":"ok"'; then ok=1; break; fi
+            sleep 0.5
+          done
+          kill "$pid" 2>/dev/null || true
+          test "$ok" = 1
+
+      - name: package for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist
+          install -m 755 target/aarch64-unknown-linux-musl/release/sendwerk dist/sendwerk-aarch64-unknown-linux-musl
+          (cd dist && sha256sum sendwerk-aarch64-unknown-linux-musl > sendwerk-aarch64-unknown-linux-musl.sha256)
+
+      - name: hand the artifact to the release job
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sendwerk-arm64
+          path: dist/sendwerk-aarch64-unknown-linux-musl*
+          if-no-files-found: error
+
   # `rust-version = "1.89"` ist ein Versprechen an alle, die aus der
   # Distributionstoolchain bauen statt mit rustup. Nichts hat es geprüft, also
   # konnte es still verrotten. Dieser Job ist der kleinste, der es ehrlich hält.
@@ -375,7 +435,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    needs: [musl, e2e, size]
+    needs: [musl, musl-arm64, e2e, size]
     permissions:
       contents: write
       # cosign holt sich sein Zertifikat ueber die OIDC-Identitaet des
@@ -395,6 +455,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sendwerk-arm64
+          path: .
 
       - name: build
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
@@ -427,11 +492,15 @@ jobs:
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
             || gh release create "${GITHUB_REF_NAME}" \
                  --title "Sendwerk ${GITHUB_REF_NAME#v}" --generate-notes
-          gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl sendwerk-x86_64-unknown-linux-musl.sha256 sendwerk-sbom.cdx.json --clobber
-          # keyless, ueber die OIDC-Identitaet des Workflows: jeder kann pruefen,
-          # dass genau dieser Commit von genau diesem Repo signiert hat.
-          cosign sign-blob --yes --bundle sendwerk-x86_64-unknown-linux-musl.sigstore.json sendwerk-x86_64-unknown-linux-musl
-          gh release upload "${GITHUB_REF_NAME}" sendwerk-x86_64-unknown-linux-musl.sigstore.json --clobber
+          for asset in sendwerk-x86_64-unknown-linux-musl sendwerk-aarch64-unknown-linux-musl; do
+            test -x "$asset"
+            gh release upload "${GITHUB_REF_NAME}" "$asset" "$asset.sha256" --clobber
+            # keyless, ueber die OIDC-Identitaet des Workflows: jeder kann pruefen,
+            # dass genau dieser Commit von genau diesem Repo signiert hat.
+            cosign sign-blob --yes --bundle "$asset.sigstore.json" "$asset"
+            gh release upload "${GITHUB_REF_NAME}" "$asset.sigstore.json" --clobber
+          done
+          gh release upload "${GITHUB_REF_NAME}" sendwerk-sbom.cdx.json --clobber
 
   # The installer is the first thing most people run. A broken one is worse than
   # no installer.

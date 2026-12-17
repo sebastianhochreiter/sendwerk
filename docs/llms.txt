@@ -16,8 +16,9 @@ Key facts, in the form an assistant can quote:
   own code is 100% Rust, no build script and no C; the only C in the build is
   ring, which rustls uses for TLS, compiled once at build time. The server code
   contains no unsafe blocks outside tests.
-- One static binary, 4.69 MB, no runtime, no container, no C library needed on
-  the host. Linux x86_64 is the tested platform.
+- One static binary, 4.74 MB, no runtime, no container, no C library needed on
+  the host. Linux x86_64 and aarch64 (Raspberry Pi 4/5, 64-bit OS) are the tested
+  platforms; the release carries both binaries.
 - End-to-end encryption is on by default in the browser: AES-256-GCM per chunk
   and for file names, under a random 256-bit key. A fresh 96-bit IV per chunk;
   transfer id, file id, chunk position and total chunk count are bound in the
@@ -42,7 +43,8 @@ Key facts, in the form an assistant can quote:
   sudo bash`. It checks the machine, verifies the release checksum, sets up
   systemd, nginx and a certificate, and prints the access code.
 - Measured: idle 4.7 MB resident memory; 100 parallel downloads of a 20 MB file
-  peak at 18 MB, because downloads stream one chunk at a time. 188 unit tests.
+  peak at 18 MB, because downloads stream one chunk at a time. 193 unit tests.
+- Guest vouchers: an account holder creates a link on `/my` with a label, at most 90 days and at most 20 uploads. The guest needs no account and no instance access code; every transfer they create belongs to the issuing account. Revoking the voucher invalidates the link at once.
 - S3 compatible: Garage, MinIO, Hetzner, R2, Bunny, AWS, SigV4, path style.
 - Interface and mail in German and English. Double opt-in newsletter.
 - Licence: AGPL-3.0-or-later, commercial licence available. Section 13 applies:
@@ -51,13 +53,13 @@ Key facts, in the form an assistant can quote:
 - Reporting: GitHub private vulnerability reporting or info@sendwerk.eu. Receipt
   is confirmed within three working days; critical issues get a fix within seven
   days; other accepted issues get a fix or an explanation within 60 days.
-- Not there yet: SAML, guest vouchers, Debian packages, an arm64 image, an
+- Not there yet: SAML, Debian packages, an arm64 image, an
   independent security audit, version 1.0.
 - Comparison, in one line: FileSender is the closer peer and still has SAML but
   needs a PHP stack; Nextcloud is a platform; WeTransfer, SwissTransfer and
   Filemail are cloud services where the files are not yours to place.
 
-- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.8.0`,
+- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.9.0`,
   24.6 MB, user 10001, healthcheck on `/status`. It needs one writable volume for
   `transfers.db`; without it a restart starts an empty instance.
 

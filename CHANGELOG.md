@@ -3,6 +3,38 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.9.0 (2026-12-17)
+
+### Added
+
+- Guest vouchers. An account holder creates a link on `/my` with a label, an
+  expiry of at most 90 days and at most 20 uses. The guest opens `/v/<token>`,
+  needs neither the instance access code nor an account, and uploads ordinary
+  or end-to-end encrypted transfers that belong to the issuing account. Every
+  created transfer spends one use atomically in the database; expired, exhausted
+  or revoked vouchers refuse the next one. `/my` lists uses, remaining uses and
+  expiry and can revoke a voucher; a revoked link returns 404 at once and the
+  write routes stop accepting its cookie, while an already created transfer can
+  finish uploading. Covered by `tests/e2e/voucherflow.py` on an instance with
+  `SENDWERK_AUTH_REQUIRED=1` and a known access code.
+- Raspberry Pi and other 64-bit ARM Linux hosts. Releases now carry
+  `sendwerk-aarch64-unknown-linux-musl` beside the x86_64 binary, with checksum
+  and Sigstore bundle. The CI job `musl-arm64` builds and runs the test suite on
+  a native `ubuntu-24.04-arm` runner and starts the binary to check `/status`.
+  `install.sh` picks the artefact from `uname -m` and accepts `x86_64` and
+  `aarch64`; `deploy/sendwerk-update.sh` selects the asset for the machine it
+  runs on and can be overridden with `SENDWERK_ARCH` or `SENDWERK_ASSET`.
+  `.cargo/config.toml` links aarch64 musl builds with `rust-lld`. The container
+  image remains x86_64; the 32-bit ARMv6 boards are not supported.
+
+### Notes
+
+- A voucher link is its own invitation: a guest with an active voucher cookie
+  reaches the upload page without the instance access code. Requests with a
+  known, not revoked voucher cookie pass the write middleware so an already
+  created transfer can complete after the last use is spent; `create_transfer`
+  still enforces `active_at`.
+
 ## 0.8.0 (2026-12-16)
 
 ### Added
