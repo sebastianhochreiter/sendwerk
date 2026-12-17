@@ -1,0 +1,9 @@
+{
+  "name": "sendwerk-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Browser end-to-end tests for Sendwerk",
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
