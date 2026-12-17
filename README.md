@@ -7,7 +7,7 @@
   <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sebastianhochreiter/sendwerk?style=flat-square&color=127a52"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/sebastianhochreiter/sendwerk/checks.yml?branch=main&label=checks&style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-127a52?style=flat-square"></a>
-  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.3%20MB-127a52?style=flat-square">
+  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.69%20MB-127a52?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
   <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64-4a5568?style=flat-square&logo=linux&logoColor=white">
 </p>
@@ -53,11 +53,55 @@
 
 # Sendwerk
 
-A file transfer service in Rust: one static binary, no PHP, no database server,
-no CDN, no tracking. You run it on your own server, the files stay on your disk
-or in your bucket.
+**File transfer you can actually verify.** Send and collect files on your own
+server. End-to-end encrypted by default, written in Rust, open source.
 
 Landing page: <https://sendwerk.eu/>
+
+## Why Sendwerk
+
+- **Encrypted before it leaves the browser.** Files and file names are encrypted
+  with AES-256-GCM, which is currently considered quantum-resistant: Grover's
+  algorithm halves the effective key to 128 bits, and that remains out of reach.
+  The key stays in the part of the link after `#`, which is never sent to the
+  server. Your disk holds ciphertext.
+- **Built in Rust, on purpose.** Sendwerk was written in Rust from day one to
+  rule out whole classes of memory errors by design. Our server code contains no
+  unsafe blocks outside tests.
+- **Small enough to review.** One binary. No PHP, no database server, no CDN, no
+  trackers. Fewer moving parts mean less to patch and less to trust.
+- **Traceable releases.** Releases are built in public CI, signed with Sigstore
+  and shipped with a software bill of materials.
+
+## Don't trust us. Check.
+
+Every release can be verified against the public GitHub Actions workflow that
+built it:
+
+```bash
+cosign verify-blob \
+  --bundle sendwerk-x86_64-unknown-linux-musl.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/sebastianhochreiter/sendwerk/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  sendwerk-x86_64-unknown-linux-musl
+```
+
+[Source code](https://github.com/sebastianhochreiter/sendwerk) ·
+[Security policy](SECURITY.md) ·
+[CI results](https://github.com/sebastianhochreiter/sendwerk/actions) ·
+[SBOM](https://github.com/sebastianhochreiter/sendwerk/releases/latest/download/sendwerk-sbom.cdx.json)
+
+## What we protect, and what we don't
+
+- Encrypted transfers cannot be virus scanned, previewed, zipped or sent by
+  Sendwerk's mail. You can switch encryption off per transfer, and the server
+  then sees the files.
+- Sizes, timestamps and file counts remain visible to the server.
+- The encryption code is delivered by your server. A compromised server could
+  tamper with it.
+- Anyone with the full link can open the files. Lose the link and they are gone.
+- Sendwerk has not yet had an independent security audit, and it has not reached
+  version 1.0.
 
 ## Who this is for
 
@@ -189,8 +233,8 @@ reads one chunk at a time, so memory does not grow with the number of people
 downloading. Measured on the test instance: 100 parallel downloads of a 20 MB
 file peak at 18 MB resident memory. Idle: 4.7 MB.
 
-The honest part of the comparison: FileSender can do more (SAML, client side
-encryption), Nextcloud is a platform. Sendwerk is one process, one directory to
+The honest part of the comparison: FileSender still has SAML, Nextcloud is a
+platform. Sendwerk is one process, one directory to
 back up, around 5,400 lines of Rust you can read in an evening.
 
 ## One language
@@ -395,7 +439,9 @@ chunk that is read for a download is held in memory whole, bounded by
 
 End-to-end encryption in the browser is on by default: the box "Encrypt in the
 browser" is ticked, and the browser encrypts every chunk and the file names with
-AES-256-GCM under a random 256-bit key before they leave it. A fresh 96-bit IV
+AES-256-GCM under a random 256-bit key before they leave it. AES-256-GCM is
+currently considered quantum-resistant: Grover's algorithm halves the effective
+key to 128 bits, which remains out of reach. A fresh 96-bit IV
 per chunk, the transfer id, file id, chunk position and total chunk count in the
 authenticated data, so the server cannot reorder, truncate or swap chunks
 unnoticed. The key is in the part of the link after `#`, which no server
@@ -414,12 +460,12 @@ What this does not give you: encryption at rest for ordinary transfers, or
 protection against an operator who reads the disk when a transfer is not
 encrypted. If that is the requirement, say so before deploying.
 
-Report a vulnerability privately, see `SECURITY.md`. Please do not open a public
-issue.
+Report a vulnerability privately via GitHub or to info@sendwerk.eu. See
+`SECURITY.md`. Please do not open a public issue.
 
 ## Numbers, with their method
 
-- binary 4.68 MB, statically linked against musl (`stat -c %s` on the release build)
+- binary 4.69 MB, statically linked against musl (`stat -c %s` on the release build)
 - idle 4.7 MB RSS (`ps -o rss` on the test instance, 2026-12-12)
 - 100 parallel downloads of a 20 MB file peak at 18 MB, 40 peak at 16 MB
 - 188 tests, `cargo test --target x86_64-unknown-linux-musl`
