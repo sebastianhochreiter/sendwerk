@@ -495,7 +495,8 @@ jobs:
             || gh release create "${GITHUB_REF_NAME}" \
                  --title "Sendwerk ${GITHUB_REF_NAME#v}" --generate-notes
           for asset in sendwerk-x86_64-unknown-linux-musl sendwerk-aarch64-unknown-linux-musl; do
-            test -x "$asset"
+            test -f "$asset"
+            chmod +x "$asset"
             gh release upload "${GITHUB_REF_NAME}" "$asset" "$asset.sha256" --clobber
             # keyless, ueber die OIDC-Identitaet des Workflows: jeder kann pruefen,
             # dass genau dieser Commit von genau diesem Repo signiert hat.
