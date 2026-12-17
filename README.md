@@ -7,9 +7,9 @@
   <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sebastianhochreiter/sendwerk?style=flat-square&color=127a52"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/sebastianhochreiter/sendwerk/checks.yml?branch=main&label=checks&style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-127a52?style=flat-square"></a>
-  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.69%20MB-127a52?style=flat-square">
+  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.74%20MB-127a52?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
-  <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64-4a5568?style=flat-square&logo=linux&logoColor=white">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64%20%2B%20aarch64-4a5568?style=flat-square&logo=linux&logoColor=white">
 </p>
 
 <p align="center">
@@ -47,8 +47,8 @@
 <p align="center">
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/sebastianhochreiter/sendwerk"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/sebastianhochreiter/sendwerk/badge"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
-  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-188-127a52?style=flat-square">
-  <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-120%20in%209%20flows-127a52?style=flat-square">
+  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-193-127a52?style=flat-square">
+  <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-139%20in%2012%20flows-127a52?style=flat-square">
 </p>
 
 # Sendwerk
@@ -102,6 +102,18 @@ cosign verify-blob \
 - Anyone with the full link can open the files. Lose the link and they are gone.
 - Sendwerk has not yet had an independent security audit, and it has not reached
   version 1.0.
+
+## Guest vouchers
+
+An account holder can hand out a limited upload link without giving away an
+account. On `/my`, "Guest vouchers" creates a link with a label, an expiry of at
+most 90 days and at most 20 uploads. The guest opens the link, needs neither
+the instance access code nor an account, and every transfer they create belongs
+to the issuing account. Each new transfer spends one use; an exhausted, expired
+or revoked voucher stops the next transfer. The issuer can revoke it at any
+time from `/my`; the link then returns 404 and already created transfers finish
+on their own. Vouchers work with the normal upload page and with browser
+encryption. The token is a capability key, so treat the link like a password.
 
 ## Who this is for
 
@@ -175,7 +187,7 @@ Single sign on:
 Not there yet, and not pretending to be:
 
 - SAML. The button answers 501 with an explanation.
-- guest vouchers, multi tenancy, deduplication
+- multi tenancy, deduplication
 - packages beyond the container image and the one-line installer
 
 ## Asking for files
@@ -272,8 +284,11 @@ Does not work as it stands:
   chunks in Spaces and the database still on disk, it is still not enough.
 - Shared hosting with PHP, and serverless like Lambda or Cloud Functions: this is
   a long-running server with a background sweep, not a request handler.
-- arm64 hosts (Raspberry Pi, Graviton, Ampere): the published image is x86_64.
-  Build from source there, `cargo build --release --target aarch64-unknown-linux-musl`.
+- arm64 hosts through the container image: the published image is still x86_64.
+  Use the native installer or build the binary for aarch64; the release carries
+  `sendwerk-aarch64-unknown-linux-musl`. Raspberry Pi 4 and 5 with 64-bit
+  Raspberry Pi OS Lite work with the one-line installer. The 32-bit ARMv6
+  boards (Pi 1, Pi Zero) are not supported.
 
 Either way the volume holds one file, the redb database, plus the chunks when
 they are not in a bucket. With `SENDWERK_S3_*` set, the volume only carries the
@@ -366,7 +381,7 @@ the internet, which is why the default is the other way round.
 ### Requirements
 
 Rust 1.89 or newer to build (edition 2024 alone needs 1.85, the dependency tree
-raises it to 1.89). Built and tested with 1.89.0 and 1.100.1. Linux x86_64 is what the
+raises it to 1.89). Built and tested with 1.89.0 and 1.100.1. Linux x86_64 and aarch64 are what the
 releases are built and tested for. The release binary is static, so the target
 host needs no C library, no Rust and no package manager.
 
@@ -465,12 +480,12 @@ Report a vulnerability privately via GitHub or to info@sendwerk.eu. See
 
 ## Numbers, with their method
 
-- binary 4.69 MB, statically linked against musl (`stat -c %s` on the release build)
+- binary 4.74 MB, statically linked against musl (`stat -c %s` on the release build)
 - idle 4.7 MB RSS (`ps -o rss` on the test instance, 2026-12-12)
 - 100 parallel downloads of a 20 MB file peak at 18 MB, 40 peak at 16 MB
-- 188 tests, `cargo test --target x86_64-unknown-linux-musl`
+- 193 tests, `cargo test --target x86_64-unknown-linux-musl`
 - around 5,400 lines of Rust without the test modules
-- builds and tests with Rust 1.89.0 and 1.100.1, target `x86_64-unknown-linux-musl`
+- builds and tests with Rust 1.89.0 and 1.100.1, targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
 
 ## Licence
 

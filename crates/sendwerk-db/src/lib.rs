@@ -12,7 +12,8 @@
 
 use redb::{Database, DatabaseError, ReadableTable, ReadableTableMetadata, TableDefinition};
 use sendwerk_core::{
-    DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState, Validity,
+    DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState,
+    Validity, Voucher, VoucherError,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -275,6 +276,8 @@ impl Store {
             let _transfer = write.open_table(TRANSFERS)?;
             let _requests = write.open_table(REQUESTS)?;
             let _tokens = write.open_table(REQUEST_TOKENS)?;
+            let _vouchers = write.open_table(VOUCHERS)?;
+            let _voucher_tokens = write.open_table(VOUCHER_TOKENS)?;
         }
         write.commit()?;
         let store = Self { database };
@@ -742,6 +745,8 @@ impl Store {
             // the first click on a stale confirm or unsubscribe link reports a read
             // error instead of "unknown link".
             let _ = write.open_table(NEWS)?;
+            let _ = write.open_table(VOUCHERS)?;
+            let _ = write.open_table(VOUCHER_TOKENS)?;
         }
         write.commit()?;
         Ok(())
@@ -1196,6 +1201,197 @@ mod request_tests {
         assert!(store.request_by_token("tok2").expect("lookup").is_none());
         assert_eq!(store.requests_all().expect("all").len(), 1);
 
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+// --- guest vouchers ---------------------------------------------------------
+
+const VOUCHERS: TableDefinition<&str, &str> = TableDefinition::new("vouchers");
+const VOUCHER_TOKENS: TableDefinition<&str, &str> = TableDefinition::new("voucher_tokens");
+
+/// Why changing a voucher failed. `NotFound` means the token does not exist or
+/// was already removed; `Rule` comes from the voucher itself.
+#[derive(Debug, thiserror::Error)]
+pub enum VoucherModifyError {
+    #[error("voucher not found")]
+    NotFound,
+    #[error(transparent)]
+    Rule(#[from] VoucherError),
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
+pub trait VoucherRepository: Send + Sync {
+    fn insert_voucher(&self, voucher: &Voucher) -> Result<(), DbError>;
+    fn update_voucher(&self, voucher: &Voucher) -> Result<(), DbError>;
+    fn get_voucher(&self, id: &str) -> Result<Option<Voucher>, DbError>;
+    fn voucher_by_token(&self, token: &str) -> Result<Option<Voucher>, DbError>;
+    fn vouchers_owned(&self, issuer: &str) -> Result<Vec<Voucher>, DbError>;
+    /// Reads, changes and writes one voucher in a single write transaction, so
+    /// two guests cannot spend the last use at the same time.
+    fn modify_voucher(
+        &self,
+        token: &str,
+        change: &mut dyn FnMut(&mut Voucher) -> Result<(), VoucherError>,
+    ) -> Result<Voucher, VoucherModifyError>;
+}
+
+impl VoucherRepository for Store {
+    fn insert_voucher(&self, voucher: &Voucher) -> Result<(), DbError> {
+        let body = serde_json::to_string(voucher)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(VOUCHERS)?;
+            table.insert(voucher.id.as_str(), body.as_str())?;
+            let mut tokens = write.open_table(VOUCHER_TOKENS)?;
+            tokens.insert(voucher.token.as_str(), voucher.id.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    fn update_voucher(&self, voucher: &Voucher) -> Result<(), DbError> {
+        self.insert_voucher(voucher)
+    }
+
+    fn get_voucher(&self, id: &str) -> Result<Option<Voucher>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(VOUCHERS)?;
+        match table.get(id)? {
+            Some(value) => Ok(Some(serde_json::from_str(value.value())?)),
+            None => Ok(None),
+        }
+    }
+
+    fn voucher_by_token(&self, token: &str) -> Result<Option<Voucher>, DbError> {
+        let id = {
+            let read = self.database.begin_read()?;
+            let table = read.open_table(VOUCHER_TOKENS)?;
+            let found: Option<String> = table.get(token)?.map(|value| value.value().to_string());
+            found
+        };
+        match id {
+            Some(id) => self.get_voucher(&id),
+            None => Ok(None),
+        }
+    }
+
+    fn vouchers_owned(&self, issuer: &str) -> Result<Vec<Voucher>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(VOUCHERS)?;
+        let mut out: Vec<Voucher> = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry?;
+            let voucher: Voucher = serde_json::from_str(value.value())?;
+            if voucher.issuer == issuer {
+                out.push(voucher);
+            }
+        }
+        out.sort_by_key(|voucher| std::cmp::Reverse(voucher.created_at));
+        Ok(out)
+    }
+
+    fn modify_voucher(
+        &self,
+        token: &str,
+        change: &mut dyn FnMut(&mut Voucher) -> Result<(), VoucherError>,
+    ) -> Result<Voucher, VoucherModifyError> {
+        let write = self.database.begin_write().map_err(DbError::from)?;
+        let changed: Result<Voucher, VoucherModifyError> = (|| {
+            let id = {
+                let tokens = write.open_table(VOUCHER_TOKENS).map_err(DbError::from)?;
+                let value = tokens.get(token).map_err(DbError::from)?;
+                match value {
+                    Some(value) => value.value().to_string(),
+                    None => return Err(VoucherModifyError::NotFound),
+                }
+            };
+            let mut table = write.open_table(VOUCHERS).map_err(DbError::from)?;
+            let current = {
+                let current = table.get(id.as_str()).map_err(DbError::from)?;
+                match current {
+                    Some(value) => value.value().to_string(),
+                    None => return Err(VoucherModifyError::NotFound),
+                }
+            };
+            let mut voucher: Voucher = serde_json::from_str(&current).map_err(DbError::from)?;
+            change(&mut voucher)?;
+            let body = serde_json::to_string(&voucher).map_err(DbError::from)?;
+            table
+                .insert(id.as_str(), body.as_str())
+                .map_err(DbError::from)?;
+            Ok(voucher)
+        })();
+        let voucher = changed?;
+        write.commit().map_err(DbError::from)?;
+        Ok(voucher)
+    }
+}
+
+#[cfg(test)]
+mod voucher_tests {
+    use super::*;
+
+    fn voucher() -> Voucher {
+        Voucher::new(
+            "v1".into(),
+            "tok-v1".into(),
+            "issuer-1".into(),
+            "owner@example.org".into(),
+            "Steuer",
+            7,
+            2,
+        )
+        .expect("voucher")
+    }
+
+    #[test]
+    fn a_voucher_survives_a_restart_and_counts_uses_atomically() {
+        let path = std::env::temp_dir().join(format!(
+            "sendwerk-vouchers-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        {
+            let store = Store::open(&path).expect("open");
+            store.insert_voucher(&voucher()).expect("insert");
+            let found = store
+                .voucher_by_token("tok-v1")
+                .expect("lookup")
+                .expect("present");
+            assert_eq!(found.issuer, "issuer-1");
+            assert_eq!(store.vouchers_owned("issuer-1").expect("owned").len(), 1);
+            assert!(store.vouchers_owned("other").expect("owned").is_empty());
+        }
+        let store = Store::open(&path).expect("reopen");
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let changed = store
+            .modify_voucher("tok-v1", &mut |v| v.register_use(now, "transfer-1"))
+            .expect("use");
+        assert_eq!(changed.uses, 1);
+        assert_eq!(changed.transfers, vec!["transfer-1"]);
+        let _ = store
+            .modify_voucher("tok-v1", &mut |v| v.register_use(now, "transfer-2"))
+            .expect("second use");
+        assert!(matches!(
+            store.modify_voucher("tok-v1", &mut |v| v.register_use(now, "transfer-3")),
+            Err(VoucherModifyError::Rule(VoucherError::Exhausted))
+        ));
+        let revoked = store
+            .modify_voucher("tok-v1", &mut |v| {
+                v.revoke();
+                Ok(())
+            })
+            .expect("revoke");
+        assert!(revoked.closed);
+        assert!(matches!(
+            store.modify_voucher("nope", &mut |_| Ok(())),
+            Err(VoucherModifyError::NotFound)
+        ));
         std::fs::remove_file(&path).ok();
     }
 }

@@ -296,7 +296,12 @@ fi
 
 step "Checking this machine"
 
-[ "$(uname -m)" = "x86_64" ] || die "this build is for x86_64, this machine is $(uname -m). Build from source: cargo build --release --target x86_64-unknown-linux-musl"
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64|amd64) RUST_TARGET="x86_64-unknown-linux-musl" ;;
+  aarch64|arm64) RUST_TARGET="aarch64-unknown-linux-musl" ;;
+  *) die "this installer supports x86_64 and aarch64 (64-bit Raspberry Pi OS), this machine is $ARCH. Build from source: cargo build --release --target x86_64-unknown-linux-musl or aarch64-unknown-linux-musl" ;;
+esac
 
 if [ -r /etc/os-release ]; then
   # Read in a subshell: os-release defines VERSION and NAME, and this script has
@@ -393,7 +398,7 @@ step "Fetching the binary"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 BASE="https://github.com/$REPO/releases/download/v$RELEASE"
-BINARY="sendwerk-x86_64-unknown-linux-musl"
+BINARY="sendwerk-$RUST_TARGET"
 curl -fsSL --retry 3 -o "$TMP/$BINARY" "$BASE/$BINARY" || die "download failed. Does release v$RELEASE exist?"
 curl -fsSL --retry 3 -o "$TMP/$BINARY.sha256" "$BASE/$BINARY.sha256" || die "checksum download failed"
 (cd "$TMP" && sha256sum -c --quiet "$BINARY.sha256") || die "checksum does not match, refusing to install"

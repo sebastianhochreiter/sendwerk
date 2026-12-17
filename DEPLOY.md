@@ -83,7 +83,7 @@ one of them asks for these in its own words:
 
 | what they ask | value |
 | --- | --- |
-| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.8.0` |
+| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.9.0` |
 | port | `8080` (HTTP inside the container) |
 | volume, mount path | `/data`, any size from 5 GB, or 1 GB with chunks in a bucket |
 | health check path | `/status` |
@@ -121,6 +121,12 @@ rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ls -l target/x86_64-unknown-linux-musl/release/sendwerk   # about 10.6 MB
 ```
+
+On a Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS use
+`aarch64-unknown-linux-musl` instead of the x86_64 target, and
+`aarch64-linux-musl-gcc` (or the `zig cc` wrapper) for `ring`. The release page
+also carries `sendwerk-aarch64-unknown-linux-musl` with its checksum and Sigstore
+bundle.
 
 On a host without a C toolchain, `zig cc` as the linker works the same way. A
 plain `cargo build` also works but produces a dynamic binary.
