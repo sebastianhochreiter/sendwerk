@@ -110,8 +110,9 @@ jobs:
 
       - name: no dynamic loader
         run: |
-          set -o pipefail
-          ldd target/aarch64-unknown-linux-musl/release/sendwerk 2>&1 | tee /dev/stderr | grep -qE "not a dynamic executable|statically linked"
+          out="$(ldd target/aarch64-unknown-linux-musl/release/sendwerk 2>&1 || true)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -qE "not a dynamic executable|statically linked"
 
       - name: the artifact answers
         run: |
