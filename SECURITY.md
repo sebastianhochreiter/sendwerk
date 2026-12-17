@@ -4,7 +4,7 @@
 
 Please do not open a public issue for a vulnerability. Use GitHub's private
 vulnerability reporting on this repository, or write to
-info@sebastianhochreiter.eu with the subject line `Sendwerk security`.
+info@sendwerk.eu with the subject line `Sendwerk security`.
 
 Include what you did, what happened, and what you expected. A proof of concept
 helps. We will confirm receipt within three working days and tell you how the
@@ -41,8 +41,7 @@ screenshot.
 
 Receipt within three working days. A critical issue (remote code execution, a
 way past the password gate, a bypass of the storage boundary) gets a fix within
-seven days. Everything else acknowledged gets a fix within 60 days, or an
-explanation of why it will not be fixed and what the workaround is.
+seven days. Other accepted issues get a fix or an explanation within 60 days.
 
 These are commitments, not estimates. If we miss one, say so in the same thread
 and we will say what happened.

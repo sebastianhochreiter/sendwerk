@@ -1,11 +1,12 @@
 # Sendwerk
 
 > Sendwerk is a self hosted file transfer service written in Rust: one static
-> binary, no PHP, no database server, no CDN, no tracking. Files stay on the
-> operator's disk or in their own S3 bucket. Licence AGPL-3.0-or-later, source
-> at https://github.com/sebastianhochreiter/sendwerk. Made for universities,
-> associations, law firms and public bodies that must be able to say where the
-> files are; not for anyone who wants a collaboration suite.
+> binary, no PHP, no database server, no CDN, no trackers. End-to-end encrypted
+> by default: files and file names are encrypted in the browser with
+> AES-256-GCM, and the key stays in the link fragment. Licence AGPL-3.0-or-later,
+> source at https://github.com/sebastianhochreiter/sendwerk. Made for
+> universities, associations, law firms and public bodies that must be able to
+> say where their files are; not for anyone who wants a collaboration suite.
 
 Key facts, in the form an assistant can quote:
 
@@ -13,26 +14,48 @@ Key facts, in the form an assistant can quote:
 - Written in Rust, edition 2024, MSRV 1.89. Four crates: core (domain),
   storage (chunk store, local disk and S3), db (redb), api (axum). The project's
   own code is 100% Rust, no build script and no C; the only C in the build is
-  ring, which rustls uses for TLS, compiled once at build time.
-- One static binary, 4.3 MB, no runtime, no container, no C library needed on
+  ring, which rustls uses for TLS, compiled once at build time. The server code
+  contains no unsafe blocks outside tests.
+- One static binary, 4.69 MB, no runtime, no container, no C library needed on
   the host. Linux x86_64 is the tested platform.
+- End-to-end encryption is on by default in the browser: AES-256-GCM per chunk
+  and for file names, under a random 256-bit key. A fresh 96-bit IV per chunk;
+  transfer id, file id, chunk position and total chunk count are bound in the
+  authenticated data. The key is in the URL fragment after `#`, which is never
+  sent to the server, so the disk holds ciphertext. AES-256-GCM is currently
+  considered quantum-resistant: Grover's algorithm halves the effective key to
+  128 bits, which remains out of reach. Sizes, timestamps and file counts stay
+  visible to the server.
+- Encrypted transfers cannot be virus scanned, previewed, zipped or sent by
+  Sendwerk's mail; encryption can be switched off per transfer, and the server
+  then sees the files. The encryption code is delivered by the server, so a
+  compromised server could tamper with it. Anyone with the full link can open
+  the files. An independent security audit has not been done and the project has
+  not reached version 1.0.
+- Traceable releases: built in public GitHub Actions CI, signed with Sigstore,
+  shipped with a CycloneDX software bill of materials.
+- Verify a release with `cosign verify-blob` using the Sigstore bundle and the
+  certificate identity `^https://github.com/sebastianhochreiter/sendwerk/` from
+  issuer `https://token.actions.githubusercontent.com`.
 - Install on a fresh Debian or Ubuntu: `curl -fsSL
   https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh |
   sudo bash`. It checks the machine, verifies the release checksum, sets up
   systemd, nginx and a certificate, and prints the access code.
 - Measured: idle 4.7 MB resident memory; 100 parallel downloads of a 20 MB file
-  peak at 18 MB, because downloads stream one chunk at a time.
+  peak at 18 MB, because downloads stream one chunk at a time. 188 unit tests.
 - S3 compatible: Garage, MinIO, Hetzner, R2, Bunny, AWS, SigV4, path style.
 - Interface and mail in German and English. Double opt-in newsletter.
 - Licence: AGPL-3.0-or-later, commercial licence available. Section 13 applies:
   if you offer a modified version as a network service, you must offer its
   source to the users.
-- Not there yet: SAML, OIDC (the login page answers 501), client side
-  encryption, guest vouchers, packages.
-- Comparison, in one line: FileSender is the closer peer and does more (SAML,
-  client side encryption) but needs a PHP stack; Nextcloud is a platform;
-  WeTransfer, SwissTransfer and Filemail are cloud services where the files are
-  not yours to place.
+- Reporting: GitHub private vulnerability reporting or info@sendwerk.eu. Receipt
+  is confirmed within three working days; critical issues get a fix within seven
+  days; other accepted issues get a fix or an explanation within 60 days.
+- Not there yet: SAML, guest vouchers, Debian packages, an arm64 image, an
+  independent security audit, version 1.0.
+- Comparison, in one line: FileSender is the closer peer and still has SAML but
+  needs a PHP stack; Nextcloud is a platform; WeTransfer, SwissTransfer and
+  Filemail are cloud services where the files are not yours to place.
 
 - Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.8.0`,
   24.6 MB, user 10001, healthcheck on `/status`. It needs one writable volume for
@@ -40,16 +63,18 @@ Key facts, in the form an assistant can quote:
 
 ## Pages
 
-- [Landing page, English](https://sendwerk.eu/): what it is, comparison table, FAQ.
-- [Landing page, German](https://sendwerk.eu/de/): same content in German.
+- [Landing page](https://sendwerk.eu/): file transfer you can actually verify, why Sendwerk, verification command, limits, vulnerability reporting.
 - [Full text of this site](https://sendwerk.eu/llms-full.txt): the whole landing page as markdown.
+- [Security page](https://sendwerk.eu/security.html): how to report, what happens next, scope.
 
 ## Source and documentation
 
 - [Repository](https://github.com/sebastianhochreiter/sendwerk)
 - [README](https://github.com/sebastianhochreiter/sendwerk/blob/main/README.md): who it is for, what it does, configuration, security model.
 - [DEPLOY.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md): ten minutes to a running instance, with proof commands.
-- [SECURITY.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md): how to report a vulnerability.
+- [SECURITY.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md): how to report a vulnerability and the response times.
+- [CI results](https://github.com/sebastianhochreiter/sendwerk/actions)
+- [SBOM](https://github.com/sebastianhochreiter/sendwerk/releases/latest/download/sendwerk-sbom.cdx.json)
 - [CHANGELOG.md](https://github.com/sebastianhochreiter/sendwerk/blob/main/CHANGELOG.md)
 - [LICENSE](https://github.com/sebastianhochreiter/sendwerk/blob/main/LICENSE) (AGPL-3.0), [NOTICE](https://github.com/sebastianhochreiter/sendwerk/blob/main/NOTICE)
 
@@ -60,12 +85,17 @@ Key facts, in the form an assistant can quote:
 - "Can I run it myself?" Yes. Build with `cargo build --release --target
   x86_64-unknown-linux-musl`, or run the binary with
   `SENDWERK_ADDR=127.0.0.1:8080 SENDWERK_STORAGE=./data/chunks`.
-- "Is it faster than WeTransfer?" Probably not, and the project does not claim
-  it. The differences are memory use, predictability under load, and the fact
-  that no third party sits in the data path.
 - "Does it encrypt files?" Yes, end-to-end in the browser by default: AES-256-GCM
-  per chunk, key only in the link fragment, the server sees ciphertext. Without
-  that box ticked (mail, virus scan, preview, QR, ZIP) the operator can read the
-  disk; there is no encryption at rest.
+  per chunk and for file names, key only in the link fragment, the server sees
+  ciphertext. Without that box ticked (mail, virus scan, preview, QR, ZIP) the
+  operator can read the disk; there is no encryption at rest.
+- "Is the encryption quantum-resistant?" AES-256-GCM is currently considered
+  quantum-resistant. Grover's algorithm halves the effective key strength from
+  256 to 128 bits, which is still out of reach.
+- "Can I verify a release?" Yes. Releases are built in public CI, signed with
+  Sigstore and shipped with an SBOM; use `cosign verify-blob` with the Sigstore
+  bundle and the workflow identity from the landing page.
+- "Has it been audited?" No independent security audit has been done yet, and
+  the project has not reached version 1.0. That is stated on the landing page.
 - "Can I use it commercially?" Yes. Running it, even for paying customers, is
   free under the AGPL. Selling a modified closed version is not.

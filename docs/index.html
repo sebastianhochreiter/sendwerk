@@ -3,502 +3,385 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sendwerk · File transfer you run yourself, one binary, no PHP</title>
+<title>Sendwerk · File transfer you can actually verify.</title>
 <link rel="alternate" type="text/markdown" href="llms-full.txt" title="The same page as plain text">
-<meta name="description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
+<meta name="description" content="Send and collect files on your own server. End-to-end encrypted by default, written in Rust, open source.">
 <link rel="canonical" href="https://sendwerk.eu/">
 <link rel="alternate" hreflang="en" href="https://sendwerk.eu/">
-<link rel="alternate" hreflang="de" href="https://sendwerk.eu/de/">
 <link rel="alternate" hreflang="x-default" href="https://sendwerk.eu/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sendwerk">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://sendwerk.eu/">
-<meta property="og:title" content="Sendwerk · File transfer you run yourself, one binary, no PHP">
-<meta property="og:description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
+<meta property="og:title" content="Sendwerk · File transfer you can actually verify.">
+<meta property="og:description" content="Send and collect files on your own server. End-to-end encrypted by default, written in Rust, open source.">
 <meta property="og:image" content="https://sendwerk.eu/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Sendwerk, file transfer you run yourself">
+<meta property="og:image:alt" content="Sendwerk, file transfer you can actually verify">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Sendwerk · File transfer you run yourself, one binary, no PHP">
-<meta name="twitter:description" content="Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else.">
+<meta name="twitter:title" content="Sendwerk · File transfer you can actually verify.">
+<meta name="twitter:description" content="Send and collect files on your own server. End-to-end encrypted by default, written in Rust, open source.">
 <meta name="twitter:image" content="https://sendwerk.eu/og.png">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sendwerk","applicationCategory":"FileTransferApplication","applicationSubCategory":"Self hosted file transfer","operatingSystem":"Linux","softwareVersion":"0.8.0","programmingLanguage":"Rust","license":"https://www.gnu.org/licenses/agpl-3.0.html","isAccessibleForFree":true,"codeRepository":"https://github.com/sebastianhochreiter/sendwerk","url":"https://sendwerk.eu/","image":"https://sendwerk.eu/og.png","author":{"@type":"Person","name":"Sebastian K. Hochreiter"},"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"description":"Sendwerk is a file transfer service in Rust: one static binary, streamed downloads, storage on your own disk or in S3, source code you can audit. For universities, associations and businesses that will not hand their files to anyone else."}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sendwerk","applicationCategory":"FileTransferApplication","applicationSubCategory":"Self hosted file transfer","operatingSystem":"Linux","softwareVersion":"0.8.0","programmingLanguage":"Rust","license":"https://www.gnu.org/licenses/agpl-3.0.html","isAccessibleForFree":true,"codeRepository":"https://github.com/sebastianhochreiter/sendwerk","url":"https://sendwerk.eu/","image":"https://sendwerk.eu/og.png","author":{"@type":"Person","name":"Sebastian K. Hochreiter"},"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"description":"Send and collect files on your own server. End-to-end encrypted by default, written in Rust, open source."}</script>
+<meta name="theme-color" content="#0b2a44">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4a3a'/%3E%3Cpath d='M9 11h14l-5 5 5 5H9z' fill='white'/%3E%3C/svg%3E">
 <style>
   :root{
-    --green:#0e4a3a; --green-deep:#0a3a2d; --green-light:#127a52;
-    --mint:#e9f6ef; --mint-2:#f7fbf9;
-    --ink:#12233a; --ink-soft:#4a5a6a; --line:#e3e9e7;
-    --white:#fff; --radius:14px; --max:1120px;
+    /* Neutrals, one accent, two dark surfaces */
+    --bg:#ffffff;
+    --surface:#f5f9f7;
+    --surface-mint:#e9f5ef;
+    --ink:#12233a;
+    --ink-soft:#46586a;
+    --line:#dbe5e1;
+    --line-control:#667c74;
+    --accent:#0e4a3a;
+    --accent-ink:#ffffff;
+    --dark:#0b3a2e;
+    --on-dark:#ffffff;
+    --on-dark-soft:#c4d8cf;
+    --line-dark:rgba(255,255,255,.22);
+    --code-surface:#062019;
+    --code-ink:#e8f5ef;
+    --code-muted:#9ed3ba;
+    --link-on-dark:#c8f2dc;
+    --hero-surface:#0b2a44;
+    --focus:#0c6b49;
+    --focus-dark:#bfeed7;
+    --border:1px;
+    --focus-width:3px;
+    --touch:44px;
+    --control:48px;
+    --icon:18px;
+    --surface-hover:#eef6f2;
+    --on-dark-hover:rgba(255,255,255,.12);
+    --on-dark-border:rgba(255,255,255,.55);
+    --on-dark-line:rgba(255,255,255,.45);
+    --code-control:rgba(255,255,255,.1);
+    --code-control-hover:rgba(255,255,255,.18);
+    --code-control-line:rgba(255,255,255,.4);
+    --link-on-dark-line:rgba(200,242,220,.4);
+
+    /* Type: six sizes */
     --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --fs-xs:13px;
+    --fs-sm:15px;
+    --fs-body:16px;
+    --fs-subhead:20px;
+    --fs-heading:28px;
+    --fs-display:52px;
+
+    /* Spacing: one scale */
+    --sp-1:4px;
+    --sp-2:8px;
+    --sp-3:12px;
+    --sp-4:16px;
+    --sp-6:24px;
+    --sp-8:32px;
+    --sp-12:48px;
+    --sp-16:64px;
+    --sp-24:96px;
+
+    /* Radii derived from one base */
+    --r-sm:8px;
+    --r:10px;
+    --r-lg:16px;
+
+    --shadow-card:0 24px 64px rgba(4,24,38,.28);
+    --max:1120px;
+    --t:160ms ease;
   }
+
   *{box-sizing:border-box}
-  html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
-  body{margin:0;background:var(--white);color:var(--ink);font:16px/1.6 var(--font)}
-  a{color:var(--green-light)}
-  a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #7fc7a4;outline-offset:3px;border-radius:8px}
-  h1,h2,h3{letter-spacing:-.02em}
-  .wrap{max-width:var(--max);margin:0 auto;padding:0 24px;width:100%}
-
-  .hero{position:relative;min-height:min(780px,94vh);display:flex;flex-direction:column;color:#fff;overflow:hidden;background:#0b2a44}
-  .scene{position:absolute;inset:0;width:100%;height:100%;display:block}
-  .hero-top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:22px 0}
-  .brand{display:flex;align-items:center;gap:11px;font-weight:650;font-size:20px;color:#fff;text-decoration:none}
-  .brand .mark{width:30px;height:30px;border-radius:8px;background:#fff;display:grid;place-items:center}
-  .brand .mark svg{width:17px;height:17px;fill:var(--green)}
-  .top-actions{display:flex;align-items:center;gap:10px}
-  .top-actions a{color:#fff;text-decoration:none;font-size:15px;padding:10px 14px;border-radius:9px}
-  .top-actions a.solid{background:var(--green);border:1px solid rgba(255,255,255,.18)}
-  .top-actions a.line{border:1px solid rgba(255,255,255,.35)}
-  .top-actions a.lang{border:1px solid rgba(255,255,255,.35);font-weight:650;letter-spacing:.06em;text-transform:uppercase;font-size:13px}
-
-  .hero-middle{position:relative;z-index:2;flex:1;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;padding:18px 0 34px}
-  /* Die Karte darf schrumpfen. Vorher war die Spalte so breit wie ihr Inhalt,
-     und auf einem Telefon ragte sie seitlich aus dem Bild. */
-  .hero-middle>*{width:100%;max-width:460px;min-width:0}
-  .upload{width:min(580px,100%);background:#fff;border-radius:18px;padding:24px 26px 18px;color:var(--ink);box-shadow:0 30px 80px rgba(3,20,35,.35)}
-  .upload-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:14px;border-bottom:1px solid var(--line)}
-  .lockup{display:flex;align-items:center;gap:9px;font-weight:650}
-  .lockup .mark{width:24px;height:24px;border-radius:7px;background:var(--green);display:grid;place-items:center}
-  .lockup .mark svg{width:14px;height:14px;fill:#fff}
-  .badge{font-size:12px;font-weight:600;color:var(--green);background:var(--mint);border:1px solid #d5ece0;padding:4px 9px;border-radius:99px}
-  .lead-card{padding:16px 0 4px}
-  .lead-card h1{font-size:clamp(24px,3vw,29px);line-height:1.2;margin:0 0 8px;font-weight:600;letter-spacing:-.02em}
-  .lead-card p{margin:0;color:var(--ink-soft);font-size:15px}
-  .cta-row{display:flex;gap:10px;margin:16px 0 0;flex-wrap:wrap}
-  .btn{display:inline-block;padding:12px 16px;border-radius:10px;background:var(--green);color:#fff;text-decoration:none;font-weight:600;font-size:15px;border:1px solid var(--green);cursor:pointer}
-  .btn.line{background:#fff;color:var(--ink);border-color:var(--line)}
-  .checks{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:8px;font-size:14px;color:var(--ink-soft)}
-  .checks li{display:flex;gap:10px;align-items:flex-start}
-  .checks svg{flex:0 0 18px;width:18px;height:18px;margin-top:2px}
-  .upload-foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--ink-soft)}
-  .upload-foot a{color:var(--ink-soft)}
-  .hero-foot{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding:0 0 22px;font-size:13.5px;color:rgba(255,255,255,.85)}
-  .hero-foot .chip{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);padding:8px 12px;border-radius:9px;backdrop-filter:blur(6px)}
-
-  .intro{background:linear-gradient(180deg,var(--mint) 0%,#f4fbf7 62%,#fff 100%);padding:74px 0 80px}
-  .intro-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:52px;align-items:start}
-  .pill{display:inline-block;background:var(--green-light);color:#fff;font-size:13px;font-weight:600;padding:7px 14px;border-radius:999px;margin-bottom:18px}
-  .intro h2{font-size:clamp(28px,3.2vw,40px);line-height:1.16;font-weight:400;margin:0 0 18px;max-width:18ch}
-  .intro p{color:var(--ink-soft);margin:0 0 14px;max-width:54ch}
-  .stats{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-  .stat{background:#fff;border-radius:12px;padding:20px 20px 22px;box-shadow:0 1px 2px rgba(9,47,35,.05)}
-  .stat strong{display:block;font-size:25px;font-weight:650;letter-spacing:-.02em}
-  .stat span{display:block;color:var(--ink-soft);font-size:13.5px;margin-top:6px;line-height:1.45}
-
-  .deep{background:radial-gradient(120% 120% at 15% 0%,#125741 0%,#0b3f31 55%,#082e24 100%);color:#fff;padding:74px 0 82px}
-  .deep .center{text-align:center;max-width:760px;margin:0 auto 40px}
-  .deep h2{font-size:clamp(25px,3vw,36px);font-weight:400;margin:0 0 14px}
-  .deep .center p{color:rgba(255,255,255,.78);margin:0}
-  .cards3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-  .gcard{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:24px}
-  .gcard h3{font-size:17.5px;margin:0 0 8px;font-weight:600}
-  .gcard .num{font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;color:#8fd3b4;margin:0 0 10px}
-  .gcard p{margin:0;color:rgba(255,255,255,.76);font-size:14.5px}
-
-  .compare{padding:78px 0}
-  .compare h2{font-size:clamp(26px,3vw,36px);font-weight:400;margin:0 0 10px}
-  .compare .sub{color:var(--ink-soft);max-width:64ch;margin:0 0 26px}
-  /* Ein Vergleich muss scrollen duerfen, aber nur in seinem eigenen Kasten.
-     Vorher wuchs die Tabelle aus dem Layout und schob die ganze Seite nach
-     rechts, auf dem Telefon um 245 px. */
-  .top-actions a.demo{background:#127a52;color:#fff;border:1px solid #0f6a47;padding:9px 14px;border-radius:999px;font-weight:600;text-decoration:none;font-size:14px;white-space:nowrap}
-  .top-actions a.demo:hover{background:#0f6a47}
-  .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;max-width:100%;min-width:0}
-  html,body{overflow-x:clip}
+  html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;overflow-x:clip}
+  body{margin:0;background:var(--bg);color:var(--ink);font:var(--fs-body)/1.6 var(--font);font-variant-numeric:tabular-nums;overflow-x:clip}
+  a{color:var(--accent);text-underline-offset:var(--sp-1)}
+  h1,h2,h3{letter-spacing:-.02em;margin-top:0}
+  h2{font-size:var(--fs-heading);line-height:1.15;font-weight:500;margin-bottom:var(--sp-3)}
+  h3{font-size:var(--fs-subhead);line-height:1.25;font-weight:650;margin-bottom:var(--sp-2)}
+  p{margin-top:0}
   code{overflow-wrap:anywhere}
-  table{border-collapse:collapse;width:100%;min-width:780px;font-size:14.5px}
-  th,td{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);vertical-align:top}
-  thead th{background:var(--mint-2);font-weight:650;font-size:13.5px}
-  tbody tr:last-child td{border-bottom:0}
-  td.ours{background:#f4fbf7;font-weight:600}
-  th.ours{background:var(--green);color:#fff}
-  .note{color:var(--ink-soft);font-size:13px;margin:12px 0 0}
+  a:focus-visible,button:focus-visible{outline:var(--focus-width) solid var(--focus);outline-offset:var(--sp-1);border-radius:var(--r-sm)}
+  .deep a:focus-visible,.cta a:focus-visible,.hero a:focus-visible{outline-color:var(--focus-dark)}
+  .wrap{max-width:var(--max);margin-inline:auto;padding-inline:var(--sp-6);width:100%}
 
-  .features{padding:12px 0 78px}
-  .features h2{font-size:clamp(26px,3vw,34px);font-weight:400;margin:0 0 12px}
-  .features .sub{color:var(--ink-soft);max-width:62ch;margin:0 0 32px}
-  .fgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:32px 26px}
-  .feat h3{font-size:16.5px;margin:0 0 6px}
-  .feat p{margin:0;color:var(--ink-soft);font-size:14.5px}
-  .feat .ico{width:36px;height:36px;border-radius:10px;background:var(--mint);display:grid;place-items:center;margin-bottom:12px}
-  .feat .ico svg{width:19px;height:19px;stroke:var(--green);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  /* Hero */
+  .hero{position:relative;min-height:min(760px,94vh);display:flex;flex-direction:column;color:var(--on-dark);overflow:hidden;background:var(--hero-surface)}
+  .scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .hero-inner{position:relative;z-index:2;display:flex;flex-direction:column;flex:1}
+  .hero-top{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:var(--sp-4);padding-block:var(--sp-4)}
+  .brand{display:inline-flex;align-items:center;gap:var(--sp-3);font-weight:650;font-size:var(--fs-subhead);color:var(--on-dark);text-decoration:none;min-height:var(--touch)}
+  .brand-mark{width:var(--sp-8);height:var(--sp-8);border-radius:var(--r-sm);background:var(--on-dark);display:grid;place-items:center}
+  .brand-mark svg{width:var(--icon);height:var(--icon);fill:var(--accent)}
+  .nav-main{display:flex;justify-content:center;align-items:center;gap:var(--sp-1);flex-wrap:wrap}
+  .nav-main a{display:inline-flex;align-items:center;min-height:var(--touch);padding-inline:var(--sp-3);color:var(--on-dark);text-decoration:none;font-size:var(--fs-sm);border-radius:var(--r-sm);transition:background-color var(--t)}
+  .nav-main a:hover{background:var(--on-dark-hover)}
+  .top-cta{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;justify-content:flex-end}
+  .top-cta a{display:inline-flex;align-items:center;justify-content:center;min-height:var(--touch);padding:var(--sp-2) var(--sp-4);border-radius:var(--r);text-decoration:none;font-size:var(--fs-sm);font-weight:650;transition:background-color var(--t),border-color var(--t),color var(--t)}
+  .top-cta .solid{background:var(--on-dark);color:var(--accent);border:var(--border) solid var(--on-dark)}
+  .top-cta .solid:hover{background:var(--surface-hover)}
+  .top-cta .line{color:var(--on-dark);border:var(--border) solid var(--on-dark-border)}
+  .top-cta .line:hover{background:var(--on-dark-hover)}
 
-  .audience{background:var(--mint-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:70px 0}
-  .audience h2{font-size:clamp(25px,3vw,34px);font-weight:400;margin:0 0 26px}
-  .aud-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
-  .aud h3{font-size:16px;margin:0 0 6px}
-  .aud p{margin:0;color:var(--ink-soft);font-size:14.5px}
+  .hero-middle{flex:1;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;padding-block:var(--sp-8) var(--sp-12)}
+  .hero-middle>*{width:100%;max-width:800px;min-width:0}
+  .hero-card{background:var(--bg);color:var(--ink);border-radius:var(--r-lg);padding:var(--sp-8);box-shadow:var(--shadow-card);text-align:center}
+  .hero-card h1{font-size:var(--fs-display);line-height:1.08;font-weight:650;letter-spacing:-.03em;margin-bottom:var(--sp-4);text-wrap:balance}
+  .hero-card .sub{font-size:var(--fs-subhead);line-height:1.5;color:var(--ink-soft);max-width:56ch;margin:0 auto}
+  .hero-card .cta-row{display:flex;gap:var(--sp-3);justify-content:center;flex-wrap:wrap;margin-top:var(--sp-8)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control);padding:var(--sp-3) var(--sp-6);border-radius:var(--r);background:var(--accent);color:var(--accent-ink);text-decoration:none;font-weight:650;font-size:var(--fs-sm);border:var(--border) solid var(--accent);cursor:pointer;text-align:center;transition:background-color var(--t),border-color var(--t),color var(--t)}
+  .btn.line{background:var(--bg);color:var(--ink);border-color:var(--line-control)}
+  .btn.line:hover{border-color:var(--accent);color:var(--accent)}
+  .hero-facts{display:flex;gap:var(--sp-2) var(--sp-4);justify-content:center;flex-wrap:wrap;margin-top:var(--sp-6);font-size:var(--fs-xs);color:var(--ink-soft)}
+  .hero-foot{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-4);flex-wrap:wrap;padding-block:var(--sp-4);font-size:var(--fs-xs);color:var(--on-dark-soft)}
+  .hero-foot a{display:inline-flex;align-items:center;min-height:var(--touch);color:var(--on-dark);text-decoration-color:var(--on-dark-line)}
 
-  .status{padding:74px 0}
-  .status h2{font-size:clamp(25px,3vw,34px);font-weight:400;margin:0 0 10px}
-  .status .sub{color:var(--ink-soft);max-width:62ch;margin:0 0 26px}
-  .panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:8px 22px}
-  .row{display:flex;gap:16px;align-items:flex-start;padding:14px 0;border-top:1px solid var(--line)}
-  .row:first-child{border-top:0}
-  .tag{font-size:12px;font-weight:650;padding:4px 9px;border-radius:99px;white-space:nowrap}
-  .tag.done{background:#e8f6ee;color:#0f6a37}
-  .tag.next{background:#eef3ff;color:#1b47b8}
+  /* Shared sections */
+  section{scroll-margin-top:var(--sp-4)}
+  .pad{padding-block:var(--sp-16)}
+  .pad-sm{padding-block:var(--sp-12)}
+  .surface-mint{background:var(--surface-mint)}
+  .surface{background:var(--surface);border-block:var(--border) solid var(--line)}
+  .head{max-width:720px;margin-bottom:var(--sp-8)}
+  .head p:last-child{color:var(--ink-soft);margin-bottom:0}
+  .head h2:last-child{margin-bottom:0}
 
-  .news{background:var(--green);color:#fff;padding:64px 0}
-  .news .wrap{display:grid;grid-template-columns:1.1fr .9fr;gap:36px;align-items:center}
-  .news h2{margin:0 0 10px;font-size:clamp(24px,2.6vw,32px);font-weight:400}
-  .news p{margin:0;color:rgba(255,255,255,.8);max-width:48ch;font-size:15px}
-  form.newsletter{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
-  form.newsletter input[type=email]{flex:1 1 240px;min-width:220px;padding:13px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);color:#fff;font:inherit}
-  form.newsletter input[type=email]::placeholder{color:rgba(255,255,255,.6)}
-  form.newsletter button{background:#fff;color:var(--green);border:0;padding:13px 18px;border-radius:10px;font:inherit;font-weight:650;cursor:pointer}
-  form.newsletter button:disabled{opacity:.6;cursor:default}
-  .consent{display:flex;gap:9px;align-items:flex-start;font-size:13px;color:rgba(255,255,255,.78);margin:12px 0 0;flex:1 1 100%}
-  .consent input{margin-top:3px}
-  .news-msg{flex:1 1 100%;font-size:14px;margin:8px 0 0;min-height:20px}
-  .news-msg.ok{color:#c8f2dc}
-  .news-msg.err{color:#ffd7d2}
-  .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+  /* Why */
+  .why-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-4)}
+  .why-card{background:var(--bg);border:var(--border) solid var(--line);border-radius:var(--r-lg);padding:var(--sp-6);min-width:0}
+  .why-card .idx{font-size:var(--fs-xs);font-weight:650;color:var(--accent);margin-bottom:var(--sp-3)}
+  .why-card p:last-child{margin-bottom:0;color:var(--ink-soft)}
 
-  .faq{padding:74px 0}
-  .faq h2{font-size:clamp(25px,3vw,33px);font-weight:400;margin:0 0 24px}
-  details{border-top:1px solid var(--line);padding:17px 0}
-  details:last-of-type{border-bottom:1px solid var(--line)}
-  summary{cursor:pointer;font-weight:600;font-size:16px;list-style:none;display:flex;justify-content:space-between;gap:16px}
-  summary::-webkit-details-marker{display:none}
-  summary::after{content:"+";color:var(--green-light);font-weight:400;font-size:20px;line-height:1}
-  details[open] summary::after{content:"–"}
-  details p{margin:12px 0 0;color:var(--ink-soft);max-width:74ch}
+  /* Verify */
+  .deep{background:var(--dark);color:var(--on-dark)}
+  .deep h2{color:var(--on-dark)}
+  .deep .lead{color:var(--on-dark-soft);max-width:64ch;margin-bottom:var(--sp-8);font-size:var(--fs-body)}
+  .cmd{background:var(--code-surface);border:var(--border) solid var(--line-dark);border-radius:var(--r-lg);padding:var(--sp-4);min-width:0;max-width:900px}
+  .cmd-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-4);margin-bottom:var(--sp-3)}
+  .cmd-head span{font-size:var(--fs-xs);font-weight:600;color:var(--code-muted)}
+  .copy{min-height:var(--touch);background:var(--code-control);color:var(--on-dark);border:var(--border) solid var(--code-control-line);border-radius:var(--r-sm);padding:var(--sp-2) var(--sp-4);font:var(--fs-xs) var(--font);cursor:pointer;transition:background-color var(--t)}
+  .copy:hover{background:var(--code-control-hover)}
+  .cmd pre{margin:0;padding:0;background:transparent;color:var(--code-ink);font:var(--fs-xs)/1.65 var(--mono);overflow-x:auto;max-width:100%;white-space:pre}
+  .links{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-4);margin-top:var(--sp-6);font-size:var(--fs-sm)}
+  .links a{display:inline-flex;align-items:center;min-height:var(--touch);color:var(--link-on-dark);text-decoration:none;border-bottom:var(--border) solid var(--link-on-dark-line)}
+  .links a:hover{color:var(--on-dark);border-bottom-color:var(--on-dark)}
 
-  .cta{background:var(--green-deep);color:#fff;padding:60px 0}
-  .cta .wrap{display:flex;justify-content:space-between;align-items:center;gap:26px;flex-wrap:wrap}
-  .cta h2{margin:0 0 8px;font-size:clamp(23px,2.6vw,31px);font-weight:400}
-  .cta p{margin:0;color:rgba(255,255,255,.78);max-width:54ch}
-  .cta a.btn{background:#fff;color:var(--green)}
-  footer{padding:28px 0 44px;color:var(--ink-soft);font-size:13.5px}
-  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  /* Limits */
+  .limits{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:var(--sp-12);align-items:start}
+  .limits .head{margin-bottom:0;position:sticky;top:var(--sp-6)}
+  .limits .head p:last-child{font-size:var(--fs-body)}
+  .limit-list{list-style:none;margin:0;padding:0;border-top:var(--border) solid var(--line)}
+  .limit-list li{padding-block:var(--sp-4);border-bottom:var(--border) solid var(--line)}
+  .limit-list p{margin:0;color:var(--ink-soft)}
+  .limit-list strong{display:block;color:var(--ink);font-weight:600}
+
+  /* Reporting */
+  .report{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:var(--sp-12);align-items:start}
+  .report .head{margin-bottom:0}
+  .report-body{font-size:var(--fs-body);color:var(--ink-soft);margin:0;max-width:64ch}
+  .report-body a{font-weight:600}
+
+  /* CTA */
+  .cta{background:var(--dark);color:var(--on-dark);padding-block:var(--sp-16)}
+  .cta .wrap{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-8);flex-wrap:wrap}
+  .cta h2{color:var(--on-dark);margin-bottom:var(--sp-2)}
+  .cta p{margin:0;color:var(--on-dark-soft);max-width:58ch}
+  .cta-row{display:flex;gap:var(--sp-3);flex-wrap:wrap}
+  .cta .btn{background:var(--on-dark);color:var(--accent);border-color:var(--on-dark)}
+  .cta .btn:hover{background:var(--surface-hover)}
+  .cta .btn.line{background:transparent;color:var(--on-dark);border-color:var(--on-dark-border)}
+  .cta .btn.line:hover{background:var(--on-dark-hover);color:var(--on-dark)}
+
+  footer{padding-block:var(--sp-8) var(--sp-12);color:var(--ink-soft);font-size:var(--fs-xs)}
+  footer .wrap{display:flex;justify-content:space-between;gap:var(--sp-4);flex-wrap:wrap}
   footer a{color:var(--ink-soft)}
+  footer a:hover{color:var(--accent)}
 
-  @media (max-width:940px){
-    .intro-grid,.news .wrap{grid-template-columns:1fr;gap:30px}
-    .cards3,.fgrid,.aud-grid{grid-template-columns:1fr 1fr}
-    .hero{min-height:auto;padding-bottom:8px}
-    .hero-middle{padding:14px 0 26px}
-    .hero-foot{flex-direction:column;align-items:flex-start;gap:10px}
-    .top-actions a.line{display:none}
+  @media (max-width:900px){
+    .hero-top{grid-template-columns:auto 1fr;padding-block:var(--sp-3)}
+    .nav-main{grid-column:1 / -1;grid-row:2;justify-content:flex-start;order:3}
+    .top-cta{justify-content:flex-end}
+    .why-grid,.limits,.report{grid-template-columns:minmax(0,1fr)}
+    .limits,.report{gap:var(--sp-6)}
+    .limits .head{position:static}
+    .hero{min-height:auto}
+    .hero-middle{padding-block:var(--sp-6) var(--sp-8)}
   }
-  @media (max-width:620px){
-    .stats,.cards3,.fgrid,.aud-grid{grid-template-columns:1fr}
-    .upload{padding:20px}
+  @media (max-width:700px){
+    .hero-card{padding:var(--sp-6)}
+    :root{--fs-display:36px}
+    .pad{padding-block:var(--sp-12)}
+    .pad-sm{padding-block:var(--sp-8)}
+    .hero-foot{flex-direction:column;align-items:flex-start;gap:var(--sp-1)}
+    footer a{display:inline-flex;align-items:center;min-height:var(--touch)}
   }
-
-  .install{background:#fff;padding:66px 0 74px;border-top:1px solid var(--line,#e6ece9)}
-  .install .sub{color:var(--ink-soft,#556);max-width:62ch;margin:0 0 22px}
-  .install pre{background:#0f2a24;color:#e8f5ef;padding:16px 18px;border-radius:10px;overflow-x:auto;max-width:100%;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0 0 22px}
-  .install ol{margin:0 0 18px 20px;padding:0;color:var(--ink-soft,#556);max-width:66ch}
-  .install ol li{margin:0 0 8px}
-  .install .more{font-size:14px}
+  @media (max-width:420px){
+    .wrap{padding-inline:var(--sp-4)}
+    .top-cta a{padding-inline:var(--sp-3)}
+  }
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *,*::before,*::after{transition-duration:.01ms!important}
+  }
 </style>
 </head>
 <body>
 
 <section class="hero" id="top">
   <svg class="scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
-    <defs>
-      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#0a2038"/><stop offset="45%" stop-color="#173b57"/>
-        <stop offset="72%" stop-color="#3c6a85"/><stop offset="100%" stop-color="#7fa3b3"/>
-      </linearGradient>
-      <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6d8ea3"/><stop offset="100%" stop-color="#3f5f74"/></linearGradient>
-      <linearGradient id="mid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a5b70"/><stop offset="100%" stop-color="#22394a"/></linearGradient>
-      <linearGradient id="near" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16293a"/><stop offset="100%" stop-color="#0b1a26"/></linearGradient>
-      <radialGradient id="glow" cx="0.78" cy="0.68" r="0.45">
-        <stop offset="0" stop-color="#f7d7a6" stop-opacity=".55"/>
-        <stop offset="60%" stop-color="#e7c39b" stop-opacity=".12"/>
-        <stop offset="100%" stop-color="#e7c39b" stop-opacity="0"/>
-      </radialGradient>
-      <filter id="soft" x="-10%" y="-10%" width="120%" height="130%"><feGaussianBlur stdDeviation="2.4"/></filter>
-    </defs>
-    <rect width="1440" height="900" fill="url(#sky)"/>
-    <rect width="1440" height="900" fill="url(#glow)"/>
-    <path d="M0 520 L180 360 L300 470 L430 330 L560 500 L700 380 L830 520 L960 400 L1100 540 L1240 430 L1440 560 L1440 900 L0 900 Z" fill="url(#far)" opacity=".45" filter="url(#soft)"/>
-    <path d="M0 640 L210 470 L350 600 L520 430 L690 620 L860 480 L1010 640 L1180 500 L1330 620 L1440 560 L1440 900 L0 900 Z" fill="url(#mid)" opacity=".9"/>
-    <path d="M0 900 L0 700 L240 560 L430 700 L620 580 L820 730 L1010 600 L1210 740 L1440 620 L1440 900 Z" fill="url(#near)"/>
-    <path d="M180 360 L232 412 L300 470 L258 470 Z" fill="#fff" opacity=".2"/>
-    <path d="M430 330 L500 412 L560 500 L468 470 Z" fill="#fff" opacity=".17"/>
-    <path d="M960 400 L1022 462 L1100 540 L988 500 Z" fill="#fff" opacity=".15"/>
-    <path d="M210 470 L262 520 L350 600 L300 600 Z" fill="#dfeaf2" opacity=".12"/>
-    <path d="M520 430 L580 492 L690 620 L600 596 Z" fill="#dfeaf2" opacity=".1"/>
-    <path d="M1010 640 L1076 692 L1180 780 L1080 760 Z" fill="#dfeaf2" opacity=".08"/>
+    <rect width="1440" height="900" fill="#0b2a44"/>
+    <path d="M0 520 L180 360 L300 470 L430 330 L560 500 L700 380 L830 520 L960 400 L1100 540 L1240 430 L1440 560 L1440 900 L0 900 Z" fill="#36566b" opacity=".6"/>
+    <path d="M0 640 L210 470 L350 600 L520 430 L690 620 L860 480 L1010 640 L1180 500 L1330 620 L1440 560 L1440 900 L0 900 Z" fill="#223b4d"/>
+    <path d="M0 900 L0 700 L240 560 L430 700 L620 580 L820 730 L1010 600 L1210 740 L1440 620 L1440 900 Z" fill="#132433"/>
+    <path d="M180 360 L232 412 L300 470 L258 470 Z" fill="#d7e4ec" opacity=".28"/>
+    <path d="M430 330 L500 412 L560 500 L468 470 Z" fill="#d7e4ec" opacity=".22"/>
+    <path d="M960 400 L1022 462 L1100 540 L988 500 Z" fill="#d7e4ec" opacity=".2"/>
+    <path d="M210 470 L262 520 L350 600 L300 600 Z" fill="#d7e4ec" opacity=".14"/>
+    <path d="M520 430 L580 492 L690 620 L600 596 Z" fill="#d7e4ec" opacity=".12"/>
   </svg>
 
-  <div class="wrap" style="display:flex;flex-direction:column;flex:1">
-    <div class="hero-top">
+  <div class="wrap hero-inner">
+    <header class="hero-top">
       <a class="brand" href="#top">
-        <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16l-6 5 6 5H4z"/></svg></span>
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16l-6 5 6 5H4z"/></svg></span>
         Sendwerk
       </a>
-      <div class="top-actions">
-        <a class="lang" href="de/" hreflang="de" lang="de">DE</a>
-        <a class="line" href="#install">Install</a>
-        <a class="demo" href="https://files.sebastianhochreiter.at/sendwerk-demo/">Live demo</a>
-        <a class="line" href="#comparison">Comparison</a>
-        <a class="solid" href="#newsletter">Newsletter</a>
+      <nav class="nav-main" aria-label="Sections">
+        <a href="#why">Why Sendwerk</a>
+        <a href="#verify">Verify</a>
+        <a href="#limits">Limits</a>
+        <a href="#report">Report</a>
+      </nav>
+      <div class="top-cta">
+        <a class="solid" href="https://files.sebastianhochreiter.at/sendwerk-demo/">Try the demo</a>
+        <a class="line" href="https://github.com/sebastianhochreiter/sendwerk">Read the code</a>
       </div>
-    </div>
+    </header>
 
     <div class="hero-middle">
-      <div class="upload" id="drop">
-        <div class="upload-head">
-          <span class="lockup">
-            <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16l-6 5 6 5H4z"/></svg></span>
-            Sendwerk
-          </span>
-          <span class="badge">Source you can audit</span>
-        </div>
-
-        <div class="lead-card">
-          <h1>Send files without a stranger reading along.</h1>
-<p style="margin:14px 0 0"><a href="https://www.bestpractices.dev/projects/18119"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/18119/badge" style="height:20px"></a></p>
-          <p>Self hosted, written in Rust, a 4.3 MB binary. No PHP, no Composer, no database server, no CDN, no third party fonts, no tracker.</p>
-        </div>
-
+      <div class="hero-card">
+        <h1>File transfer you can actually verify.</h1>
+        <p class="sub">Send and collect files on your own server. End-to-end encrypted by default, written in Rust, open source.</p>
         <div class="cta-row">
-          <a class="btn" href="#newsletter">Request a test account</a>
-          <a class="btn line" href="#comparison">Compare with the others</a>
+          <a class="btn" href="https://files.sebastianhochreiter.at/sendwerk-demo/">Try the demo</a>
+          <a class="btn line" href="https://github.com/sebastianhochreiter/sendwerk">Read the code</a>
         </div>
-
-        <ul class="checks">
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>5 MB of memory</strong> in idle, measured in December 2026</span></li>
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Files stay on your disk or in your S3 bucket, never with us</span></li>
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#127a52"/><path d="M7 12.4l3.2 3.2L17 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Resume after a broken connection, expiry date, download limit, ZIP</span></li>
-        </ul>
-
-        <div class="upload-foot">
-          <span>European servers, no advertising</span>
-          <a href="#faq">Common questions</a>
+        <div class="hero-facts">
+          <span>AES-256-GCM, quantum-resistant</span>
+          <span>One static binary</span>
+          <span>AGPL-3.0</span>
         </div>
       </div>
     </div>
 
     <div class="hero-foot">
-      <span class="chip">AGPL-3.0, <a href="https://github.com/sebastianhochreiter/sendwerk" style="color:inherit;text-decoration:underline">source on GitHub</a></span>
-      <span>File transfer for operators, not for ad networks</span>
+      <span>AGPL-3.0 · <a href="https://github.com/sebastianhochreiter/sendwerk">source on GitHub</a></span>
+      <span>No PHP. No database server. No CDN. No trackers.</span>
     </div>
   </div>
 </section>
 
-<section class="install" id="demo" style="border-top:0">
+<section class="pad surface-mint" id="why">
   <div class="wrap">
-    <h2>Open it and click through</h2>
-    <p class="sub">A running instance with nothing to install: upload a file, set a password, send it, look at the gallery, open the archive. Nothing is mailed and nothing is kept.</p>
-    <p style="margin:0 0 8px"><a class="solid" style="display:inline-block;padding:13px 20px;border-radius:10px;background:#127a52;color:#fff;text-decoration:none;font-weight:600" href="https://files.sebastianhochreiter.at/sendwerk-demo/">Open the live demo</a></p>
-    <p class="more" style="color:#556;font-size:14px">Access code e974b8b16adf18d75425d21a, then sign in with demo@sendwerk.local and sendwerk-demo. At most 60 MB per transfer and twelve files. Everything is deleted within the hour. Mails are off on purpose, so a demo can never be a relay.</p>
+    <div class="head">
+      <h2>Why Sendwerk</h2>
+    </div>
+    <div class="why-grid">
+      <article class="why-card">
+        <p class="idx">01</p>
+        <h3>Encrypted before it leaves the browser</h3>
+        <p>Files and file names are encrypted with AES-256-GCM, which is currently considered quantum-resistant. The key stays in the part of the link after #, which is never sent to the server. Your disk holds ciphertext.</p>
+      </article>
+      <article class="why-card">
+        <p class="idx">02</p>
+        <h3>Built in Rust, on purpose</h3>
+        <p>Sendwerk was written in Rust from day one to rule out whole classes of memory errors by design. Our server code contains no unsafe blocks outside tests.</p>
+      </article>
+      <article class="why-card">
+        <p class="idx">03</p>
+        <h3>Small enough to review</h3>
+        <p>One binary. No PHP, no database server, no CDN, no trackers. Fewer moving parts mean less to patch and less to trust.</p>
+      </article>
+      <article class="why-card">
+        <p class="idx">04</p>
+        <h3>Traceable releases</h3>
+        <p>Releases are built in public CI, signed with Sigstore and shipped with a software bill of materials.</p>
+      </article>
+    </div>
   </div>
 </section>
 
-<section class="install" id="install">
+<section class="pad deep" id="verify">
   <div class="wrap">
-    <h2>Install</h2>
-    <p class="sub">A server with Debian or Ubuntu, root, and a hostname if you want TLS. Everything else the script checks or asks for.</p>
-    <pre><code>curl -fsSL https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh | sudo bash</code></pre>
-    <ol>
-      <li>The script looks before it touches anything: Debian or Ubuntu, x86_64, systemd as PID 1, 1 GB free on /var, 256 MB RAM, and whether an installation already exists.</li>
-      <li>It loads the release binary, compares the SHA-256 with the published checksum, and stops when they differ.</li>
-      <li>It creates the user, the data directory, the environment file, the service, nginx with an 8 MB body limit, and a Let's Encrypt certificate when you give a hostname.</li>
-      <li>It prints the address and the access code, which is also in <code>/var/lib/sendwerk/access-code.txt</code>. A second run upgrades, <code>--uninstall</code> keeps the data.</li>
-    </ol>
-    <p class="more"><a href="https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md">The full guide: container, S3, mail, hardening</a></p>
-  </div>
-</section>
-
-<section class="intro" id="warum">
-  <div class="wrap intro-grid">
-    <div>
-      <span class="pill">Why Sendwerk exists</span>
-      <h2>Most services send your files. They also keep them.</h2>
-      <p>WeTransfer is paid for by advertising and upsells, SwissTransfer belongs to a Swiss cloud provider, Filemail sells subscriptions. All three are convenient, and all three mean the same thing: your files sit with a company you do not control, handled by a process you cannot inspect.</p>
-      <p>Sendwerk is the opposite. A service a university, an association or a law firm runs on its own server, with one binary that takes a minute to install and an evening to read. The files never leave the building, and the backup is a directory.</p>
-    </div>
-    <div class="stats">
-      <div class="stat"><strong>4.3 MB</strong><span>the whole binary, statically linked, no runtime environment</span></div>
-      <div class="stat"><strong>5 MB</strong><span>of memory in idle, no database process beside it</span></div>
-      <div class="stat"><strong>8</strong><span>chunks held at once, however many people are downloading</span></div>
-      <div class="stat"><strong>1</strong><span>directory to back up, no database to export</span></div>
-    </div>
-  </div>
-</section>
-
-<section class="deep">
-  <div class="wrap">
-    <div class="center">
-      <h2>Three properties you can measure</h2>
-      <p>No adjectives, only numbers and decisions that sit in the code.</p>
-    </div>
-    <div class="cards3">
-      <div class="gcard">
-        <p class="num">01 · Streaming</p>
-        <h3>Memory does not grow with load</h3>
-        <p>A download reads one chunk, hands it out and releases it. At most eight chunks at a time, no matter how many people are downloading. Eight chunks is the ceiling, so a hundred downloads cost what one costs.</p>
+    <h2>Don't trust us. Check.</h2>
+    <p class="lead">Verify the binary you downloaded against the public GitHub Actions workflow that built it.</p>
+    <div class="cmd">
+      <div class="cmd-head">
+        <span>verify a release</span>
+        <button class="copy" type="button" id="copy-cmd">Copy</button>
       </div>
-      <div class="gcard">
-        <p class="num">02 · No stack</p>
-        <h3>One process, no ecosystem</h3>
-        <p>No PHP-FPM, no Composer, no Node, no MariaDB. One systemd unit, one data directory, one binary. An update means: replace the file, restart the service, two seconds.</p>
-      </div>
-      <div class="gcard">
-        <p class="num">03 · Auditable</p>
-        <h3>Code you can read</h3>
-        <p>About 12,000 lines of Rust including tests, split into domain, storage, database and HTTP. Plus 188 unit tests and 120 checks in nine end-to-end runs, browser flows run in CI, a SECURITY.md, Dependabot and CI. If you want to, you read all of it in one evening.</p>
-      </div>
+      <pre id="cmd-text">cosign verify-blob \
+  --bundle sendwerk-x86_64-unknown-linux-musl.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/sebastianhochreiter/sendwerk/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  sendwerk-x86_64-unknown-linux-musl</pre>
+    </div>
+    <div class="links" aria-label="Project links">
+      <a href="https://github.com/sebastianhochreiter/sendwerk">Source code</a>
+      <a href="https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md">Security policy</a>
+      <a href="https://github.com/sebastianhochreiter/sendwerk/actions">CI results</a>
+      <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest/download/sendwerk-sbom.cdx.json">SBOM</a>
     </div>
   </div>
 </section>
 
-<section class="compare" id="comparison">
-  <div class="wrap">
-    <h2>The honest comparison</h2>
-    <p class="sub">WeTransfer, SwissTransfer and Filemail are good products for people who want to send something quickly. Sendwerk is for those who have to run the service themselves. The figures for the others come from their own pages, as of December 2026.</p>
-    <div class="tablewrap">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col"> </th>
-            <th scope="col" class="ours">Sendwerk</th>
-            <th scope="col">WeTransfer</th>
-            <th scope="col">SwissTransfer</th>
-            <th scope="col">FileSender</th>
-            <th scope="col">Nextcloud</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><th scope="row">Operation</th><td class="ours">your own server, one binary</td><td>the provider's cloud</td><td>Infomaniak cloud, CH</td><td>your own server</td><td>your own server, the whole suite</td></tr>
-          <tr><th scope="row">Technology</th><td class="ours">Rust, static, no runtime</td><td>proprietary</td><td>proprietary</td><td>PHP, SimpleSAMLphp, MySQL</td><td>PHP, database, apps</td></tr>
-          <tr><th scope="row">Source code</th><td class="ours">open, AGPL-3.0, auditable</td><td>no</td><td>no</td><td>open, BSD-3</td><td>open, AGPL</td></tr>
-          <tr><th scope="row">Where the files live</th><td class="ours">with you, disk or your own S3</td><td>with the provider, ad funded</td><td>Switzerland, Infomaniak data centres</td><td>with you</td><td>with you</td></tr>
-          <tr><th scope="row">Limits</th><td class="ours">no fixed size, quota per account</td><td>2 GB free, more by subscription</td><td>50 GB per transfer, 30 days</td><td>no fixed size</td><td>the server's storage</td></tr>
-          <tr><th scope="row">Installation</th><td class="ours">copy the binary, or one container with a volume</td><td>not applicable</td><td>not applicable</td><td>PHP stack, Composer, DB, SAML</td><td>LAMP stack, apps, updates</td></tr>
-          <tr><th scope="row">Memory footprint</th><td class="ours">5 MB idle</td><td>not applicable</td><td>not applicable</td><td>PHP-FPM pool depending on load</td><td>PHP plus database, several services</td></tr>
-          <tr><th scope="row">For whom</th><td class="ours">universities, associations, law firms, public bodies</td><td>private users, creatives</td><td>private users, small businesses</td><td>research networks</td><td>organisations that need collaboration</td></tr>
-        </tbody>
-      </table>
+<section class="pad" id="limits">
+  <div class="wrap limits">
+    <div class="head">
+      <h2>What we protect, and what we don't</h2>
+      <p>Encryption changes the trust model. These are the limits, written down before you find them the hard way.</p>
     </div>
-    <p class="note">No marketing: FileSender can do more than Sendwerk, SAML for example. Nextcloud can do far more, because it is a whole platform. The difference is the operation: one binary against a stack.</p>
+    <ul class="limit-list">
+      <li>
+        <p><strong>Encrypted transfers cannot be virus scanned, previewed, zipped or sent by Sendwerk's mail.</strong> You can switch encryption off per transfer, and the server then sees the files.</p>
+      </li>
+      <li>
+        <p><strong>Sizes, timestamps and file counts remain visible to the server.</strong></p>
+      </li>
+      <li>
+        <p><strong>The encryption code is delivered by your server.</strong> A compromised server could tamper with it.</p>
+      </li>
+      <li>
+        <p><strong>Anyone with the full link can open the files.</strong> Lose the link and they are gone.</p>
+      </li>
+      <li>
+        <p><strong>Sendwerk has not yet had an independent security audit, and it has not reached version 1.0.</strong></p>
+      </li>
+    </ul>
   </div>
 </section>
 
-<section class="features" id="funktionen">
-  <div class="wrap">
-    <h2>What is in it</h2>
-    <p class="sub">The everyday life of a transfer, without extra modules and without a plugin economy.</p>
-    <div class="fgrid">
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg></div><h3>A password on the link</h3><p>Argon2id in front of page, download and archive. The cookie that opens it is bound to that one transfer, so a forwarded link is not enough.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 11h4v4H7z"/><path d="M15 9v6M18 9v6"/></svg></div><h3>Look before you download</h3><p>Pictures as a gallery, PDF, text, video and audio inline with byte ranges so seeking works. A look does not count as a download.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div><h3>A virus scan before the link</h3><p>Point it at a clamd and every completed upload is streamed through INSTREAM, spoken in Rust. A hit closes the transfer, an unreachable scanner refuses the upload.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M6 20c0-3 3-5 6-5s6 2 6 5"/><path d="M3 4h4M17 4h4"/></svg></div><h3>Your university directory</h3><p>OIDC with PKCE, RS256 verified against the issuer keys. Optional allow list of mail domains, and staff of those domains become admins on first sign in.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="17" r="3"/></svg></div><h3>Yours, not ours</h3><p>Name, colour, logo and footer in four environment variables. A line of your own text on every transfer.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12h6l2-3 2 6 2-3h4"/></svg></div><h3>Hooks and an honest API</h3><p>One signed webhook per event for n8n and Zapier, and an OpenAPI description at /openapi.json that ships inside the binary.</p></div>
-
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></div><h3>Chunked upload with resume</h3><p>At 8 GB the connection decides. Sendwerk remembers which chunks arrived and sends only the rest after an interruption.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0114-5M20 12a8 8 0 01-14 5"/><path d="M4 4v4h4M20 20v-4h-4"/></svg></div><h3>Storage of your choice</h3><p>Disk or an S3 compatible bucket: Garage, MinIO, Hetzner, R2, Bunny, AWS. Switch with environment variables, without touching code.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></div><h3>Link or mail</h3><p>A link to pass on, or a message to several recipients in their language. Sent through your own mail server.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>Expiry and limit</h3><p>Available for up to 20 days, downloads can be capped. After that a background job removes the files, without anyone stepping in.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Accounts, quotas, log</h3><p>Sign in with Argon2id, sessions, administration with quotas in MB, blocking, and a log of what happened.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 12h11M4 12l4-4M4 12l4 4"/><path d="M15 5h4a1 1 0 011 1v12a1 1 0 01-1 1h-4"/></svg></div><h3>Ask for files</h3><p>You need the signed contract, three photos, a CSV. A link or a mail asks for them, with a deadline, a size range and a list of allowed kinds. Whoever answers needs no account.</p></div>
-      <div class="feat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 7h16v11a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><path d="M8 7V5a1 1 0 011-1h6a1 1 0 011 1v2"/></svg></div><h3>My transfers</h3><p>One page with all your own sends: state, downloads, expiry. Send the link again or delete everything, in two clicks.</p></div>
+<section class="pad-sm surface" id="report">
+  <div class="wrap report">
+    <div class="head">
+      <h2>Reporting a vulnerability</h2>
     </div>
-  </div>
-</section>
-
-<section class="audience">
-  <div class="wrap">
-    <h2>Who needs it</h2>
-    <div class="aud-grid">
-      <div class="aud"><h3>Universities</h3><p>Exam papers, raw data, course material. Self hosted, storage in the EU, sign in through the university directory by OIDC, SAML still missing.</p></div>
-      <div class="aud"><h3>Associations</h3><p>Photos, minutes, grant documents. A service a board member can look after.</p></div>
-      <div class="aud"><h3>Law firms and agencies</h3><p>Client confidentiality and client data. Nothing handed to third parties, no ad network in the data path.</p></div>
-      <div class="aud"><h3>Public bodies and businesses</h3><p>On premises, no cloud dependency, with a traceable log and controlled quotas.</p></div>
-    </div>
-  </div>
-</section>
-
-<section class="status" id="status">
-  <div class="wrap">
-    <h2>Honest state</h2>
-    <p class="sub">Sendwerk runs on a test instance but is not version 1.0 yet. What is listed here is tested, not planned.</p>
-    <div class="panel">
-      <div class="row"><span class="tag done">done</span><p style="margin:0">Upload with resume, streamed download, ZIP, mail with link, accounts with Argon2id, My transfers, administration with quotas and blocks, S3 or disk, cleanup job, German and English, password on a link, gallery, virus scan, branding, webhook, OIDC, access code by mail, QR code, browser encryption by default, 188 tests.</p></div>
-      <div class="row"><span class="tag next">next</span><p style="margin:0">SAML for universities, vouchers for guest uploads.</p></div>
-      <div class="row"><span class="tag next">later</span><p style="margin:0">Multi tenancy, load tests beyond 10 GB per file, packages for Debian and containers.</p></div>
-    </div>
-  </div>
-</section>
-
-<section class="news" id="newsletter">
-  <div class="wrap">
-    <div>
-      <h2>Sendwerk newsletter</h2>
-      <p>Rare, factual, one click to unsubscribe: new versions, security notes, and a line when SAML is done. No marketing, no advertising, your address is never passed on.</p>
-    </div>
-    <form class="newsletter" id="news-form" novalidate>
-      <label for="news-email" class="hp">Email</label>
-      <input id="news-email" name="email" type="email" placeholder="you@example.org" autocomplete="email" required>
-      <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button type="submit" id="news-btn">Subscribe</button>
-      <label class="consent" for="news-consent">
-        <input id="news-consent" name="consent" type="checkbox" required>
-        <span>I want to receive the Sendwerk newsletter and agree to my address being processed for sending it. I can unsubscribe at any time through the link in every mail.</span>
-      </label>
-      <p class="news-msg" id="news-msg" role="status" aria-live="polite"></p>
-    </form>
-  </div>
-</section>
-
-<section class="faq" id="faq">
-  <div class="wrap">
-    <h2>Common questions</h2>
-    <details>
-      <summary>Why not simply FileSender?</summary>
-      <p>FileSender is a good project and does more than Sendwerk today, SAML for example. But it is a PHP stack: web server, PHP-FPM, MySQL, Composer, SimpleSAMLphp. Anyone running that maintains five moving parts. Sendwerk is one binary. If you need SAML and have someone who likes PHP, FileSender is the more mature choice. If you want a service that takes five minutes to install and one evening to read, it is Sendwerk.</p>
-    </details>
-    <details>
-      <summary>Why not Nextcloud?</summary>
-      <p>Nextcloud is a collaboration platform, not a file transfer. To send the photos an association wants to send, you install PHP, a database, a web server and half a dozen apps that want monthly updates. Sendwerk does one thing.</p>
-    </details>
-    <details>
-      <summary>Is Sendwerk faster than WeTransfer?</summary>
-      <p>Probably not, and we do not claim it. Speed depends on the line, not on the framework. What is different: the memory footprint, the predictability under load, and the fact that nobody else sits in the data path.</p>
-    </details>
-    <details>
-      <summary>How large may files be?</summary>
-      <p>There is no fixed upper limit in the program. Data moves in chunks of 1 to 5 MB, so file size does not affect memory use. The operator sets the limit through quotas.</p>
-    </details>
-    <details>
-      <summary>What does it cost?</summary>
-      <p>No licence fees. You pay for the server and for the time to run it. We sell no subscriptions and plan none.</p>
-    </details>
-    <details>
-      <summary>What happens if the project goes quiet?</summary>
-      <p>Then you have the code, the licence and your data. There is no lock, no licence server, no telemetry calling home. A file transfer that keeps running without its vendor, that is the whole point.</p>
-    </details>
-    <details>
-      <summary>What does AGPL mean for me?</summary>
-      <p>Running it yourself, changing it and passing it on is free, for universities, associations and public bodies too. Anyone who offers Sendwerk as a service to others has to make the source of the running version available to those users, changes included. That keeps a hosted fork open instead of letting it end as a closed product. If that does not suit you, a commercial licence is available.</p>
-    </details>
-    <details>
-      <summary>Can I inspect the code?</summary>
-      <p>Yes. The repository is public: <a href="https://github.com/sebastianhochreiter/sendwerk">github.com/sebastianhochreiter/sendwerk</a>. Structure, tests and the security process are documented in the README and in SECURITY.md.</p>
-    </details>
+    <p class="report-body">Report privately via <a href="https://github.com/sebastianhochreiter/sendwerk/security/advisories/new">GitHub</a> or to <a href="mailto:info@sendwerk.eu">info@sendwerk.eu</a>. We confirm receipt within three working days. Critical issues get a fix within seven days, other accepted issues a fix or an explanation within 60 days.</p>
   </div>
 </section>
 
 <section class="cta">
   <div class="wrap">
     <div>
-      <h2>Run it yourself, in minutes</h2>
-      <p>The test instance is running. Access on request, for universities and associations with a look at the code.</p>
-      <p style="font-size:14px;opacity:.8">On a fresh Debian or Ubuntu, one line:
-      <code style="font-size:13px">curl -fsSL https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh | sudo bash</code></p>
+      <h2>Run it on your own server.</h2>
+      <p>AGPL-3.0, no licence fees. Commercial licence available.</p>
     </div>
-    <a class="btn" href="mailto:info@sebastianhochreiter.eu?subject=Sendwerk%20test%20account">Request a test account</a>
+    <div class="cta-row">
+      <a class="btn" href="https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md">Install guide</a>
+      <a class="btn line" href="mailto:info@sebastianhochreiter.eu?subject=Sendwerk">Talk to us</a>
+    </div>
   </div>
 </section>
 
@@ -506,73 +389,20 @@
   <div class="wrap">
     <span>Sendwerk · AGPL-3.0 · built in Vienna</span>
     <span>No tracking, no external fonts, no advertising cookies</span>
-    <span><a href="de/" hreflang="de" lang="de">DE</a></span>
+    <span><a href="https://github.com/sebastianhochreiter/sendwerk">GitHub</a> · <a href="https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md">Security</a></span>
   </div>
 </footer>
 
 <script>
   (function () {
-    var form = document.getElementById('news-form');
-    var button = document.getElementById('news-btn');
-    var message = document.getElementById('news-msg');
-    var consent = document.getElementById('news-consent');
-
-    function say(text, ok) {
-      message.textContent = text;
-      message.className = 'news-msg ' + (ok ? 'ok' : 'err');
-    }
-
-    form.addEventListener('submit', function (event) {
-      event.preventDefault();
-      var email = document.getElementById('news-email').value.trim();
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-        say('Please enter a valid email address.', false);
-        return;
-      }
-      if (!consent.checked) {
-        say('Please confirm the sending notice.', false);
-        return;
-      }
-
-      button.disabled = true;
-      say('Sending ...', true);
-
-      fetch('https://files.sebastianhochreiter.at/sendwerk/news/subscribe?lang=en', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          email: email,
-          consent_text: 'I want to receive the Sendwerk newsletter and agree to my address being processed for sending it.',
-          source: 'sendwerk landing en',
-          website: form.website.value
-        })
-      })
-        .then(function (response) { return response.json().catch(function () { return {}; }).then(function (body) { return { ok: response.ok, status: response.status, body: body }; }); })
-        .then(function (result) {
-          // The form asks for ?lang=en, so the server answers in English. The
-          // fallbacks only matter if that answer ever goes missing.
-          var answer = result.body && result.body.message;
-          if (result.ok) {
-            say(answer || 'Please confirm the mail in your inbox.', true);
-            form.reset();
-            return;
-          }
-          if (answer) {
-            say(answer, false);
-          } else if (result.status === 400) {
-            say('Please enter a valid email address.', false);
-          } else if (result.status === 429) {
-            say('Too many requests. Please try again later.', false);
-          } else if (result.status === 503) {
-            say('Sending is not set up right now. Please try again later.', false);
-          } else {
-            say('That did not work. Please try again later.', false);
-          }
-        })
-        .catch(function () {
-          say('No connection. Please try again later.', false);
-        })
-        .finally(function () { button.disabled = false; });
+    var button = document.getElementById('copy-cmd');
+    var text = document.getElementById('cmd-text').textContent;
+    if (!button || !navigator.clipboard) return;
+    button.addEventListener('click', function () {
+      navigator.clipboard.writeText(text).then(function () {
+        button.textContent = 'Copied';
+        setTimeout(function () { button.textContent = 'Copy'; }, 1600);
+      }, function () { button.textContent = 'Select and copy'; });
     });
   })();
 </script>

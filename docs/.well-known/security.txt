@@ -1,10 +1,10 @@
 # Security policy for Sendwerk, machine readable.
 # Humans read https://sendwerk.eu/security.html
 
-Contact: mailto:info@sebastianhochreiter.eu
+Contact: mailto:info@sendwerk.eu
 Contact: https://github.com/sebastianhochreiter/sendwerk/security/advisories/new
 Expires: 2027-12-31T23:59:00.000Z
-Preferred-Languages: en, de
+Preferred-Languages: en
 Canonical: https://sendwerk.eu/.well-known/security.txt
 Policy: https://sendwerk.eu/security.html
 

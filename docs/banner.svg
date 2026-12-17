@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-label="Sendwerk, a file transfer service in Rust">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-label="Sendwerk, file transfer you can actually verify">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0a2038"/>
@@ -28,7 +28,7 @@
 
   <g font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
     <text x="72" y="126" fill="#eaf6f1" font-size="64" font-weight="600" letter-spacing="-1.5">Sendwerk</text>
-    <text x="74" y="164" fill="#a8c6c0" font-size="21" font-weight="400">Send files without a stranger reading along.</text>
+    <text x="74" y="164" fill="#a8c6c0" font-size="21" font-weight="400">File transfer you can actually verify.</text>
 
     <g fill="#0f2a24" opacity=".55">
       <rect x="74" y="196" width="150" height="30" rx="15"/>
@@ -38,7 +38,7 @@
     </g>
     <g fill="#b9dcd2" font-size="14" font-weight="500">
       <text x="92" y="216">Rust, no runtime</text>
-      <text x="252" y="216">4.3 MB binary</text>
+      <text x="252" y="216">4.69 MB binary</text>
       <text x="394" y="216">AGPL-3.0</text>
       <text x="524" y="216">self hosted</text>
     </g>
