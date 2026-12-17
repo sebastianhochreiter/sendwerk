@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           components: rustfmt, clippy
 
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: x86_64-unknown-linux-musl
 
@@ -92,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - name: add the aarch64 musl target
         run: rustup target add aarch64-unknown-linux-musl
@@ -154,7 +154,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: dtolnay/rust-toolchain@e7034d06f556bc56f6786eea364de027532b4da5 # 1.89.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -172,7 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: x86_64-unknown-linux-musl
 
@@ -188,12 +188,12 @@ jobs:
       # Rust-Test sieht. Die Version ist festgelegt, nichts wird ungeprueft geholt.
       - name: a browser for the upload flow
         run: |
-          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
-          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          npm ci --prefix tests/e2e
+          tests/e2e/node_modules/.bin/playwright install --with-deps chromium
 
       - name: the flows
         env:
-          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+          NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
         run: bash tests/e2e/run.sh target/x86_64-unknown-linux-musl/release/sendwerk
 
   # Zwei Grenzen, die still verrutschen, wenn niemand sie bewacht: die Größe der
@@ -207,7 +207,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: x86_64-unknown-linux-musl
 
@@ -289,11 +289,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
       # Eine Messung, ein Ausdruck, eine Schwelle: die Zahl kommt aus dem
       # JSON-Bericht und nicht aus einer Textzeile, die man falsch greifen kann.
       - name: line coverage
@@ -330,8 +330,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: taiki-e/install-action@cargo-cyclonedx
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      - uses: taiki-e/install-action@c9e96e5db97e33ab5997463096073ca0a2321e8f # cargo-cyclonedx
       - name: build the list
         run: cargo cyclonedx --format json --all-features
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -344,7 +344,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: rustsec/audit-check@v2
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -354,7 +354,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: taiki-e/install-action@cargo-deny
+      - uses: taiki-e/install-action@6020ccea4c571552a930a0fd64cc1df0ae84c6a3 # cargo-deny
       - name: dependencies are allowed by deny.toml
         run: cargo deny check
 
@@ -449,7 +449,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: x86_64-unknown-linux-musl
 

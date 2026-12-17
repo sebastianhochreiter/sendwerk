@@ -15,7 +15,7 @@
 # that stalled at the same byte, again and again, on the CI runners, whichever
 # registry served it, and this build gates every merge. The slim image has no
 # such layer; musl-tools and pkg-config are installed below anyway.
-FROM public.ecr.aws/docker/library/rust:1.89-slim-bookworm AS build
+FROM public.ecr.aws/docker/library/rust:1.89-slim-bookworm@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0578bba4cfa285bfa37fe6 AS build
 
 # ring assembles C, so the musl target needs a musl C compiler even though the
 # result is a static Rust binary.
@@ -32,7 +32,7 @@ ENV CC_x86_64_unknown_linux_musl=musl-gcc
 RUN cargo build --release --locked --target x86_64-unknown-linux-musl \
  && strip target/x86_64-unknown-linux-musl/release/sendwerk
 
-FROM public.ecr.aws/docker/library/alpine:3.22
+FROM public.ecr.aws/docker/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 # The base image is rebuilt rarely; security fixes for openssl and busybox land
 # in the package index first. Upgrading here means the image is never older than

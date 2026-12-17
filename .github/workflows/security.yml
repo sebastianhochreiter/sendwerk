@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: taiki-e/install-action@osv-scanner
+      - uses: taiki-e/install-action@bc05f347166a019eb89ae23efed6941a4aeb7da3 # osv-scanner
       - name: Cargo.lock has no known vulnerabilities
         run: osv-scanner scan source --lockfile Cargo.lock
 
@@ -54,9 +54,9 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: taiki-e/install-action@cargo-mutants
+      - uses: taiki-e/install-action@c9e463e7e6cfa36ddea45a233b6383e7329f7747 # cargo-mutants
       - name: mutate the core and the database
         run: cargo mutants --package sendwerk-core --package sendwerk-db --in-place --no-shuffle || true
       - name: summary
