@@ -4,14 +4,15 @@
     "title": "Sendwerk",
     "version": "0.9.0",
     "summary": "Self hosted file transfer with resumable chunked uploads.",
-    "description": "Everything the web interface does goes through these endpoints. A chunk is the only unit that is uploaded, so a dropped connection resumes at the last chunk that was acknowledged and not at the start. Authenticate with the session cookie from /login, or with the access code in the X-Access-Code header.",
+    "description": "The upload and download flow of the web interface uses these endpoints. A chunk is the only unit that is uploaded, so a dropped connection resumes at the last chunk that was acknowledged and not at the start. Authenticate with the session cookie from /login, or with the access code in the X-Access-Code header. A guest who opens /v/<token> receives the sendwerk_voucher cookie; it allows POST /rest/transfer without a session, and transfers created that way belong to the issuer of the voucher.",
     "license": { "name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later" }
   },
   "servers": [{ "url": "/", "description": "This instance" }],
   "components": {
     "securitySchemes": {
       "session": { "type": "apiKey", "in": "cookie", "name": "sendwerk_session" },
-      "accessCode": { "type": "apiKey", "in": "header", "name": "X-Access-Code" }
+      "accessCode": { "type": "apiKey", "in": "header", "name": "X-Access-Code" },
+      "voucher": { "type": "apiKey", "in": "cookie", "name": "sendwerk_voucher", "description": "Set by opening a guest voucher link. Allows creating a limited number of transfers without a session; the transfers belong to the voucher issuer." }
     },
     "schemas": {
       "NewTransfer": {
@@ -59,7 +60,7 @@
       }
     }
   },
-  "security": [{ "session": [] }, { "accessCode": [] }],
+  "security": [{ "session": [] }, { "accessCode": [] }, { "voucher": [] }],
   "paths": {
     "/status": {
       "get": {
@@ -71,6 +72,7 @@
     "/rest/transfer": {
       "post": {
         "summary": "Start a transfer",
+        "description": "A guest voucher cookie may be used instead of a session. Each new transfer spends one voucher use; an exhausted, expired or revoked voucher answers 403.",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewTransfer" } } }
@@ -78,6 +80,7 @@
         "responses": {
           "200": { "description": "The empty transfer", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Transfer" } } } },
           "401": { "description": "Sign in first", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "The guest voucher is exhausted, expired or revoked", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "422": { "description": "A value out of range", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }

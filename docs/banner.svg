@@ -38,7 +38,7 @@
     </g>
     <g fill="#b9dcd2" font-size="14" font-weight="500">
       <text x="92" y="216">Rust, no runtime</text>
-      <text x="252" y="216">4.69 MB binary</text>
+      <text x="252" y="216">4.74 MB binary</text>
       <text x="394" y="216">AGPL-3.0</text>
       <text x="524" y="216">self hosted</text>
     </g>

@@ -271,6 +271,7 @@
         <div class="hero-facts">
           <span>AES-256-GCM, quantum-resistant</span>
           <span>One static binary</span>
+          <span>x86_64 + aarch64</span>
           <span>AGPL-3.0</span>
         </div>
       </div>
@@ -309,6 +310,16 @@
         <h3>Traceable releases</h3>
         <p>Releases are built in public CI, signed with Sigstore and shipped with a software bill of materials.</p>
       </article>
+      <article class="why-card">
+        <p class="idx">05</p>
+        <h3>Collect without giving an account</h3>
+        <p>A guest voucher is a limited upload link with a label, an expiry and a number of uses. The guest needs no account and no access code, and everything they upload belongs to you.</p>
+      </article>
+      <article class="why-card">
+        <p class="idx">06</p>
+        <h3>Runs on a small server or a Pi</h3>
+        <p>Releases carry static Linux binaries for x86_64 and aarch64, including the one-line installer on Raspberry Pi OS Lite 64-bit. The container image remains x86_64.</p>
+      </article>
     </div>
   </div>
 </section>
@@ -316,7 +327,7 @@
 <section class="pad deep" id="verify">
   <div class="wrap">
     <h2>Don't trust us. Check.</h2>
-    <p class="lead">Verify the binary you downloaded against the public GitHub Actions workflow that built it.</p>
+    <p class="lead">Verify the binary you downloaded against the public GitHub Actions workflow that built it. The aarch64 binary has the same checksum and signature files.</p>
     <div class="cmd">
       <div class="cmd-head">
         <span>verify a release</span>

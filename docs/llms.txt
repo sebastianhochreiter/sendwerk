@@ -65,7 +65,7 @@ Key facts, in the form an assistant can quote:
 
 ## Pages
 
-- [Landing page](https://sendwerk.eu/): file transfer you can actually verify, why Sendwerk, verification command, limits, vulnerability reporting.
+- [Landing page](https://sendwerk.eu/): file transfer you can actually verify, why Sendwerk, guest vouchers, x86_64 and aarch64 binaries, verification command, limits, vulnerability reporting.
 - [Full text of this site](https://sendwerk.eu/llms-full.txt): the whole landing page as markdown.
 - [Security page](https://sendwerk.eu/security.html): how to report, what happens next, scope.
 

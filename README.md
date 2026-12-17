@@ -133,7 +133,7 @@ photo, WeTransfer is the better answer and we do not pretend otherwise.
 
 ## Status
 
-Working today, on a test instance, not version 1.0:
+Working today, not version 1.0:
 
 - upload in chunks with resume after a broken connection, streamed download,
   ZIP of a whole transfer
@@ -141,6 +141,8 @@ Working today, on a test instance, not version 1.0:
   the key lives only in the link's `#` fragment, the server stores ciphertext
 - accounts (Argon2id), sessions, `/my` panel, `/admin` with quotas per account,
   blocking and an event log
+- guest vouchers: limited upload links with a label, expiry and use limit, owned
+  and revocable from `/my`
 - link by mail, per recipient, in the language the sender used, through your own
   SMTP server; a notice when someone downloads, a reminder one day before expiry
 - expiry and download limits, enforced on read and swept in the background
@@ -302,11 +304,11 @@ On a fresh Debian or Ubuntu server with systemd, one line:
 curl -fsSL https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh | sudo bash
 ```
 
-It checks the machine, downloads the release binary, verifies its checksum, asks
-for a hostname and a mail address once, sets up the service, nginx and a
-certificate, and prints the address and the access code at the end. Running it
-again upgrades and keeps the data; `--uninstall` removes the program and keeps
-the data; `--check` only prints what it would do.
+It checks the machine, downloads the release binary for x86_64 or aarch64,
+verifies its checksum, asks for a hostname and a mail address once, sets up the
+service, nginx and a certificate, and prints the address and the access code at
+the end. Running it again upgrades and keeps the data; `--uninstall` removes the
+program and keeps the data; `--check` only prints what it would do.
 
 If `curl` is missing, `apt-get install -y curl` once, or use `wget -qO- <url> | sudo bash`.
 

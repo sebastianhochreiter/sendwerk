@@ -1,7 +1,7 @@
 name: sendwerk
 services:
   sendwerk:
-    image: ghcr.io/sebastianhochreiter/sendwerk:v0.8.0
+    image: ghcr.io/sebastianhochreiter/sendwerk:v0.9.0
     container_name: sendwerk
     restart: unless-stopped
     ports:
