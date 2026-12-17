@@ -1,6 +1,6 @@
 services:
   sendwerk:
-    image: ghcr.io/sebastianhochreiter/sendwerk:v0.8.0
+    image: ghcr.io/sebastianhochreiter/sendwerk:v0.9.0
     volumes:
     - ${APP_DATA_DIR}/data:/data
     environment:

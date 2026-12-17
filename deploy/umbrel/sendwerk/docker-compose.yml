@@ -6,7 +6,7 @@ services:
       APP_PORT: 8732
       PROXY_AUTH_ADD: 'false'
   server:
-    image: ghcr.io/sebastianhochreiter/sendwerk:v0.8.0@sha256:8148efe2db2b6b8754b7337042e41bdb2ac8e2f14aea248d9b613c55762c9044
+    image: ghcr.io/sebastianhochreiter/sendwerk:v0.9.0@sha256:2ae9725e094e119ec4c0c7e2ffeb50636e810dc0f43681a3084bfd440250e51a
     user: 10001:10001
     restart: on-failure
     stop_grace_period: 30s

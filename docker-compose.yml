@@ -9,7 +9,7 @@
 
 services:
   sendwerk:
-    image: ghcr.io/sebastianhochreiter/sendwerk:v0.8.0
+    image: ghcr.io/sebastianhochreiter/sendwerk:v0.9.0
     # build: .   # uncomment to build from this checkout instead of pulling
     restart: unless-stopped
     # Longer than SENDWERK_SHUTDOWN_GRACE, or docker kills the process before it
