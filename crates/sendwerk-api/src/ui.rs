@@ -1463,7 +1463,9 @@ pub fn download_page(
     let nonce = crate::page_nonce();
     let script = format!(
         "{}{}",
-        VERIFY_JS.replace("PAGE_NONCE", &nonce),
+        VERIFY_JS
+            .replace("PAGE_NONCE", &nonce)
+            .replace("/*SHA256*/", SHA256_JS),
         GALLERY_SCRIPT.replace("PAGE_NONCE", &nonce)
     );
     shell(copy, &body, &script)
@@ -1471,6 +1473,7 @@ pub fn download_page(
 
 const VERIFY_JS: &str = r#"
 <script nonce="PAGE_NONCE">
+/*SHA256*/
 (() => {
   const en = document.documentElement.lang === "en";
   const bad = en
