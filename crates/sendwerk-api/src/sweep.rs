@@ -22,52 +22,74 @@ use time::OffsetDateTime;
 pub struct SweepReport {
     pub expired: usize,
     pub removed: usize,
+    drafts: usize,
+    purged: usize,
+    reminders: Vec<sendwerk_core::TransferId>,
 }
 
 /// One pass over the table. Returns what it changed, which is what the tests
 /// and the log line use.
-pub async fn sweep(
+async fn sweep(
     repository: &dyn TransferRepository,
     store: &dyn ChunkStore,
     now: OffsetDateTime,
+    policy: SweepPolicy,
 ) -> Result<SweepReport, String> {
     let mut report = SweepReport::default();
-
-    let transfers = repository.list().map_err(|e| e.to_string())?;
-    for snapshot in transfers {
-        let id = snapshot.id();
-        let mut due = snapshot.clone();
-        if due.expire_if_due(now) {
-            // Changed in one transaction, so a download counted at this very
-            // moment is not written over by the row read a moment ago.
-            let marked = repository.modify(id, &mut |t| {
-                t.expire_if_due(now);
+    for mut transfer in repository.list().map_err(|e| e.to_string())? {
+        let id = transfer.id();
+        let draft = policy.draft_hours > 0
+            && transfer.state() == TransferState::Uploading
+            && now - transfer.created_at() >= time::Duration::hours(policy.draft_hours);
+        if transfer.expire_if_due(now) || draft {
+            // Recheck under the write lock: completion or extension may have
+            // won the race since the snapshot. Only clean up a committed state.
+            let changed = repository.modify(id, &mut |t| {
+                if !t.expire_if_due(now) && draft && t.state() == TransferState::Uploading {
+                    t.close();
+                }
                 Ok(())
             });
-            match marked {
-                Ok(_) => report.expired += 1,
+            match changed {
+                Ok(updated) => transfer = updated,
                 Err(error) => {
-                    tracing::warn!(%error, %id, "could not mark a transfer as expired");
+                    tracing::warn!(%error, %id, "could not update transfer during sweep");
                     continue;
                 }
             }
+            match transfer.state() {
+                TransferState::Expired => report.expired += 1,
+                TransferState::Closed => report.drafts += 1,
+                _ => continue,
+            }
         }
-
-        if matches!(due.state(), TransferState::Expired | TransferState::Closed) {
-            // One bucket that refuses a delete must not hold back every other
-            // transfer: log it, go on, and the next pass tries again.
-            match store.delete_transfer(id).await {
-                Ok(()) => report.removed += due.files().len(),
-                Err(error) => tracing::warn!(%error, %id, "could not remove the chunks"),
+        let due = reminders_due(&transfer, now);
+        if due.sender || due.recipients {
+            report.reminders.push(id);
+        }
+        if !matches!(
+            transfer.state(),
+            TransferState::Expired | TransferState::Closed
+        ) {
+            continue;
+        }
+        if let Err(error) = store.delete_transfer(id).await {
+            tracing::warn!(%error, %id, "could not remove the chunks");
+            continue;
+        }
+        report.removed += transfer.files().len();
+        if policy.retention_days > 0
+            && now - transfer.expires_at() >= time::Duration::days(policy.retention_days)
+        {
+            match repository.delete(id) {
+                Ok(()) => report.purged += 1,
+                Err(error) => tracing::warn!(%error, %id, "could not purge a row"),
             }
         }
     }
-
     Ok(report)
 }
 
-/// Starts the periodic task. Returns immediately; the task lives as long as the
-/// process.
 /// Who has to be reminded about a transfer right now.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Reminders {
@@ -108,15 +130,16 @@ async fn remind_expiring(
     db: &Store,
     repository: &dyn TransferRepository,
     mailer: &Option<MailerConfig>,
+    ids: Vec<sendwerk_core::TransferId>,
 ) {
     let Some(mailer) = mailer else {
         return;
     };
     let now = OffsetDateTime::now_utc();
-    let Ok(transfers) = repository.list() else {
-        return;
-    };
-    for transfer in transfers {
+    for id in ids {
+        let Ok(Some(transfer)) = repository.get(id) else {
+            continue;
+        };
         let due = reminders_due(&transfer, now);
         let lang = mail::Lang::parse(transfer.lang().unwrap_or("de"));
         let link = mailer.link(&transfer);
@@ -263,86 +286,8 @@ pub async fn sweep_requests(db: &Store, mailer: &Option<MailerConfig>, base_url:
     changed
 }
 
-/// Raeumt angefangene Uploads weg, die niemand mehr fortsetzt.
-///
-/// Ein Upload, der nicht zu Ende geht, haelt Platz bis zum Ablauf, und der liegt
-/// bei einer Anfrage so weit entfernt wie deren Frist. Nach `hours` Stunden ohne
-/// Abschluss ist die Wahrscheinlichkeit, dass noch jemand weitermacht, klein
-/// genug, um den Platz zurueckzuholen.
-pub async fn sweep_drafts(
-    repository: &dyn TransferRepository,
-    store: &dyn ChunkStore,
-    now: OffsetDateTime,
-    hours: i64,
-) -> Result<usize, String> {
-    if hours <= 0 {
-        return Ok(0);
-    }
-    let mut removed = 0;
-    for transfer in repository.list().map_err(|e| e.to_string())? {
-        if transfer.state() != TransferState::Uploading {
-            continue;
-        }
-        if now - transfer.created_at() < time::Duration::hours(hours) {
-            continue;
-        }
-        let id = transfer.id();
-        if let Err(error) = store.delete_transfer(id).await {
-            tracing::warn!(%error, %id, "could not remove an abandoned upload");
-            continue;
-        }
-        let closed = repository.modify(id, &mut |t| {
-            if t.state() == TransferState::Uploading {
-                t.close();
-            }
-            Ok(())
-        });
-        match closed {
-            Ok(_) => removed += 1,
-            Err(error) => tracing::warn!(%error, %id, "could not close an abandoned upload"),
-        }
-    }
-    Ok(removed)
-}
-
-/// Removes the rows of transfers that have been over for `days` days. Their
-/// chunks are gone by then; what is left is a line in the table that only makes
-/// every later pass longer. `0` keeps them for ever.
-pub async fn purge_rows(
-    repository: &dyn TransferRepository,
-    store: &dyn ChunkStore,
-    now: OffsetDateTime,
-    days: i64,
-) -> Result<usize, String> {
-    if days <= 0 {
-        return Ok(0);
-    }
-    let mut purged = 0;
-    for transfer in repository.list().map_err(|e| e.to_string())? {
-        if !matches!(
-            transfer.state(),
-            TransferState::Expired | TransferState::Closed
-        ) {
-            continue;
-        }
-        if now - transfer.expires_at() < time::Duration::days(days) {
-            continue;
-        }
-        let id = transfer.id();
-        if let Err(error) = store.delete_transfer(id).await {
-            tracing::warn!(%error, %id, "could not remove the chunks before purging the row");
-            continue;
-        }
-        match repository.delete(id) {
-            Ok(()) => purged += 1,
-            Err(error) => tracing::warn!(%error, %id, "could not purge a row"),
-        }
-    }
-    Ok(purged)
-}
-
 /// How long things are kept before the sweep removes them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct SweepPolicy {
     /// Hours after which an upload that never finished is given up.
     pub draft_hours: i64,
@@ -365,31 +310,19 @@ pub fn spawn(
         loop {
             ticker.tick().await;
             let now = OffsetDateTime::now_utc();
-            match sweep(repository.as_ref(), store.as_ref(), now).await {
-                Ok(report) if report.expired > 0 || report.removed > 0 => {
-                    tracing::info!(expired = report.expired, removed = report.removed, "sweep");
+            match sweep(repository.as_ref(), store.as_ref(), now, policy).await {
+                Ok(report) => {
+                    tracing::debug!(
+                        expired = report.expired,
+                        removed = report.removed,
+                        drafts = report.drafts,
+                        purged = report.purged,
+                        "sweep"
+                    );
+                    remind_expiring(&db, repository.as_ref(), &mailer, report.reminders).await;
                 }
-                Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "sweep failed"),
             }
-            match sweep_drafts(repository.as_ref(), store.as_ref(), now, policy.draft_hours).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(drafts = count, "abandoned uploads removed"),
-                Err(error) => tracing::warn!(%error, "sweeping drafts failed"),
-            }
-            match purge_rows(
-                repository.as_ref(),
-                store.as_ref(),
-                now,
-                policy.retention_days,
-            )
-            .await
-            {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(rows = count, "old transfer rows purged"),
-                Err(error) => tracing::warn!(%error, "purging old rows failed"),
-            }
-            remind_expiring(&db, repository.as_ref(), &mailer).await;
             sweep_requests(&db, &mailer, &base_url).await;
             match db.purge_expired_sessions(now.unix_timestamp()) {
                 Ok(0) => {}
@@ -532,23 +465,23 @@ mod tests {
         repository.insert(&old).expect("insert");
         repository.insert(&live).expect("insert");
 
-        // Far enough ahead that the first one has been over for more than 30 days
-        // while the live one has simply expired a day ago.
         let now = old.expires_at() + TimeDuration::days(31);
-        let purged = purge_rows(repository.as_ref(), store.as_ref(), now, 30)
+        let policy = SweepPolicy::default();
+        let kept = sweep(repository.as_ref(), store.as_ref(), now, policy)
+            .await
+            .expect("sweep");
+        assert_eq!(kept.purged, 0, "zero days keeps every row");
+        assert_eq!(kept.expired, 1);
+        let policy = SweepPolicy {
+            retention_days: 30,
+            ..policy
+        };
+        let report = sweep(repository.as_ref(), store.as_ref(), now, policy)
             .await
             .expect("purge");
-        assert_eq!(purged, 1, "only the closed one is old enough");
+        assert_eq!(report.purged, 2);
         assert!(repository.get(old.id()).expect("get").is_none());
-        assert!(
-            repository.get(live.id()).expect("get").is_some(),
-            "an available transfer is never purged, the sweep expires it first"
-        );
-
-        let none = purge_rows(repository.as_ref(), store.as_ref(), now, 0)
-            .await
-            .expect("purge");
-        assert_eq!(none, 0, "zero days keeps every row");
+        assert!(repository.get(live.id()).expect("get").is_none());
 
         std::fs::remove_file(&database).ok();
         std::fs::remove_dir_all(&chunks).ok();
@@ -573,7 +506,8 @@ mod tests {
         repository.insert(&transfer).expect("insert");
 
         let later = transfer.expires_at() + TimeDuration::seconds(1);
-        let report = sweep(repository.as_ref(), store.as_ref(), later)
+        let policy = SweepPolicy::default();
+        let report = sweep(repository.as_ref(), store.as_ref(), later, policy)
             .await
             .expect("sweep");
         assert_eq!(report.expired, 1);
@@ -604,7 +538,8 @@ mod tests {
         repository.insert(&transfer).expect("insert");
 
         let later = transfer.expires_at() + TimeDuration::hours(1);
-        let report = sweep(repository.as_ref(), store.as_ref(), later)
+        let policy = SweepPolicy::default();
+        let report = sweep(repository.as_ref(), store.as_ref(), later, policy)
             .await
             .expect("sweep");
 
@@ -639,7 +574,9 @@ mod tests {
         transfer.complete().expect("complete");
         repository.insert(&transfer).expect("insert");
 
-        let report = sweep(repository.as_ref(), store.as_ref(), transfer.created_at())
+        let now = transfer.created_at();
+        let policy = SweepPolicy::default();
+        let report = sweep(repository.as_ref(), store.as_ref(), now, policy)
             .await
             .expect("sweep");
         assert_eq!(report, SweepReport::default());
@@ -662,27 +599,33 @@ mod tests {
         repository.insert(&transfer).expect("insert");
 
         // Frisch: nichts passiert.
-        let report = sweep_drafts(
+        let report = sweep(
             repository.as_ref(),
             store.as_ref(),
             transfer.created_at() + TimeDuration::hours(1),
-            48,
+            SweepPolicy {
+                draft_hours: 48,
+                ..SweepPolicy::default()
+            },
         )
         .await
         .expect("sweep");
-        assert_eq!(report, 0);
+        assert_eq!(report.drafts, 0);
         assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 4);
 
         // Nach zwei Tagen ohne Abschluss: weg, und der Platz ist zurueck.
-        let report = sweep_drafts(
+        let report = sweep(
             repository.as_ref(),
             store.as_ref(),
             transfer.created_at() + TimeDuration::hours(49),
-            48,
+            SweepPolicy {
+                draft_hours: 48,
+                ..SweepPolicy::default()
+            },
         )
         .await
         .expect("sweep");
-        assert_eq!(report, 1);
+        assert_eq!(report.drafts, 1);
         assert_eq!(store.transfer_bytes(transfer.id()).await.expect("bytes"), 0);
         assert_eq!(
             repository

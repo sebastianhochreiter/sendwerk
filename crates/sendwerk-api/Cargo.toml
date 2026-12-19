@@ -13,6 +13,10 @@ publish = false
 name = "sendwerk"
 path = "src/main.rs"
 
+[features]
+# Target and level RUST_LOG filters are built in. Enable this for span and field filters.
+advanced-logging = ["tracing-subscriber/env-filter"]
+
 [dependencies]
 axum = { workspace = true }
 bytes = { workspace = true }

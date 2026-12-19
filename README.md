@@ -7,7 +7,7 @@
   <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sebastianhochreiter/sendwerk?style=flat-square&color=127a52"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/sebastianhochreiter/sendwerk/checks.yml?branch=main&label=checks&style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-127a52?style=flat-square"></a>
-  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.74%20MB-127a52?style=flat-square">
+  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.25%20MiB-127a52?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
   <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64%20%2B%20aarch64-4a5568?style=flat-square&logo=linux&logoColor=white">
 </p>
@@ -47,7 +47,7 @@
 <p align="center">
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/sebastianhochreiter/sendwerk"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/sebastianhochreiter/sendwerk/badge"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
-  <img alt="unit tests" src="https://img.shields.io/badge/unit%20tests-193-127a52?style=flat-square">
+  <img alt="Rust tests" src="https://img.shields.io/badge/Rust%20tests-196-127a52?style=flat-square">
   <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-139%20in%2012%20flows-127a52?style=flat-square">
 </p>
 
@@ -133,7 +133,9 @@ photo, WeTransfer is the better answer and we do not pretend otherwise.
 
 ## Status
 
-Working today, not version 1.0:
+[0.9.1](CHANGELOG.md#091-2026-12-19) tightens browser security and reduces
+memory used by parallel downloads. See the [upgrade notes](DEPLOY.md#upgrading-to-091)
+for proxy settings and advanced logging. Sendwerk is still pre-1.0.
 
 - upload in chunks with resume after a broken connection, streamed download,
   ZIP of a whole transfer
@@ -242,14 +244,9 @@ and never reaches the volume.
 **Expiry is applied on read.** A transfer that ran out answers 410 even if the
 sweep has not run yet, so the answer does not depend on cron timing.
 
-And one property that is not a feature but a consequence of the shape: a download
-reads one chunk at a time, so memory does not grow with the number of people
-downloading. Measured on the test instance: 100 parallel downloads of a 20 MB
-file peak at 18 MB resident memory. Idle: 4.7 MB.
-
-The honest part of the comparison: FileSender still has SAML, Nextcloud is a
-platform. Sendwerk is one process, one directory to
-back up, around 5,400 lines of Rust you can read in an evening.
+Downloads share a budget of four speculative chunks. When all four slots are
+busy, other clients can still request the next chunk they need. Each active
+stream also uses memory for its current chunk and network buffers.
 
 ## One language
 
@@ -328,10 +325,11 @@ https://github.com/sebastianhochreiter/sendwerk-appstore
 
 ## Build from source
 
-Ten minutes on a Debian or Ubuntu host, no C toolchain needed for the binary:
+On Debian or Ubuntu, install the musl target and build tools as described in
+[DEPLOY.md](DEPLOY.md#1-build). The resulting binary is statically linked.
 
 ```bash
-cargo build --release --target x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl
 install -m 755 target/x86_64-unknown-linux-musl/release/sendwerk /opt/sendwerk/sendwerk
 ```
 
@@ -383,7 +381,7 @@ the internet, which is why the default is the other way round.
 ### Requirements
 
 Rust 1.89 or newer to build (edition 2024 alone needs 1.85, the dependency tree
-raises it to 1.89). Built and tested with 1.89.0 and 1.100.1. Linux x86_64 and aarch64 are what the
+raises it to 1.89). CI checks compatibility with 1.89.0 and tests with 1.100.1. Linux x86_64 and aarch64 are what the
 releases are built and tested for. The release binary is static, so the target
 host needs no C library, no Rust and no package manager.
 
@@ -402,7 +400,7 @@ is fine for a test on 127.0.0.1 and wrong for the internet.
 | `SENDWERK_SWEEP_SECONDS` | `300` | interval of the housekeeping pass |
 | `SENDWERK_RETENTION_DAYS` | `30` | days a finished transfer's row is kept after it expired, `0` keeps it |
 | `SENDWERK_TRUST_PROXY` | trusted | forwarding headers (`X-Real-IP`, `X-Forwarded-For`) are believed only from a loopback or private address, which is where a proxy sits; `0` ignores them always |
-| `SENDWERK_READ_SLOTS` | `8` | chunks held in memory at once across all downloads |
+| `SENDWERK_READ_SLOTS` | `8` | concurrent storage reads across downloads, independent of the prefetch budget |
 | `SENDWERK_SHUTDOWN_GRACE` | `20` | seconds a stop may take to finish open connections before the process leaves |
 | `SENDWERK_BASE_URL` | unset | public address with prefix, used for links in mail and on the newsletter pages |
 | `SENDWERK_AUTH_REQUIRED` | unset | sign in mandatory for uploads |
@@ -433,9 +431,11 @@ Further rules that hold on every instance:
   transaction, as does recording a chunk, so parallel requests cannot overrun
   the limit or lose each other's updates.
 - The preview of a file obeys expiry and the download limit like a download.
-  SVG is never shown inline, and every inline file is sent sandboxed.
+  SVG is never shown inline.
 - Every answer carries `X-Frame-Options: DENY`, `X-Content-Type-Options`,
-  `Referrer-Policy: no-referrer` and a Content-Security-Policy.
+  `Referrer-Policy: no-referrer` and a default of `Cache-Control: no-store`.
+  HTML pages use a fresh nonce for scripts and styles. Password hashing and
+  verification run outside the HTTP worker threads, two jobs at a time.
 - The access code is entered through a form (`POST /access`), is compared in
   constant time, and the cookie holds a digest of it, never the code. A code in
   the address (`/?code=`) is still accepted for old bookmarks and scripts, and
@@ -450,9 +450,8 @@ Further rules that hold on every instance:
 
 Known limits, stated plainly: a transfer's metadata is rewritten as one row per
 chunk, so very large files cost more per chunk than small ones; a download is
-counted when it starts, so resuming with a `Range` request counts again; and a
-chunk that is read for a download is held in memory whole, bounded by
-`SENDWERK_READ_SLOTS`.
+counted when it starts, so resuming with a `Range` request counts again; and
+`SENDWERK_READ_SLOTS` limits concurrent reads, not total process memory.
 
 End-to-end encryption in the browser is on by default: the box "Encrypt in the
 browser" is ticked, and the browser encrypts every chunk and the file names with
@@ -482,12 +481,21 @@ Report a vulnerability privately via GitHub or to info@sendwerk.eu. See
 
 ## Numbers, with their method
 
-- binary 4.74 MB, statically linked against musl (`stat -c %s` on the release build)
-- idle 4.7 MB RSS (`ps -o rss` on the test instance, 2026-12-12)
-- 100 parallel downloads of a 20 MB file peak at 18 MB, 40 peak at 16 MB
-- 193 tests, `cargo test --target x86_64-unknown-linux-musl`
-- around 5,400 lines of Rust without the test modules
-- builds and tests with Rust 1.89.0 and 1.100.1, targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
+The [0.9.1 candidate](https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482911537)
+built a 4,457,288-byte (4.25 MiB) static x86_64 musl binary. All 196 Rust
+tests and 14 end-to-end flows passed. Both x86_64 and aarch64 are tested.
+
+To reproduce the Linux download benchmark, run:
+
+```bash
+python3 tests/e2e/download_bench.py target/x86_64-unknown-linux-musl/release/sendwerk
+```
+
+With eight clients, server peak RSS was 19,524 KiB, compared with 26,168 KiB
+[in the baseline](https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482180510).
+The test uses 24 MiB per client, 2 MiB chunks, four read slots, local disk and
+loopback. RSS covers the whole server process, including upload. These runs
+used different CI hosts. They are not sizing guidance for production or S3.
 
 ## Licence
 

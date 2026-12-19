@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 # Edition 2024 alone needs 1.85; the dependency tree (uuid) needs 1.89, so that
 # is the honest floor. Cargo refuses older toolchains instead of failing oddly.
@@ -34,7 +34,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }

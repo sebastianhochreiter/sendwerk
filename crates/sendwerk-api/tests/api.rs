@@ -785,6 +785,7 @@ async fn a_range_request_returns_only_that_part() {
     .await;
 
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(body, payload[2..=5].to_vec());
     assert_eq!(headers["content-range"], "bytes 2-5/20");
     assert_eq!(headers["content-length"], "4");
@@ -831,6 +832,7 @@ async fn an_unsatisfiable_range_answers_416() {
     .await;
 
     assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["content-range"], "bytes */20");
 
     tokio::fs::remove_dir_all(&root).await.ok();
@@ -974,7 +976,7 @@ async fn only_the_marked_files_go_into_the_archive() {
         .uri(format!("/t/{id}/"))
         .body(Body::empty())
         .expect("request");
-    let (status, _, page) = raw(&app, request).await;
+    let (status, headers, page) = raw(&app, request).await;
     assert_eq!(status, StatusCode::OK);
     let page = String::from_utf8_lossy(&page);
     assert!(
@@ -989,10 +991,17 @@ async fn only_the_marked_files_go_into_the_archive() {
         page.contains("data-zip"),
         "there is a button for the selection"
     );
-    assert!(
-        page.contains("<script>"),
-        "the selection script is wrapped, not printed as text"
-    );
+    let csp = headers["content-security-policy"].to_str().expect("csp");
+    let nonce = csp
+        .split_once("script-src 'nonce-")
+        .expect("script policy")
+        .1
+        .split_once('\'')
+        .expect("nonce")
+        .0;
+    assert!(!nonce.is_empty());
+    assert!(page.contains(&format!("<script nonce=\"{nonce}\">")));
+    assert!(!page.contains("<script>"));
     assert!(
         page.contains("class=\"lightbox\" hidden"),
         "the page carries a lightbox"
@@ -1336,10 +1345,13 @@ async fn every_page_carries_the_protective_headers() {
             .unwrap_or_default()
             .to_string()
     };
+    assert_eq!(value("cache-control"), "no-store");
     assert_eq!(value("x-frame-options"), "DENY");
     assert_eq!(value("x-content-type-options"), "nosniff");
     assert_eq!(value("referrer-policy"), "no-referrer");
     let csp = value("content-security-policy");
+    assert!(!csp.contains("unsafe-inline"));
+    assert!(csp.contains("object-src 'none'"));
     assert!(csp.contains("frame-ancestors 'none'"), "csp was: {csp}");
     tokio::fs::remove_dir_all(&root).await.ok();
 }
@@ -1835,7 +1847,18 @@ async fn sign_in_answers_the_same_for_unknown_and_password_less_accounts() {
     let (known_status, _, known) = raw_text(&app, attempt("sso%40example.org")).await;
     let (unknown_status, _, unknown) = raw_text(&app, attempt("nobody%40example.org")).await;
     assert_eq!(known_status, unknown_status);
-    assert_eq!(known, unknown);
+    // The style nonce must change, but every other byte must match.
+    fn split_nonce(page: &str) -> (&str, &str, &str) {
+        let (before, tail) = page.split_once("<style nonce=\"").expect("style");
+        let (nonce, after) = tail.split_once('"').expect("nonce");
+        assert_eq!(nonce.len(), 64);
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+        (before, nonce, after)
+    }
+    let (a, first, b) = split_nonce(&known);
+    let (c, second, d) = split_nonce(&unknown);
+    assert_ne!(first, second);
+    assert_eq!((a, b), (c, d));
     std::fs::remove_dir_all(root).ok();
 }
 

@@ -2,11 +2,11 @@
 # glibc version to match. The linker is the one that ships with the toolchain.
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=--icf=safe"]
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=--icf=safe"]
 
 [alias]
 t = "test --target x86_64-unknown-linux-musl"

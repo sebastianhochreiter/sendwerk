@@ -14,7 +14,7 @@ copy of one directory and nothing else.
 
 ## What every definition assumes
 
-- the image `ghcr.io/sebastianhochreiter/sendwerk:v0.9.0`, pinned, never `latest`
+- the image `ghcr.io/sebastianhochreiter/sendwerk:v0.9.1`, pinned, never `latest`
 - one volume on `/data` for chunks and the database
 - `SENDWERK_AUTH_REQUIRED=1`, because every one of these platforms puts the app on
   the internet from the first second
@@ -51,6 +51,10 @@ image. It would also be the honest answer for Raspberry Pi users, which is the
 Umbrel audience.
 
 ## Version bump
+
+Umbrel stays on its last verified image until the new GHCR manifest is
+available. Update its tag, digest and app version together after publication.
+Never reuse the previous digest with a new tag.
 
 The image tag appears in `easypanel/meta.yaml`, `runtipi/.../config.json` and
 `runtipi/.../docker-compose.yml`, `umbrel/.../docker-compose.yml` (tag plus

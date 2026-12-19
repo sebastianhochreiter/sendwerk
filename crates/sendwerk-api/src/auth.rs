@@ -363,6 +363,39 @@ impl FromRequestParts<super::AppState> for CurrentUser {
     }
 }
 
+// Keep memory-hard work off Tokio's I/O threads. The blocking job owns the
+// permit even if the HTTP task is cancelled while Argon2 is running.
+async fn password_job<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = SLOTS.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn hash_async(password: &str) -> Result<String, String> {
+    let password = password.to_owned();
+    password_job(move || hash_password(&password)).await?
+}
+
+pub async fn verify_async(password: &str, hash: &str) -> bool {
+    let password = password.to_owned();
+    let hash = hash.to_owned();
+    password_job(move || verify_password(&password, &hash))
+        .await
+        .unwrap_or(false)
+}
+
+pub async fn dummy_async(password: &str) {
+    let password = password.to_owned();
+    let _ = password_job(move || spend_verify_time(&password)).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

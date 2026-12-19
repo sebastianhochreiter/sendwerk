@@ -37,7 +37,20 @@ const server = spawn(bin, [], {
 
   const browser = await chromium.launch();
   const page = await browser.newPage();
-  await page.goto(base + "/?lang=en");
+  await page.addInitScript(() => {
+    window.policyViolations = [];
+    document.addEventListener("securitypolicyviolation", (event) => {
+      window.policyViolations.push(event.effectiveDirective);
+    });
+  });
+  const first = await page.goto(base + "/?lang=en");
+  const policy = first.headers()["content-security-policy"] || "";
+  const nonce = await page.locator("script").first().evaluate((el) => el.nonce);
+  report("the script is authorized by the page policy",
+    !!nonce && policy.includes("'nonce-" + nonce + "'") && !policy.includes("unsafe-inline"));
+  await page.reload();
+  const next = await page.locator("script").first().evaluate((el) => el.nonce);
+  report("each response gets a fresh nonce", !!next && nonce !== next);
   // Encryption is on by default; this flow covers the plain path and its QR code.
   if (await page.isChecked("#e2ee")) await page.uncheck("#e2ee");
 
@@ -77,6 +90,8 @@ const server = spawn(bin, [], {
   const downloaded = Buffer.from(await (await fetch(`${base}/download/${id}/${view.files[0].id}`)).arrayBuffer());
   report("the download is identical byte for byte", downloaded.equals(payload), `${downloaded.length} bytes`);
 
+  const violations = await page.evaluate(() => window.policyViolations);
+  report("upload has no CSP violations", violations.length === 0, violations.join(", "));
   await browser.close();
 })().catch((error) => { console.log("  FAIL", error.message); results.push(false); })
   .finally(() => {

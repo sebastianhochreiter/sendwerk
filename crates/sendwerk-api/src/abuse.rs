@@ -97,18 +97,20 @@ fn page(lang: &str, pre: &str, body: &str) -> String {
     format!(
         r##"<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>
+<style nonce="{nonce}">
 :root{{--ink:#151a1f;--muted:#5c6673;--line:#e2e6eb;--accent:#1f5eff}}
 body{{margin:0;font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:#f5f6f8}}
 main{{max-width:640px;margin:0 auto;padding:40px 20px}}
 h1{{font-size:24px;margin:0 0 10px}}
 .card{{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px;margin-top:18px}}
 a{{color:var(--accent)}}
+.muted{{color:#5c6673;font-size:14px}}
 {style}
 </style></head><body><main><div class="abuse"><h1>{title}</h1><div class="card">{body}</div>
 <p><a href="{pre}/">{back}</a></p></div></main></body></html>"##,
         lang = if lang == "en" { "en" } else { "de" },
         title = t.title,
+        nonce = crate::page_nonce(),
         style = STYLE,
         body = body,
         pre = pre,
@@ -142,7 +144,7 @@ pub async fn page_get(State(state): State<AppState>, headers: HeaderMap) -> Resp
 
     let body = format!(
         r##"<p>{lead}</p>
-<p class="muted" style="color:#5c6673;font-size:14px">{address}</p>
+<p class="muted">{address}</p>
 <form method="post" action="{pre}/abuse">
   <label for="link">{link}</label>
   <input id="link" name="link" required placeholder="https://">
