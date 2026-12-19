@@ -51,6 +51,8 @@ x86_64.
 
 ## Don't trust us. Check.
 
+Sendwerk 0.9.1 gives each page a fresh nonce for scripts and styles. Parallel downloads share a read-ahead budget, and the static x86_64 binary fits in 4.25 MiB.
+
 Verify the binary you downloaded against the public GitHub Actions workflow that
 built it. The aarch64 binary has the same checksum and signature files.
 
@@ -62,6 +64,8 @@ cosign verify-blob \
   sendwerk-x86_64-unknown-linux-musl
 ```
 
+- Download the latest release: https://github.com/sebastianhochreiter/sendwerk/releases/latest
+- Changelog: https://github.com/sebastianhochreiter/sendwerk/blob/main/CHANGELOG.md
 - Source code: https://github.com/sebastianhochreiter/sendwerk
 - Security policy: https://github.com/sebastianhochreiter/sendwerk/blob/main/SECURITY.md
 - CI results: https://github.com/sebastianhochreiter/sendwerk/actions

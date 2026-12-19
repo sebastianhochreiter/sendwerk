@@ -3,6 +3,35 @@
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 
+## 0.9.1 (2026-12-19)
+
+### Security
+
+- Give each HTML response a fresh nonce for scripts and styles. Remove inline
+  event handlers, set `Cache-Control: no-store` by default and align the nginx
+  example with the application's referrer and content security policies.
+- Recheck one-time code validity in the transaction that consumes the code.
+  Run Argon2 work off the HTTP runtime with at most two concurrent jobs.
+- Build the container binary with Rust 1.100.1. The minimum supported Rust
+  version remains 1.89.
+
+### Performance
+
+- Reuse full download buffers, share a four-chunk prefetch budget across
+  downloads and verify concurrent downloads in a Linux loopback benchmark.
+- Index owners and code recipients in memory. Count transfers once per owner
+  on the admin page and scan the transfer table once per cleanup cycle.
+  Cleanup checks the committed transfer state before removing chunks.
+- Reduce the static binary size with linker optimizations and simpler default
+  log filtering. Build with `--features advanced-logging` for span and field
+  filters in `RUST_LOG`.
+
+### Upgrade
+
+No database migration is needed. The indexes rebuild on startup. If your
+proxy sets its own Content-Security-Policy, follow the [upgrade notes](DEPLOY.md#upgrading-to-091)
+and verify that it forwards Sendwerk's policy unchanged.
+
 ## 0.9.0 (2026-12-17)
 
 ### Added

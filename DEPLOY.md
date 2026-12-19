@@ -4,6 +4,24 @@ One host, one binary, one directory. This is the path that takes ten minutes,
 written for Debian or Ubuntu. Everything here has been run on a real host, not
 copied from a template.
 
+## Upgrading to 0.9.1
+
+Back up the redb file and chunks together before upgrading. Keep the existing
+volume and environment. The database format is unchanged. At startup Sendwerk
+reads the transfer table once to rebuild its owner and code-recipient indexes.
+Allow extra startup time and memory on installations with many transfers.
+
+Use the updated [nginx example](deploy/nginx-sendwerk.conf). Pass through the
+application's Content-Security-Policy and Cache-Control headers. Avoid a second
+static CSP on the same routes. Each page authorizes its own scripts and styles
+with a new nonce, so a proxy must never cache the HTML separately from its
+headers. After restarting, load the upload page twice, check for different
+nonces and test an upload and a download through the public URL.
+
+Standard builds support log levels and target directives such as
+`RUST_LOG=info,sendwerk_api=debug`. If you filter on span names or fields,
+add `--features advanced-logging` to the Cargo build command.
+
 ## 0a. The one liner
 
 On a fresh Debian or Ubuntu with systemd:
@@ -83,7 +101,7 @@ one of them asks for these in its own words:
 
 | what they ask | value |
 | --- | --- |
-| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.9.0` |
+| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.9.1` |
 | port | `8080` (HTTP inside the container) |
 | volume, mount path | `/data`, any size from 5 GB, or 1 GB with chunks in a bucket |
 | health check path | `/status` |
@@ -118,8 +136,8 @@ library and no Rust:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
-ls -l target/x86_64-unknown-linux-musl/release/sendwerk   # about 10.6 MB
+cargo build --release --locked --target x86_64-unknown-linux-musl
+ls -l target/x86_64-unknown-linux-musl/release/sendwerk   # about 4.25 MiB
 ```
 
 On a Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS use

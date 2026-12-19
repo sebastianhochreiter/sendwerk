@@ -28,6 +28,12 @@ Uploads are chunked and need a transfer id, a file id and a session cookie; the
 OpenAPI file names every step. Machine readable pointers live in
 `/.well-known/api-catalog`.
 
+## Browser responses
+
+Since 0.9.1 the application sends a fresh content security policy nonce with
+each HTML page. Forward the CSP header and the response body together. Do not
+cache login pages, transfer links or downloads. See the [proxy upgrade notes](https://github.com/sebastianhochreiter/sendwerk/blob/main/DEPLOY.md#upgrading-to-091).
+
 ## Reporting a vulnerability
 
 Not here. Use `https://github.com/sebastianhochreiter/sendwerk/security/advisories/new`

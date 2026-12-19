@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sendwerk",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "summary": "Self hosted file transfer with resumable chunked uploads.",
     "description": "The upload and download flow of the web interface uses these endpoints. A chunk is the only unit that is uploaded, so a dropped connection resumes at the last chunk that was acknowledged and not at the start. Authenticate with the session cookie from /login, or with the access code in the X-Access-Code header. A guest who opens /v/<token> receives the sendwerk_voucher cookie; it allows POST /rest/transfer without a session, and transfers created that way belong to the issuer of the voucher.",
     "license": { "name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later" }
