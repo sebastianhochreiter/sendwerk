@@ -9,7 +9,7 @@ https://github.com/sebastianhochreiter/sendwerk
 Send and collect files on your own server. End-to-end encrypted by default,
 written in Rust, open source.
 
-- Try the demo: https://files.sebastianhochreiter.at/sendwerk-demo/
+- Try the demo: https://demo.sendwerk.eu/
 - Read the code: https://github.com/sebastianhochreiter/sendwerk
 
 AES-256-GCM, quantum-resistant. One static binary. x86_64 + aarch64. AGPL-3.0.

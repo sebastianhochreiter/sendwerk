@@ -1,0 +1,25 @@
+http:
+  routers:
+    demo-sendwerk:
+      rule: "Host(`demo.sendwerk.eu`)"
+      entryPoints: [https]
+      service: demo-sendwerk
+      priority: 100
+      tls:
+        certResolver: letsencrypt
+    demo-sendwerk-http:
+      rule: "Host(`demo.sendwerk.eu`)"
+      entryPoints: [http]
+      service: demo-sendwerk
+      priority: 100
+      middlewares: [demo-sendwerk-redirect]
+  middlewares:
+    demo-sendwerk-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+    demo-sendwerk:
+      loadBalancer:
+        servers:
+          - url: "http://172.18.0.1:8101"

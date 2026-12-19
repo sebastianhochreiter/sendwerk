@@ -1,0 +1,8 @@
+[Unit]
+Description=Wipe the Sendwerk demo every hour
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl stop sendwerk-demo
+ExecStart=/bin/rm -rf /var/lib/sendwerk-demo/chunks /var/lib/sendwerk-demo/demo.redb
+ExecStart=/bin/systemctl start sendwerk-demo
