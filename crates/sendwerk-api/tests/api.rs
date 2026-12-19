@@ -2174,3 +2174,90 @@ async fn a_link_cannot_reach_a_file_from_another_transfer_or_leave_its_directory
 
     tokio::fs::remove_dir_all(&root).await.ok();
 }
+
+#[tokio::test]
+async fn a_file_digest_is_verified_at_upload_and_served_with_the_download() {
+    let (app, root) = app().await;
+    let content = b"abc";
+    let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    async fn begin(app: &axum::Router, content: &[u8]) -> (String, String) {
+        let (_, transfer) = send(
+            app,
+            post_json("/rest/transfer", json!({ "validity_days": 1 })),
+        )
+        .await;
+        let id = transfer["id"].as_str().expect("id").to_string();
+        let (_, file) = send(
+            app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": "abc.txt", "size": content.len() }),
+            ),
+        )
+        .await;
+        let file_id = file["file_id"].as_str().expect("file").to_string();
+        let (status, _) = send(
+            app,
+            put_bytes(
+                &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+                content,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        (id, file_id)
+    }
+
+    let (id, file_id) = begin(&app, content).await;
+    let (status, done) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{id}/complete"),
+            json!({ "sha256": { file_id.clone(): known } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "matching digest accepted: {done}");
+    assert_eq!(done["files"][0]["sha256"], known);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/download/{id}/{file_id}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-sendwerk-sha256")
+            .and_then(|value| value.to_str().ok()),
+        Some(known)
+    );
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(body.as_ref(), content);
+
+    // One changed byte, claimed under the old digest, closes the transfer.
+    let (bad_id, bad_file) = begin(&app, content).await;
+    let (status, bad) = send(
+        &app,
+        post_json(
+            &format!("/rest/transfer/{bad_id}/complete"),
+            json!({ "sha256": { bad_file: "0".repeat(64) } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad["error"], "digest_mismatch");
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}

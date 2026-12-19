@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.3 (2026-12-19)
+
+Upload and download integrity checks with SHA-256.
+
+### Added
+
+- A client may send a per-file SHA-256 map with `POST /rest/transfer/{id}/complete`.
+  The server hashes the stored bytes before scanning or publishing the link. A
+  mismatch closes the transfer and answers `422 digest_mismatch`.
+- Every file view now carries `sha256`, and downloads return `X-Sendwerk-SHA256`.
+  The plain download page and the encrypted download page verify the received
+  bytes in the browser and do not save a file on a mismatch. For encrypted
+  transfers the digest covers the ciphertext; AES-GCM still authenticates the
+  plaintext.
+- Regression tests for matching and mismatching upload digests and the download
+  header.
+
+### Upgrade
+
+Existing transfers keep `sha256: null`; new uploads record the digest automatically.
+No database migration is needed.
+
 ## 0.9.2 (2026-12-19)
 
 Virus scanning is enforced before links when clamd is configured; encrypted uploads are off by default.

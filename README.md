@@ -173,6 +173,12 @@ A link can also be more than a link:
   group headings and in the archive as folders.
 - a mail to the sender on the first download, once, with the file names and how
   many of the allowed downloads are used
+- file integrity: the upload client sends a SHA-256 per file, the server hashes the
+  stored bytes before the link exists, and a mismatch closes the transfer with
+  `422 digest_mismatch`. Downloads carry `X-Sendwerk-SHA256`; the browser checks
+  the hash before saving a single file or an encrypted download. For encrypted
+  transfers the digest covers the ciphertext, while AES-GCM authenticates the
+  plaintext.
 - a virus scan before the link exists: point `SENDWERK_CLAMAV_ADDR` at a clamd,
   every completed upload is scanned, a hit closes the transfer. The protocol is
   spoken directly, so there is no C library and no daemon in the image. While a

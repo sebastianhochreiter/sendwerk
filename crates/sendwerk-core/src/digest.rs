@@ -7,6 +7,32 @@
 
 use sha2::{Digest, Sha256};
 
+/// Incremental SHA-256 over the bytes as they are stored. Callers use this to
+/// hash a file chunk by chunk without holding the whole file in memory.
+pub struct Sha256Hasher(Sha256);
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Hasher {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Sha256::new())
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[must_use]
+    pub fn finish_hex(self) -> String {
+        hex(&self.0.finalize())
+    }
+}
+
 /// Lowercase hexadecimal SHA-256 of `data`.
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
