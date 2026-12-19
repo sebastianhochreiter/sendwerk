@@ -18,8 +18,19 @@ sed -n '/^FROM .*\/alpine:/,$p' Dockerfile |
 test "$(docker image inspect "sendwerk:$arch" --format '{{.Architecture}}')" = "$arch"
 docker run -d --name smoke -p 127.0.0.1:8080:8080 "sendwerk:$arch"
 trap 'docker rm -f smoke' EXIT
-curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/status |
-  grep -q '"status":"ok"'
+# Docker may accept the TCP connection before Sendwerk binds the port.
+ready=false
+for attempt in {1..30}; do
+  if curl -fs --max-time 2 http://127.0.0.1:8080/status | grep -q '"status":"ok"'; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+if [[ $ready != true ]]; then
+  docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}}' smoke
+  exit 1
+fi
 if [[ $GITHUB_REF == refs/tags/v* ]]; then
   docker save "sendwerk:$arch" | gzip > "dist/$arch.tar.gz"
 fi

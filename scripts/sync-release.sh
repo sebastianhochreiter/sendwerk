@@ -33,6 +33,16 @@ if [[ $1 == verify ]]; then
   [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
   docker buildx imagetools inspect --raw "ghcr.io/$repo@$digest" |
     jq -e '[.manifests[].platform | select(.os=="linux").architecture] | sort == ["amd64","arm64"]'
+  # Copy without executing the downloaded image. Each platform must contain
+  # the exact binary verified above, even if a registry tag was moved.
+  for pair in amd64:x86_64 arm64:aarch64; do
+    arch=${pair%:*}
+    bin=sendwerk-${pair#*:}-unknown-linux-musl
+    id=$(docker create --pull=always --platform "linux/$arch" "ghcr.io/$repo@$digest")
+    docker cp "$id:/usr/local/bin/sendwerk" "$tmp/$arch"
+    docker rm "$id"
+    cmp "$tmp/$arch" "$tmp/$bin"
+  done
   size=$(stat -c %s "$tmp/sendwerk-x86_64-unknown-linux-musl")
   python3 scripts/release_sync.py render "$tag" "$size" "$digest"
   git diff --check
@@ -71,22 +81,23 @@ sync_pr() (
     pr=$(gh pr create -R "$remote" -H "$branch" -B main --title "Sync Sendwerk $tag" \
       --body "Generated from the verified binaries and multi-platform image for $tag.")
   fi
-  # Wait for the expected checks, including on the store without branch rules.
+  # Fine-grained personal tokens support the Actions API. The Checks API
+  # would require a GitHub App. Match the exact PR head and workflow file.
+  workflow=.github/workflows/checks.yml
+  if [[ $remote != "$repo" ]]; then workflow=.github/workflows/test.yml; fi
   for attempt in {1..100}; do
-    checks=$(gh api "repos/$remote/commits/$sha/check-runs" --jq '.check_runs')
-    if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "cancelled")' <<<"$checks"; then
+    runs=$(gh api "repos/$remote/actions/runs?head_sha=$sha&event=pull_request" --jq '.workflow_runs')
+    if jq -e 'any(.[]; .status=="completed" and .conclusion!="success" and .conclusion!="skipped")' \
+        <<<"$runs" >/dev/null; then
       echo "::error::Failed checks on $pr"; exit 1
     fi
-    required='["validate"]'
-    if [[ $remote == "$repo" ]]; then
-      required='["test","musl","musl-arm64","msrv","e2e","size","audit","licences"]'
-    fi
-    if jq -e --argjson names "$required" '
-        ($names - [.[] | select(.conclusion=="success") | .name] | length)==0 and
-        all(.[]; .conclusion=="success" or .conclusion=="skipped")' <<<"$checks"; then
+    if jq -e --arg workflow "$workflow" '
+        any(.[]; .path==$workflow and .conclusion=="success") and
+        all(.[]; .status=="completed")' <<<"$runs" >/dev/null; then
       test "$(latest)" = "$tag"
       test "$(gh api "repos/$remote/branches/main" --jq .commit.sha)" = "$(git rev-parse HEAD^)"
-      gh pr merge "$pr" -R "$remote" --squash --match-head-commit "$sha"
+      gh api -X PUT "repos/$remote/pulls/${pr##*/}/merge" -f sha="$sha" -f merge_method=squash |
+        jq -e '.merged == true'
       exit 0
     fi
     sleep 12

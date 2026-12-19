@@ -36,7 +36,7 @@ latest release and select the asset for the host.
 
 Set the Sendwerk Actions secret `RELEASE_SYNC_TOKEN` to a fine-grained token
 limited to `sendwerk` and `sendwerk-appstore`. Grant Contents and Pull requests
-read/write and Checks read if available. The account must be able to merge
+read/write and Actions read. The account must be able to merge
 in both repositories. Use a short expiry and rotate before expiry. Do not
 grant administration or workflow write access. Keep branch protection on.
 The normal Actions token cannot write to the other repository and PRs it

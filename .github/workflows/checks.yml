@@ -29,6 +29,7 @@ jobs:
           python3 scripts/release_sync.py check
           bash -n scripts/package-linux.sh
           bash -n scripts/sync-release.sh
+          bash tests/test_release_workflow.sh
           if [[ $GITHUB_REF == refs/tags/v* ]]; then
             python3 scripts/release_sync.py tag "$GITHUB_REF_NAME"
           fi
