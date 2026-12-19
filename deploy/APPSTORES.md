@@ -14,7 +14,7 @@ copy of one directory and nothing else.
 
 ## What every definition assumes
 
-- the image `ghcr.io/sebastianhochreiter/sendwerk:v0.9.1`, pinned, never `latest`
+- the image `ghcr.io/sebastianhochreiter/sendwerk:v0.9.2`, pinned, never `latest`
 - one volume on `/data` for chunks and the database
 - `SENDWERK_AUTH_REQUIRED=1`, because every one of these platforms puts the app on
   the internet from the first second

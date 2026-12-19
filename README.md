@@ -133,7 +133,7 @@ photo, WeTransfer is the better answer and we do not pretend otherwise.
 ## Status
 
 <!-- release:start -->
-[Sendwerk 0.9.1](CHANGELOG.md#091-2026-12-19) — Browser security and lower memory use during parallel downloads.
+[Sendwerk 0.9.2](CHANGELOG.md#092-2026-12-19) — Virus scanning is enforced before links when clamd is configured; encrypted uploads are off by default.
 <!-- release:end -->
 
 See the [deployment and upgrade notes](DEPLOY.md).
