@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -56,13 +57,17 @@ def benchmark(server):
             raise ValueError("download mismatch")
 
     for clients in (1, 8):
-        start = time.perf_counter()
-        with concurrent.futures.ThreadPoolExecutor(clients) as pool:
-            list(pool.map(download, range(clients)))
-        elapsed = time.perf_counter() - start
+        rates = []
+        for _ in range(3):
+            start = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(clients) as pool:
+                list(pool.map(download, range(clients)))
+            elapsed = time.perf_counter() - start
+            rates.append(round(24 * clients / elapsed, 1))
         status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
         peak = next(line for line in status if line.startswith("VmHWM:"))
-        print(f"download-bench clients={clients} {24*clients/elapsed:.1f} MiB/s {peak}")
+        print(f"download-bench clients={clients} {statistics.median(rates)} MiB/s "
+              f"{peak} samples={rates}")
 
 
 if __name__ == "__main__":

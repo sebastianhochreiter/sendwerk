@@ -1998,9 +1998,7 @@ document.querySelectorAll('.copy').forEach(function (button) {{
         },
         items = voucher_items,
         empty = if voucher_items.is_empty() {
-            format!(
-                r#"<li class="transfer"><p class="meta no-margin">{empty_vouchers}</p></li>"#
-            )
+            format!(r#"<li class="transfer"><p class="meta no-margin">{empty_vouchers}</p></li>"#)
         } else {
             String::new()
         },

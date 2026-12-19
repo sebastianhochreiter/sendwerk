@@ -1847,7 +1847,18 @@ async fn sign_in_answers_the_same_for_unknown_and_password_less_accounts() {
     let (known_status, _, known) = raw_text(&app, attempt("sso%40example.org")).await;
     let (unknown_status, _, unknown) = raw_text(&app, attempt("nobody%40example.org")).await;
     assert_eq!(known_status, unknown_status);
-    assert_eq!(known, unknown);
+    // The style nonce must change, but every other byte must match.
+    fn split_nonce(page: &str) -> (&str, &str, &str) {
+        let (before, tail) = page.split_once("<style nonce=\"").expect("style");
+        let (nonce, after) = tail.split_once('"').expect("nonce");
+        assert_eq!(nonce.len(), 64);
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+        (before, nonce, after)
+    }
+    let (a, first, b) = split_nonce(&known);
+    let (c, second, d) = split_nonce(&unknown);
+    assert_ne!(first, second);
+    assert_eq!((a, b), (c, d));
     std::fs::remove_dir_all(root).ok();
 }
 
