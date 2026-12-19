@@ -43,7 +43,7 @@ Key facts, in the form an assistant can quote:
   sudo bash`. It checks the machine, verifies the release checksum, sets up
   systemd, nginx and a certificate, and prints the access code.
 Release: Sendwerk 0.9.1 — Browser security and lower memory use during parallel downloads. Linux binaries and containers for amd64 and arm64.
-- The 0.9.1 candidate passed 196 Rust tests and 14 end-to-end flows. Eight
+- The 0.9.1 release passed 196 Rust tests and 14 end-to-end flows. Eight
   concurrent downloads on loopback with local disk and 24 MiB per client
   yielded a server peak RSS of 19,524 KiB. See https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482911537.
 - Guest vouchers: an account holder creates a link on `/my` with a label, at most 90 days and at most 20 uploads. The guest needs no account and no instance access code; every transfer they create belongs to the issuing account. Revoking the voucher invalidates the link at once.

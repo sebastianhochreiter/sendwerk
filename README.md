@@ -479,8 +479,8 @@ Report a vulnerability privately via GitHub or to info@sendwerk.eu. See
 
 ## Numbers, with their method
 
-The [0.9.1 candidate](https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482911537)
-built a 4,457,288-byte (4.25 MiB) static x86_64 musl binary. All 196 Rust
+The [0.9.1 release](https://github.com/sebastianhochreiter/sendwerk/releases/tag/v0.9.1)
+built a 4,461,640-byte (4.25 MiB) static x86_64 musl binary. All 196 Rust
 tests and 14 end-to-end flows passed. Both x86_64 and aarch64 are tested.
 
 To reproduce the Linux download benchmark, run:
