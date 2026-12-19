@@ -50,7 +50,7 @@ one-line installer on Raspberry Pi OS Lite 64-bit.
 
 ## Don't trust us. Check.
 
-Release: Sendwerk 0.9.3 — Upload and download integrity checks with SHA-256. Linux binaries and containers for amd64 and arm64.
+Release: Sendwerk 0.9.4 — Browser download verification on plain links actually has the SHA-256 helper. Linux binaries and containers for amd64 and arm64.
 
 Verify the binary you downloaded against the public GitHub Actions workflow that
 built it. The aarch64 binary has the same checksum and signature files.
