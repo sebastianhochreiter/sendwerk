@@ -1747,6 +1747,11 @@ async fn admin_page(
         .map(|file| file.size())
         .sum();
 
+    let mut counts = HashMap::<&str, usize>::new();
+    for owner in transfers.iter().filter_map(|transfer| transfer.owner()) {
+        *counts.entry(owner).or_default() += 1;
+    }
+
     let rows: Vec<ui::AdminUser> = users
         .iter()
         .map(|entry| ui::AdminUser {
@@ -1757,10 +1762,7 @@ async fn admin_page(
                 .ok()
                 .and_then(|stamp| stamp.format(&DATE_FORMAT).ok())
                 .unwrap_or_default(),
-            transfers: transfers
-                .iter()
-                .filter(|transfer| transfer.owner() == Some(entry.id.as_str()))
-                .count(),
+            transfers: counts.get(entry.id.as_str()).copied().unwrap_or_default(),
             disabled: entry.disabled,
             quota: entry
                 .quota_bytes
@@ -1999,15 +2001,19 @@ pub fn router(state: AppState) -> Router {
 async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    let is_html = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/html"));
     let kind = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
+        .unwrap_or_default();
+    let is_html = kind.starts_with("text/html");
+    let is_preview = kind.starts_with("image/")
+        || kind.starts_with("video/")
+        || kind.starts_with("audio/")
+        || kind.starts_with("text/plain");
+    // Transfer links, account pages and range responses can all carry private data.
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     headers
         .entry(header::X_CONTENT_TYPE_OPTIONS)
         .or_insert(HeaderValue::from_static("nosniff"));
@@ -2026,14 +2032,10 @@ async fn security_headers(request: Request, next: Next) -> Response {
                 HeaderValue::from_static(
                     "default-src 'self'; script-src 'self' 'unsafe-inline'; \
                      style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
-                     frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                     frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
                 ),
             );
-        } else if kind.starts_with("image/")
-            || kind.starts_with("video/")
-            || kind.starts_with("audio/")
-            || kind.starts_with("text/plain")
-        {
+        } else if is_preview {
             // A file shown inline is content, not a page of ours.
             headers.insert(
                 header::CONTENT_SECURITY_POLICY,
@@ -2834,7 +2836,15 @@ fn slice_chunk(bytes: Vec<u8>, chunk_start: u64, start: u64, end: u64) -> Option
     let to = (end + 1)
         .saturating_sub(chunk_start)
         .min(bytes.len() as u64) as usize;
-    (from < to).then(|| bytes[from..to].to_vec())
+    // Move whole chunks into the stream. Copy only boundary fragments so
+    // a small range does not keep a whole chunk alive while the client reads.
+    if from >= to {
+        None
+    } else if from == 0 && to == bytes.len() {
+        Some(bytes)
+    } else {
+        Some(bytes[from..to].to_vec())
+    }
 }
 
 /// One chunk on its way, index and task.
@@ -3627,6 +3637,17 @@ pub async fn filesystem_store() -> std::io::Result<Arc<dyn ChunkStore>> {
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(Arc::new(store))
+}
+
+#[test]
+fn chunk_ranges_reuse_whole_buffers_and_clip_the_edges() {
+    let bytes = vec![1, 2, 3, 4];
+    let ptr = bytes.as_ptr();
+    let whole = slice_chunk(bytes, 4, 2, 9).expect("whole chunk");
+    assert_eq!(whole.as_ptr(), ptr);
+    assert_eq!(slice_chunk(whole, 4, 5, 6), Some(vec![2, 3]));
+    assert_eq!(slice_chunk(vec![1, 2], 4, 0, 3), None);
+    assert_eq!(slice_chunk(vec![1, 2], 4, 6, 8), None);
 }
 
 #[cfg(test)]

@@ -285,6 +285,21 @@ impl Store {
         Ok(store)
     }
 
+    fn collect_transfers(&self, owner: Option<&str>) -> Result<Vec<Transfer>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(TRANSFERS)?;
+        let mut out = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let row: Row = serde_json::from_str(value.value())?;
+            let transfer = row.into_transfer()?;
+            if owner.is_none() || transfer.owner() == owner {
+                out.push(transfer);
+            }
+        }
+        Ok(out)
+    }
+
     fn write(&self, transfer: &Transfer) -> Result<(), DbError> {
         let row = Row::from_transfer(transfer);
         let json = serde_json::to_string(&row)?;
@@ -349,23 +364,11 @@ impl TransferRepository for Store {
     }
 
     fn list(&self) -> Result<Vec<Transfer>, DbError> {
-        let read = self.database.begin_read()?;
-        let table = read.open_table(TRANSFERS)?;
-        let mut out = Vec::new();
-        for entry in table.iter()? {
-            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
-            let row: Row = serde_json::from_str(value.value())?;
-            out.push(row.into_transfer()?);
-        }
-        Ok(out)
+        self.collect_transfers(None)
     }
 
     fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError> {
-        Ok(self
-            .list()?
-            .into_iter()
-            .filter(|transfer| transfer.owner() == Some(owner))
-            .collect())
+        self.collect_transfers(Some(owner))
     }
 
     fn delete(&self, id: TransferId) -> Result<(), DbError> {
@@ -402,6 +405,26 @@ mod tests {
 
     fn path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("sendwerk-db-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn owned_lists_exclude_other_accounts_and_unowned_transfers() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut mine = sample();
+        mine.set_owner("alice");
+        let mut other = sample();
+        other.set_owner("bob");
+        store.insert(&mine).expect("mine");
+        store.insert(&other).expect("other");
+        store.insert(&sample()).expect("unowned");
+
+        let owned = store.list_owned("alice").expect("owned");
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].id(), mine.id());
+        assert_eq!(store.list().expect("all").len(), 3);
+        drop(store);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

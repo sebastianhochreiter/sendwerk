@@ -785,6 +785,7 @@ async fn a_range_request_returns_only_that_part() {
     .await;
 
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(body, payload[2..=5].to_vec());
     assert_eq!(headers["content-range"], "bytes 2-5/20");
     assert_eq!(headers["content-length"], "4");
@@ -831,6 +832,7 @@ async fn an_unsatisfiable_range_answers_416() {
     .await;
 
     assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["content-range"], "bytes */20");
 
     tokio::fs::remove_dir_all(&root).await.ok();
@@ -1336,10 +1338,12 @@ async fn every_page_carries_the_protective_headers() {
             .unwrap_or_default()
             .to_string()
     };
+    assert_eq!(value("cache-control"), "no-store");
     assert_eq!(value("x-frame-options"), "DENY");
     assert_eq!(value("x-content-type-options"), "nosniff");
     assert_eq!(value("referrer-policy"), "no-referrer");
     let csp = value("content-security-policy");
+    assert!(csp.contains("object-src 'none'"));
     assert!(csp.contains("frame-ancestors 'none'"), "csp was: {csp}");
     tokio::fs::remove_dir_all(&root).await.ok();
 }
