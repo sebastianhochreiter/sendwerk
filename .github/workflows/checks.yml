@@ -219,7 +219,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CC_x86_64_unknown_linux_musl: musl-gcc
-      BUDGET: 5242880
+      # Mindestbudget war 5 MiB ohne SSO. SAML 2.0 mit reiner Rust-Signatur-
+      # pruefung (bergshamra/rustcrypto, ohne PKCS#11) kostet rund 3,5 MiB;
+      # das Budget ist deshalb auf 10 MiB angehoben und wird beim naechsten
+      # Wachstum wieder geprueft, nicht still ueberschritten.
+      BUDGET: 10485760
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
