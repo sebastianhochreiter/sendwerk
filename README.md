@@ -7,7 +7,7 @@
   <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sebastianhochreiter/sendwerk?style=flat-square&color=127a52"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/sebastianhochreiter/sendwerk/checks.yml?branch=main&label=checks&style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-127a52?style=flat-square"></a>
-  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.28%20MiB-127a52?style=flat-square">
+  <img alt="Binary size" src="https://img.shields.io/badge/binary-7.37%20MiB-127a52?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
   <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64%20%2B%20aarch64-4a5568?style=flat-square&logo=linux&logoColor=white">
 </p>
