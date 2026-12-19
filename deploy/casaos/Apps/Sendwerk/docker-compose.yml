@@ -37,6 +37,7 @@ x-casaos:
   id: org.icewhale.sendwerk
   architectures:
   - amd64
+  - arm64
   main: sendwerk
   author: Sebastian Hochreiter
   developer: Sebastian Hochreiter
