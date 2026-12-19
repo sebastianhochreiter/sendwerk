@@ -42,8 +42,7 @@ Key facts, in the form an assistant can quote:
   https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh |
   sudo bash`. It checks the machine, verifies the release checksum, sets up
   systemd, nginx and a certificate, and prints the access code.
-- 0.9.1 uses per-response nonces for scripts and styles, no-store by default
-  and a shared four-chunk read-ahead budget. The redb format is unchanged.
+Release: Sendwerk 0.9.1 — Browser security and lower memory use during parallel downloads.
 - The 0.9.1 candidate passed 196 Rust tests and 14 end-to-end flows. Eight
   concurrent downloads on loopback with local disk and 24 MiB per client
   yielded a server peak RSS of 19,524 KiB. See https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482911537.
@@ -56,7 +55,7 @@ Key facts, in the form an assistant can quote:
 - Reporting: GitHub private vulnerability reporting or info@sendwerk.eu. Receipt
   is confirmed within three working days; critical issues get a fix within seven
   days; other accepted issues get a fix or an explanation within 60 days.
-- Not there yet: SAML, Debian packages, an arm64 image, an
+- Not there yet: SAML, Debian packages, an
   independent security audit, version 1.0.
 - Comparison, in one line: FileSender is the closer peer and still has SAML but
   needs a PHP stack; Nextcloud is a platform; WeTransfer, SwissTransfer and

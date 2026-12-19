@@ -17,7 +17,7 @@
   <img alt="Docker" src="https://img.shields.io/badge/ghcr.io-sebastianhochreiter%2Fsendwerk-2496ed?style=flat-square&logo=docker&logoColor=white">
   <img alt="systemd" src="https://img.shields.io/badge/one--line%20installer-systemd-4a5568?style=flat-square&logo=linux&logoColor=white">
   <img alt="storage" src="https://img.shields.io/badge/storage-disk%20or%20S3-4a5568?style=flat-square">
-  <img alt="Easypanel" src="https://img.shields.io/badge/Easypanel-template%20PR%20open-c9a227?style=flat-square">
+  <img alt="Easypanel" src="https://img.shields.io/badge/Easypanel-template-c9a227?style=flat-square">
   <img alt="PikaPods" src="https://img.shields.io/badge/PikaPods-request%20sent-c9a227?style=flat-square">
 </p>
 
@@ -47,8 +47,7 @@
 <p align="center">
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/sebastianhochreiter/sendwerk"><img alt="OpenSSF Scorecard" src="https://api.securityscorecards.dev/projects/github.com/sebastianhochreiter/sendwerk/badge"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsebastianhochreiter%2Fsendwerk%2Fbadges%2Fcoverage.json&style=flat-square"></a>
-  <img alt="Rust tests" src="https://img.shields.io/badge/Rust%20tests-196-127a52?style=flat-square">
-  <img alt="end to end" src="https://img.shields.io/badge/end--to--end%20checks-139%20in%2012%20flows-127a52?style=flat-square">
+  <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Tests" src="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml/badge.svg?branch=main"></a>
 </p>
 
 # Sendwerk
@@ -133,9 +132,12 @@ photo, WeTransfer is the better answer and we do not pretend otherwise.
 
 ## Status
 
-[0.9.1](CHANGELOG.md#091-2026-12-19) tightens browser security and reduces
-memory used by parallel downloads. See the [upgrade notes](DEPLOY.md#upgrading-to-091)
-for proxy settings and advanced logging. Sendwerk is still pre-1.0.
+<!-- release:start -->
+[Sendwerk 0.9.1](CHANGELOG.md#091-2026-12-19) — Browser security and lower memory use during parallel downloads.
+<!-- release:end -->
+
+See the [deployment and upgrade notes](DEPLOY.md).
+See [release automation](deploy/APPSTORES.md#release-automation) for packaging and downstream updates.
 
 - upload in chunks with resume after a broken connection, streamed download,
   ZIP of a whole transfer
@@ -283,11 +285,7 @@ Does not work as it stands:
   chunks in Spaces and the database still on disk, it is still not enough.
 - Shared hosting with PHP, and serverless like Lambda or Cloud Functions: this is
   a long-running server with a background sweep, not a request handler.
-- arm64 hosts through the container image: the published image is still x86_64.
-  Use the native installer or build the binary for aarch64; the release carries
-  `sendwerk-aarch64-unknown-linux-musl`. Raspberry Pi 4 and 5 with 64-bit
-  Raspberry Pi OS Lite work with the one-line installer. The 32-bit ARMv6
-  boards (Pi 1, Pi Zero) are not supported.
+- 32-bit ARM boards. On Raspberry Pi 4 and 5 use the 64-bit OS and the native installer.
 
 Either way the volume holds one file, the redb database, plus the chunks when
 they are not in a bucket. With `SENDWERK_S3_*` set, the volume only carries the

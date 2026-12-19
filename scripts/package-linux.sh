@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run on each native runner. The container and the download use the same bytes.
+set -euo pipefail
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) exit 1 ;;
+esac
+target="$(uname -m)-unknown-linux-musl"
+mkdir -p dist
+install -m 755 "target/$target/release/sendwerk" "dist/sendwerk-$target"
+(cd dist && sha256sum "sendwerk-$target" > "sendwerk-$target.sha256")
+# Reuse the production runtime stage, replacing only the source of the binary.
+grep -q '^COPY --from=build .* /usr/local/bin/sendwerk$' Dockerfile
+sed -n '/^FROM .*\/alpine:/,$p' Dockerfile |
+  sed "s|^COPY --from=build .* /usr/local/bin/sendwerk$|COPY sendwerk-$target /usr/local/bin/sendwerk|" |
+  docker build -t "sendwerk:$arch" -f - dist
+test "$(docker image inspect "sendwerk:$arch" --format '{{.Architecture}}')" = "$arch"
+docker run -d --name smoke -p 127.0.0.1:8080:8080 "sendwerk:$arch"
+trap 'docker rm -f smoke' EXIT
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/status |
+  grep -q '"status":"ok"'
+if [[ $GITHUB_REF == refs/tags/v* ]]; then
+  docker save "sendwerk:$arch" | gzip > "dist/$arch.tar.gz"
+fi

@@ -5,6 +5,8 @@ state, because there were no releases before it.
 
 ## 0.9.1 (2026-12-19)
 
+Browser security and lower memory use during parallel downloads.
+
 ### Security
 
 - Give each HTML response a fresh nonce for scripts and styles. Remove inline

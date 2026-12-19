@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=sebastianhochreiter/sendwerk
+latest() { gh api "repos/$repo/releases/latest" --jq .tag_name; }
+
+if [[ $1 == verify ]]; then
+  tag=$(latest)
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  if [[ -n ${EVENT_TAG:-} && $EVENT_TAG != "$tag" ]]; then exit 0; fi
+  # The last release before multi-platform images cannot be backfilled.
+  if [[ $(printf '%s\n' v0.9.1 "$tag" | sort -V | head -1) != v0.9.1 ]]; then exit 0; fi
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  if [[ $GITHUB_EVENT_NAME == release ]]; then
+    # The GitHub UI can publish before the tag build finishes.
+    # The checks completion hook will reconcile the finished build.
+    count=$(gh release view "$tag" --json assets --jq '[.assets[].name | select(endswith(".sigstore.json"))] | length')
+    if ((count < 2)); then echo 'Waiting for signed artifacts from checks'; exit 0; fi
+  fi
+  gh release download "$tag" --dir "$tmp" -p 'sendwerk-*-unknown-linux-musl*' -p sendwerk-sbom.cdx.json
+  (
+    cd "$tmp"
+    jq -e '.bomFormat == "CycloneDX"' sendwerk-sbom.cdx.json
+    for bin in sendwerk-{x86_64,aarch64}-unknown-linux-musl; do
+      test "$(sha256sum "$bin")" = "$(cat "$bin.sha256")"
+      cosign verify-blob --bundle "$bin.sigstore.json" \
+        --certificate-identity "https://github.com/$repo/.github/workflows/checks.yml@refs/tags/$tag" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com "$bin"
+    done
+  )
+  image="ghcr.io/$repo:$tag"
+  digest=$(docker buildx imagetools inspect "$image" | awk '/^Digest:/ {print $2}')
+  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+  docker buildx imagetools inspect --raw "ghcr.io/$repo@$digest" |
+    jq -e '[.manifests[].platform | select(.os=="linux").architecture] | sort == ["amd64","arm64"]'
+  size=$(stat -c %s "$tmp/sendwerk-x86_64-unknown-linux-musl")
+  python3 scripts/release_sync.py render "$tag" "$size" "$digest"
+  git diff --check
+  echo "STABLE_TAG=$tag" >> "$GITHUB_ENV"
+  exit 0
+fi
+
+[[ $1 == publish ]]
+: "${GH_TOKEN:?Set RELEASE_SYNC_TOKEN as documented in deploy/APPSTORES.md}"
+tag=${STABLE_TAG:?}
+gh auth setup-git
+git config --global user.name 'sendwerk-release'
+git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+
+sync_pr() (
+  remote=$1
+  shift
+  git add -u -- "$@"
+  git diff --cached --quiet && exit 0
+  git diff --cached --check
+  branch="release-sync/$tag-$(git write-tree)"
+  git switch -c "$branch"
+  git commit -m "Sync Sendwerk $tag release metadata"
+  if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+    git fetch origin "refs/heads/$branch"
+    # Never merge a reused branch with different content or ancestry.
+    test "$(git rev-parse FETCH_HEAD^{tree})" = "$(git rev-parse HEAD^{tree})"
+    test "$(git rev-parse FETCH_HEAD^)" = "$(git rev-parse HEAD^)"
+    sha=$(git rev-parse FETCH_HEAD)
+  else
+    git push origin "HEAD:refs/heads/$branch"
+    sha=$(git rev-parse HEAD)
+  fi
+  pr=$(gh pr list -R "$remote" -H "$branch" -B main --json number --jq '.[0].number // empty')
+  if [[ -z $pr ]]; then
+    pr=$(gh pr create -R "$remote" -H "$branch" -B main --title "Sync Sendwerk $tag" \
+      --body "Generated from the verified binaries and multi-platform image for $tag.")
+  fi
+  # Wait for the expected checks, including on the store without branch rules.
+  for attempt in {1..100}; do
+    checks=$(gh api "repos/$remote/commits/$sha/check-runs" --jq '.check_runs')
+    if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "cancelled")' <<<"$checks"; then
+      echo "::error::Failed checks on $pr"; exit 1
+    fi
+    required='["validate"]'
+    if [[ $remote == "$repo" ]]; then
+      required='["test","musl","musl-arm64","msrv","e2e","size","audit","licences"]'
+    fi
+    if jq -e --argjson names "$required" '
+        ($names - [.[] | select(.conclusion=="success") | .name] | length)==0 and
+        all(.[]; .conclusion=="success" or .conclusion=="skipped")' <<<"$checks"; then
+      test "$(latest)" = "$tag"
+      test "$(gh api "repos/$remote/branches/main" --jq .commit.sha)" = "$(git rev-parse HEAD^)"
+      gh pr merge "$pr" -R "$remote" --squash --match-head-commit "$sha"
+      exit 0
+    fi
+    sleep 12
+  done
+  echo "::error::Timed out on $pr"; exit 1
+)
+
+sync_pr "$repo" README.md DEPLOY.md docs deploy docker-compose.yml
+store="$RUNNER_TEMP/sendwerk-appstore"
+gh repo clone "$repo-appstore" "$store" -- --depth 1 --branch main
+python3 scripts/release_sync.py store "$tag" "$store"
+cd "$store"
+sync_pr "$repo-appstore" apps/sendwerk/config.json apps/sendwerk/docker-compose.json README.md
