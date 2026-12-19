@@ -17,3 +17,6 @@ docs/** linguist-detectable=false
 
 # Vorlagen fuer fremde Kataloge (Easypanel, Elestio, Compose, systemd).
 deploy/** linguist-detectable=false
+
+# Client-Erweiterungen fuer Thunderbird und Outlook: Beiwerk, nicht der Dienst.
+clients/** linguist-detectable=false

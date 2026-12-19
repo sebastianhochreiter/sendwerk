@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sendwerk</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <style>
+    :root {
+      --ink: #151a1f; --muted: #5c6673; --line: #e2e6eb; --bg: #f5f6f8; --card: #fff;
+      --accent: #1f5eff; --accent-soft: #eef3ff; --danger: #b3261e; --danger-soft: #fdecea;
+      --ok: #137a3f; --ok-soft: #e7f4ec;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); }
+    body { font: 13px/1.45 "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; padding: 10px 10px 24px; }
+    h1, h2 { margin: 0; font-weight: 600; }
+    h1 { font-size: 15px; }
+    h2 { font-size: 13px; }
+    p { margin: 0; }
+    a { color: var(--accent); }
+    .top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .top img { width: 28px; height: 28px; border-radius: 7px; }
+    .top .sub { color: var(--muted); font-size: 11px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; margin-bottom: 9px; }
+    .card > h2 { margin-bottom: 6px; }
+    .banner { background: #fff6e5; border: 1px solid #f0d49a; color: #6b4a00; border-radius: 8px; padding: 8px 9px; margin-bottom: 9px; font-size: 12px; }
+    label.field { display: block; margin-bottom: 7px; }
+    label.field span.lbl { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+    input[type="text"], input[type="password"], input[type="number"], input[type="url"] {
+      width: 100%; padding: 6px 8px; border: 1px solid #cfd6de; border-radius: 7px; font: inherit; background: #fff; color: var(--ink);
+    }
+    input:focus, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .row.between { justify-content: space-between; }
+    .grow { flex: 1 1 auto; min-width: 0; }
+    button {
+      font: inherit; font-weight: 600; border-radius: 7px; padding: 6px 10px; cursor: pointer;
+      border: 1px solid #cfd6de; background: #fff; color: var(--ink);
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.ghost { border-color: transparent; background: transparent; color: var(--accent); padding: 4px 6px; font-weight: 500; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    .hint { color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .checkline { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; margin: 6px 0; }
+    .checkline input { margin-top: 2px; }
+    details.settings summary { cursor: pointer; font-weight: 600; font-size: 13px; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+    details.settings summary::-webkit-details-marker { display: none; }
+    details.settings summary::after { content: "▾"; color: var(--muted); font-size: 11px; }
+    details.settings[open] summary::after { content: "▴"; }
+    .saved { color: var(--ok); }
+    ul.attachments { list-style: none; margin: 0 0 6px; padding: 0; }
+    ul.attachments li { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+    ul.attachments li:last-child { border-bottom: 0; }
+    ul.attachments .aname { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    ul.attachments .asize { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .badge { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; }
+    .empty { color: var(--muted); font-size: 12px; padding: 2px 0 6px; }
+    input[type="file"] { width: 100%; font-size: 12px; margin-bottom: 6px; }
+    .bar { height: 7px; border-radius: 999px; background: #e9edf2; overflow: hidden; }
+    .bar > div { height: 100%; width: 0%; background: var(--accent); transition: width 120ms linear; }
+    #overallText { color: var(--muted); font-size: 11px; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .frow { border-top: 1px solid var(--line); padding: 6px 0 4px; }
+    .frow:first-child { border-top: 0; }
+    .frow .fhead { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .frow .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .frow .fpct { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .frow .fbar { height: 5px; border-radius: 999px; background: #e9edf2; overflow: hidden; margin: 3px 0 2px; }
+    .frow .fbar > div { height: 100%; width: 0%; background: #7aa2ff; transition: width 120ms linear; }
+    .frow .fmeta { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .frow.done .fbar > div { background: var(--ok); }
+    .frow.done .fpct { color: var(--ok); }
+    .frow.failed .fbar > div { background: var(--danger); }
+    .frow.failed .fmeta { color: var(--danger); }
+    #linkInput { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .message { border-radius: 8px; padding: 7px 9px; margin-bottom: 9px; font-size: 12px; border: 1px solid var(--line); background: #fff; }
+    .message:empty { display: none; }
+    .message.ok { background: var(--ok-soft); border-color: #b9dfc7; color: #0d5a2e; }
+    .message.warn { background: #fff6e5; border-color: #f0d49a; color: #6b4a00; }
+    .message.error { background: var(--danger-soft); border-color: #f2b8b5; color: #8c1d18; }
+    #bodyStatus { font-size: 11px; color: var(--muted); margin-top: 6px; }
+    pre#log { margin: 6px 0 0; padding: 6px 8px; background: #0f1419; color: #c9d4df; border-radius: 7px; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <img src="assets/icon-32.png" alt="">
+    <div>
+      <h1>Sendwerk</h1>
+      <div class="sub">Upload files, insert the download link</div>
+    </div>
+  </div>
+
+  <div id="officeBanner" class="banner" hidden></div>
+  <div id="message" class="message" role="status" aria-live="polite"></div>
+
+  <div class="card">
+    <details class="settings" id="settingsBox" open>
+      <summary><span>Server &amp; access</span><span id="savedHint" class="hint saved"></span></summary>
+      <div style="margin-top:8px">
+        <label class="field" for="server">
+          <span class="lbl">Sendwerk server URL</span>
+          <input id="server" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://files.sendwerk.eu">
+        </label>
+        <label class="field" for="apiKey">
+          <span class="lbl">API key (Bearer token, scopes transfer:create, transfer:read, transfer:write)</span>
+          <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sw_…">
+        </label>
+        <label class="field" for="days">
+          <span class="lbl">Link valid for (days, 1–90)</span>
+          <input id="days" type="number" min="1" max="90" step="1" inputmode="numeric">
+        </label>
+        <label class="checkline" for="sendRecipients">
+          <input id="sendRecipients" type="checkbox">
+          <span>Also let the server email this link to the mail’s To/Cc/Bcc recipients (normally not needed: the link goes into the mail body).</span>
+        </label>
+        <div class="row">
+          <button id="saveSettings" type="button" class="primary">Save settings</button>
+          <button id="testConnection" type="button">Test server</button>
+        </div>
+        <div id="settingsHint" class="hint">Stored in this browser profile only (localStorage).</div>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="row between" style="margin-bottom:6px">
+      <h2>Attachments in this mail</h2>
+      <div class="row">
+        <button id="selectAll" type="button" class="ghost">Select all</button>
+        <button id="refreshAttachments" type="button" class="ghost">Refresh</button>
+      </div>
+    </div>
+    <div id="composeInfo" class="hint" style="margin:0 0 6px"></div>
+    <ul id="attachList" class="attachments"></ul>
+    <div class="row">
+      <button id="uploadAttachments" type="button" class="primary">Upload selected attachments</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-bottom:6px">Files from this computer</h2>
+    <input id="filePicker" type="file" multiple>
+    <div class="row">
+      <button id="uploadPicked" type="button" class="primary">Upload picked files</button>
+      <span id="pickedHint" class="hint" style="margin:0"></span>
+    </div>
+  </div>
+
+  <div id="progressSection" class="card" hidden>
+    <h2 style="margin-bottom:6px">Upload</h2>
+    <div class="bar"><div id="overallFill"></div></div>
+    <div id="overallText"></div>
+    <div id="fileRows" style="margin-top:6px"></div>
+  </div>
+
+  <div id="resultSection" class="card" hidden>
+    <h2 style="margin-bottom:6px">Download link</h2>
+    <input id="linkInput" type="text" readonly>
+    <div class="row" style="margin-top:6px">
+      <button id="copyLink" type="button" class="primary">Copy link</button>
+      <button id="insertLink" type="button">Insert into mail body</button>
+    </div>
+    <div id="resultHint" class="hint"></div>
+    <div id="bodyStatus"></div>
+  </div>
+
+  <details class="card">
+    <summary style="cursor:pointer;font-size:12px;color:var(--muted)">Log</summary>
+    <pre id="log"></pre>
+  </details>
+
+  <script src="sha256.js"></script>
+  <script src="taskpane.js"></script>
+</body>
+</html>

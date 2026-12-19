@@ -336,6 +336,11 @@ pub fn start_session(db: &Store, user: &User) -> Result<String, String> {
 
 /// The signed in user, if the request carries a session that has not run out.
 pub async fn current_user(db: &Arc<Store>, headers: &HeaderMap) -> Option<User> {
+    // Long lived API key first: an automated client usually sends no cookie.
+    if let Some(key) = crate::apikeys::active_key(db, headers) {
+        let user = db.user_by_id(&key.owner).ok()??;
+        return (!user.disabled).then_some(user);
+    }
     let key = token_key(&token_from(headers)?);
     let (user_id, expires_at) = db.session_user(&key).ok()??;
     if expires_at < OffsetDateTime::now_utc().unix_timestamp() {

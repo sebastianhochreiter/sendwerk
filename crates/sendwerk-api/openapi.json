@@ -33,6 +33,12 @@
         "in": "cookie",
         "name": "sendwerk_voucher",
         "description": "Set by opening a guest voucher link. Allows creating a limited number of transfers without a session; the transfers belong to the voucher issuer."
+      },
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Long lived API key from /my, sent as 'Bearer swk_...'. Scopes: transfer:create, transfer:write, transfer:read, transfer:delete, audit:read, admin. An API key also satisfies the instance access gate for the REST routes."
       }
     },
     "schemas": {
@@ -522,6 +528,179 @@
         "responses": {
           "200": {
             "description": "The API description"
+          }
+        }
+      }
+    },
+    "/rest/transfer/{id}/receipt": {
+      "get": {
+        "summary": "Signed handover receipt",
+        "description": "Ed25519-signed JSON envelope with receipt, receipt_json, public_key, key_id and signature. Scope: transfer:read (owner or admin).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Receipt envelope"
+          },
+          "404": {
+            "description": "No receipt yet"
+          }
+        }
+      }
+    },
+    "/rest/transfer/{id}/audit": {
+      "get": {
+        "summary": "Per-transfer audit trail",
+        "description": "JSON array of audit lines; add ?format=csv for CSV. Scope: audit:read (owner or admin).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit trail"
+          }
+        }
+      }
+    },
+    "/rest/transfer/{id}/recipients": {
+      "get": {
+        "summary": "Recipient links",
+        "description": "Per-recipient tokens with download counters, limits and revocation state. Scope: transfer:read.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recipient list"
+          }
+        }
+      }
+    },
+    "/rest/transfer/{id}/recipients/{email}/revoke": {
+      "post": {
+        "summary": "Revoke one recipient link",
+        "description": "Closes only this recipient's link; the others keep working. Scope: transfer:write.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated recipient list"
+          }
+        }
+      }
+    },
+    "/rest/transfer/{id}/recipients/{email}/limit": {
+      "post": {
+        "summary": "Set one recipient's download limit",
+        "description": "Body {max_downloads}; 0 inherits the transfer limit. Scope: transfer:write.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "max_downloads": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated recipient list"
+          }
+        }
+      }
+    },
+    "/t/{id}/receipt.json": {
+      "get": {
+        "summary": "Public receipt of a transfer link",
+        "description": "Same envelope as the REST endpoint; open to whoever may open the link (password, code or recipient grant).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Receipt envelope"
           }
         }
       }

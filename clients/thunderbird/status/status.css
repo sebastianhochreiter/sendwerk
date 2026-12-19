@@ -1,0 +1,21 @@
+:root {
+  color-scheme: light dark;
+  font: 13px system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ok: #127a52;
+  --error: #c0392b;
+  --muted: GrayText;
+  --track: color-mix(in srgb, currentColor 18%, transparent);
+}
+body { margin: 0; padding: 12px; width: 320px; }
+h1 { font-size: 1.1em; margin: 0 0 .5em; }
+.hint { color: var(--muted); margin: .4em 0; }
+.uploads { list-style: none; padding: 0; margin: 0; }
+.uploads li { padding: 8px 0; border-top: 1px solid var(--track); }
+.uploads li:first-child { border-top: none; }
+.name { font-weight: 600; overflow-wrap: anywhere; }
+.state { color: var(--muted); margin-top: 2px; }
+.state.error { color: var(--error); }
+.state.ok { color: var(--ok); }
+.bar { height: 6px; border-radius: 3px; background: var(--track); margin-top: 5px; overflow: hidden; }
+.bar > span { display: block; height: 100%; width: 0; background: var(--ok); transition: width .15s linear; }
+.url { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; color: var(--ok); }

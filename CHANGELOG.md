@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+Verifiable handover: receipts, audit export, recipient links, API keys, SAML,
+profiles, CLI and clients.
+
+### Added
+
+- Signed handover receipt (Ed25519, key generated once and kept in the database):
+  `GET /t/{id}/receipt.json`, `/verify/{id}`, `GET /rest/transfer/{id}/receipt`,
+  `sendwerk-cli verify-receipt`. Covers transfer id, sender, recipients, every
+  file with size and SHA-256, profile and scan result.
+- Per-transfer audit trail with export as CSV and JSON
+  (`/my/{id}/audit.csv`, `/rest/transfer/{id}/audit`, `/admin/audit.csv`); each
+  download line names actor, file and time in Europe/Vienna and UTC.
+- Per-recipient links with own token, revocation, download budget and counters;
+  mail uses the individual link; REST under `/rest/transfer/{id}/recipients`.
+- API keys with scopes, shown once and stored as SHA-256, Bearer auth for REST,
+  used as `Authorization: Bearer`; revoked keys stop working immediately.
+- SAML 2.0 SSO as Service Provider (metadata, login redirect, signed assertion
+  verification, replay cache, attribute/nameid mapping, allowed/admin domains).
+- Operating profiles `SENDWERK_PROFILE=scan-first|e2ee-first|standard`, exposed
+  in `/status`.
+- `sendwerk-cli`: upload with bounded parallel workers and resume, download with
+  Range resume and SHA-256 check, JSON output, offline receipt verification.
+- Thunderbird FileLink add-on, Outlook add-in, benchmark harness.
+- Browser uploads use three parallel workers; encrypted downloads fetch chunks
+  with Range and retry from the last received byte.
+
 ## 0.9.4 (2026-12-19)
 
 Browser download verification on plain links actually has the SHA-256 helper.

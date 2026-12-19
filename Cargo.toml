@@ -5,6 +5,7 @@ members = [
     "crates/sendwerk-storage",
     "crates/sendwerk-db",
     "crates/sendwerk-api",
+    "crates/sendwerk-cli",
 ]
 
 [workspace.package]
