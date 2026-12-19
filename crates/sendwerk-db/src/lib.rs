@@ -283,7 +283,9 @@ impl Lookup {
     fn keys(&self, id: &str) -> impl Iterator<Item = String> {
         [
             self.owner.as_deref().map(|s| format!("o{s}\0{id}")),
-            self.code_recipient.as_deref().map(|s| format!("r{s}\0{id}")),
+            self.code_recipient
+                .as_deref()
+                .map(|s| format!("r{s}\0{id}")),
         ]
         .into_iter()
         .flatten()

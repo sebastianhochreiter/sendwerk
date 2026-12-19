@@ -66,6 +66,9 @@ run "Marke und Beschreibung" python3 "$HERE/brandflow.py" "$BIN"
 run "Zugangscode per Mail" python3 "$HERE/codeflow.py" "$BIN"
 run "OIDC mit echtem RSA und PKCE" python3 "$HERE/oidcflow.py" "$BIN"
 if command -v node >/dev/null 2>&1; then
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    run "Playwright dependency audit" npm audit --prefix "$HERE" --audit-level=moderate
+  fi
   run "Upload im Browser" node "$HERE/uploadflow.js" "$BIN"
   run "Verschluesselung im Browser" node "$HERE/e2eeflow.js" "$BIN"
 fi

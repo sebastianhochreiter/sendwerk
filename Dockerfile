@@ -19,10 +19,12 @@ FROM public.ecr.aws/docker/library/rust:1.89-slim-bookworm@sha256:d7fc7de78bb8c1
 
 # ring assembles C, so the musl target needs a musl C compiler even though the
 # result is a static Rust binary.
+# Keep the release compiler aligned with CI. The pinned base provides rustup.
+ENV RUSTUP_TOOLCHAIN=1.100.1
 RUN apt-get update \
  && apt-get install -y --no-install-recommends musl-tools pkg-config \
  && rm -rf /var/lib/apt/lists/* \
- && rustup target add x86_64-unknown-linux-musl
+ && rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-unknown-linux-musl
 
 WORKDIR /src
 COPY .cargo ./.cargo

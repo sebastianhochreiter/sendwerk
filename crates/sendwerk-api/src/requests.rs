@@ -51,6 +51,10 @@ ul{margin:6px 0 12px 20px;padding:0}
 li{margin:2px 0}
 code{background:#f1f3f4;border-radius:5px;padding:1px 5px;word-break:break-all}
 footer{padding:18px 0;color:var(--muted);font-size:13px}
+body .hidden-picker{display:none}
+body .regular{font-weight:400}
+body .mt14{margin-top:14px}
+body .remove-file{padding:2px 8px}
 "#;
 
 /// Wie viel ein Netzbereich an einer öffentlichen Anfrage hochladen darf.
@@ -243,7 +247,7 @@ fn page(title: &str, lang: &str, body: &str, script: &str) -> Html<String> {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{title} · Sendwerk</title>
-<style>{STYLE}</style>
+<style nonce="{nonce}">{STYLE}</style>
 </head>
 <body>
 <header class="top"><div class="wrap"><span class="brand">Sendwerk</span></div></header>
@@ -252,6 +256,7 @@ fn page(title: &str, lang: &str, body: &str, script: &str) -> Html<String> {
 {script}
 </body>
 </html>"#,
+        nonce = crate::page_nonce(),
         title = esc(title),
         lang = esc(lang),
         body = body,
@@ -363,12 +368,12 @@ pub async fn page_new(headers: HeaderMap, user: crate::auth::CurrentUser) -> Res
   </div>
   <label>{f_invited}</label>
   <textarea name="invited" placeholder="anna@uni-wien.ac.at, benz@example.org"></textarea>
-  <p><label style="font-weight:400"><input type="checkbox" name="preview" value="1" checked> {f_preview}</label></p>
-  <p><label style="font-weight:400"><input type="checkbox" name="notify" value="1" checked> {f_notify}</label></p>
+  <p><label class="regular"><input type="checkbox" name="preview" value="1" checked> {f_preview}</label></p>
+  <p><label class="regular"><input type="checkbox" name="notify" value="1" checked> {f_notify}</label></p>
   <input type="hidden" name="lang" value="{lang}">
   <button class="btn" type="submit">{f_submit}</button>
 </form>
-<p class="muted" style="margin-top:14px">{new_signed}</p>
+<p class="muted mt14">{new_signed}</p>
 </div>"##,
         prefix = esc(&prefix),
         lang = lang,
@@ -427,7 +432,8 @@ pub async fn create(
         total_bytes: form.total_mb.unwrap_or(0) * 1024 * 1024,
         max_downloads: form.max_downloads.unwrap_or(0),
         password_hash: match form.password.as_deref().map(str::trim) {
-            Some(password) if !password.is_empty() => match crate::auth::hash_async(password).await {
+            Some(password) if !password.is_empty() => match crate::auth::hash_async(password).await
+            {
                 Ok(hash) => hash,
                 Err(_) => return error_page_at(lang, &t, t.err_storage, &prefix),
             },
@@ -586,7 +592,7 @@ pub async fn page_public(
 <div class="drop" id="drop">
   <p><strong>{drop_title}</strong></p>
   <p class="muted">{drop_hint}</p>
-  <input type="file" id="pick" multiple style="display:none">
+  <input type="file" id="pick" multiple class="hidden-picker">
   <button class="btn ghost" id="choose" type="button">{choose}</button>
 </div>
 <ul id="list"></ul>
@@ -616,10 +622,15 @@ function add(files) {{
   render();
 }}
 function render() {{
-  list.innerHTML = chosen.map((f, i) => `<li>${{escape(f.name)}} <span class="muted">${{size(f.size)}}</span> <button class="btn ghost" style="padding:2px 8px" onclick="drop_(${{i}})">×</button></li>`).join('');
+  list.innerHTML = chosen.map((f, i) => `<li>${{escape(f.name)}} <span class="muted">${{size(f.size)}}</span> <button class="btn ghost remove-file" type="button" data-remove="${{i}}">×</button></li>`).join('');
   send.disabled = chosen.length === 0;
 }}
-window.drop_ = i => {{ chosen.splice(i, 1); render(); }};
+list.addEventListener('click', event => {{
+  const button = event.target.closest('button[data-remove]');
+  if (!button) return;
+  chosen.splice(Number(button.dataset.remove), 1);
+  render();
+}});
 function escape(s) {{ return s.replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]); }}
 function size(b) {{ return b > 1048576 ? (b/1048576).toFixed(1)+' MB' : Math.max(1, Math.round(b/1024))+' KB'; }}
 send.onclick = async () => {{

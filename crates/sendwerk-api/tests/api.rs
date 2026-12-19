@@ -1350,6 +1350,7 @@ async fn every_page_carries_the_protective_headers() {
     assert_eq!(value("x-content-type-options"), "nosniff");
     assert_eq!(value("referrer-policy"), "no-referrer");
     let csp = value("content-security-policy");
+    assert!(!csp.contains("unsafe-inline"));
     assert!(csp.contains("object-src 'none'"));
     assert!(csp.contains("frame-ancestors 'none'"), "csp was: {csp}");
     tokio::fs::remove_dir_all(&root).await.ok();

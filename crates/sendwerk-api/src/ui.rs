@@ -95,6 +95,35 @@ button.danger{color:var(--danger);border-color:#efd3d0}
 ul.events li{padding:8px 0;border-top:1px solid var(--line);font-size:14px}
 ul.events li:first-child{border-top:0}
 @media(max-width:520px){.opts{grid-template-columns:1fr}h1{font-size:26px}}
+body .center-link{display:block;text-align:center;margin-top:10px}
+body .check-line{display:flex;gap:8px;align-items:center;font-weight:600}
+body .inline-form{display:inline}
+body .small-button{font-size:13px;padding:6px 10px}
+body .mb0{margin-bottom:0}
+body .welcome{margin-bottom:16px;border-color:#bfe3d1;background:#f2fbf6}
+body .resume-card{margin-bottom:16px;border-color:#cfdcff;background:#f4f7ff}
+body .mr16{margin-right:16px}
+body .mt0{margin-top:0}
+body .mt10{margin-top:10px}
+body .qr-frame{margin-top:10px;border:1px solid var(--line);border-radius:10px}
+body .mt12{margin-top:12px}
+body .mt14{margin-top:14px}
+body .mt16{margin-top:16px}
+body .mt18{margin-top:18px}
+body .form-stack{margin-top:18px;display:grid;gap:10px}
+body .mt20{margin-top:20px}
+body .mt8{margin-top:8px}
+body .no-margin{margin:0}
+body .panel-heading{margin:0 0 4px;font-size:20px}
+body .intro{margin:0 0 8px}
+body .resume-title{margin:0;font-weight:600}
+body .resume-actions{margin:14px 0 0;display:flex;gap:8px}
+body .account-links{margin:16px 0 0;text-align:right}
+body .invite-hint{margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px}
+body .gap6{margin:6px 0 0}
+body .resume-hint{margin:6px 0 0;color:var(--muted);font-size:14px}
+body .gap8{margin:8px 0 0}
+body .quota-input{width:84px;display:inline-block;padding:6px 8px}
 "##;
 
 const UPLOAD_JS: &str = r##"
@@ -749,7 +778,7 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{title} · {name}</title>
-<style>{style}</style>
+<style nonce="{nonce}">{style}</style>
 </head>
 <body>
 {demo}
@@ -765,6 +794,7 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         name = escape(&brand.name),
         mark = mark,
         demo = demo,
+        nonce = crate::page_nonce(),
         style = style,
         body = body,
         footer = escape(&footer),
@@ -828,7 +858,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
     let notice = voucher_notice
         .map(|text| {
             format!(
-                r##"<div class="card" style="margin-bottom:16px;border-color:#bfe3d1;background:#f2fbf6"><strong>{}</strong></div>"##,
+                r##"<div class="card welcome"><strong>{}</strong></div>"##,
                 escape(text)
             )
         })
@@ -836,16 +866,16 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
     let account_row = if voucher_notice.is_some() {
         String::new()
     } else {
-        r##"<p style="margin:16px 0 0;text-align:right"><a href="my" style="margin-right:16px">Meine Transfers</a><form method="post" action="auth/logout" style="display:inline"><button class="ghost" type="submit" style="font-size:13px;padding:6px 10px">Abmelden</button></form></p>"##.to_string()
+        r##"<p class="account-links"><a href="my" class="mr16">Meine Transfers</a><form method="post" action="auth/logout" class="inline-form"><button class="ghost small-button" type="submit">Abmelden</button></form></p>"##.to_string()
     };
     let body = format!(
         r##"<h1>{title}</h1>
 <p class="lead">{tagline}</p>{notice}
-<div class="card" id="resume" hidden style="margin-bottom:16px;border-color:#cfdcff;background:#f4f7ff">
-  <p id="resume-text" style="margin:0;font-weight:600"></p>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:14px">{resume_hint}</p>
+<div class="card resume-card" id="resume" hidden>
+  <p id="resume-text" class="resume-title"></p>
+  <p class="resume-hint">{resume_hint}</p>
   <input id="resume-pick" type="file" multiple hidden>
-  <p style="margin:14px 0 0;display:flex;gap:8px">
+  <p class="resume-actions">
     <button class="ghost" id="resume-continue" type="button">{resume_continue}</button>
     <button class="ghost" id="resume-discard" type="button">{resume_discard}</button>
   </p>
@@ -856,7 +886,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
   </div>
   <input id="file" type="file" multiple hidden>
   <input id="dir" type="file" webkitdirectory directory multiple hidden>
-  <p class="fsize" style="margin:8px 0 0"><a href="#" id="pickdir">{folder_hint}</a></p>
+  <p class="fsize gap8"><a href="#" id="pickdir">{folder_hint}</a></p>
   <ul class="files" id="files"></ul>
   <p class="fsize" id="summary"></p>
   {account_row}
@@ -864,21 +894,21 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
     <div><label class="field" for="days">{days_label}</label><select id="days">{day_options}</select></div>
     <div><label class="field" for="limit">{limit_label}</label><select id="limit">{limit_options}</select></div>
   </div>
-  <div class="opts" style="margin-top:14px">
+  <div class="opts mt14">
     <div><label class="field" for="password">{password_label}</label>
       <input id="password" type="password" autocomplete="new-password" placeholder="{password_hint}"></div>
     <div></div>
   </div>
-  <div style="margin-top:14px"><label style="display:flex;gap:8px;align-items:center;font-weight:600"><input id="e2ee" type="checkbox" checked> {e2ee_label}</label>
-    <p class="fsize" id="e2ee-hint" style="margin:6px 0 0" hidden>{e2ee_hint}</p>
+  <div class="mt14"><label class="check-line"><input id="e2ee" type="checkbox" checked> {e2ee_label}</label>
+    <p class="fsize gap6" id="e2ee-hint" hidden>{e2ee_hint}</p>
   </div>
-  <div style="margin-top:14px"><label class="field" for="recipients">{recipients_label}</label>
+  <div class="mt14"><label class="field" for="recipients">{recipients_label}</label>
     <input id="recipients" type="text" placeholder="name@example.org" autocomplete="off">
-    <p class="fsize" style="margin:6px 0 0">{recipients_hint}</p>
+    <p class="fsize gap6">{recipients_hint}</p>
   </div>
   <button class="primary" id="go" type="button" disabled>{send}</button>
   <div class="progress" id="progress" hidden><i id="bar"></i></div>
-  <button class="ghost" id="pause" type="button" hidden style="margin-top:12px">{pause_label}</button>
+  <button class="ghost mt12" id="pause" type="button" hidden>{pause_label}</button>
   <p class="hint" id="hint"></p>
   <div id="result" hidden>
     <label class="field" for="link">{link_label}</label>
@@ -886,7 +916,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
       <input id="link" type="text" readonly>
       <button class="ghost" id="copy" type="button">{copy_label}</button>
     </div>
-    <img id="qr" alt="QR" width="160" height="160" hidden style="margin-top:10px;border:1px solid var(--line);border-radius:10px">
+    <img id="qr" alt="QR" width="160" height="160" hidden class="qr-frame">
     <p class="meta" id="meta"></p>
     <p><a id="open" href="#" class="ghost">{open}</a></p>
   </div>
@@ -1241,7 +1271,7 @@ pub fn download_page(
         String::new()
     } else {
         format!(
-            r##"<p style="margin-top:20px"><a class="ghost" href="{zip}">{label}</a></p>"##,
+            r##"<p class="mt20"><a class="ghost" href="{zip}">{label}</a></p>"##,
             zip = zip_href,
             label = escape(copy.download_all),
         )
@@ -1406,7 +1436,7 @@ pub fn lock_page(copy: &Copy, prefix: &str, id: &str, wrong: bool) -> String {
 <form method="post" action="{prefix}/t/{id}/unlock">
   <label for="pw">{label}</label>
   <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>
-  <p style="margin-top:16px"><button class="button" type="submit">{open}</button></p>
+  <p class="mt16"><button class="button" type="submit">{open}</button></p>
 </form>
 </div>"##,
         title = if de {
@@ -1451,15 +1481,15 @@ pub fn code_entry_page(copy: &Copy, prefix: &str, error: Option<&str>, sent: boo
 <form method="post" action="{prefix}/code">
   <label class="field" for="email">{email}</label>
   <input id="email" name="email" type="email" autocomplete="email" required>
-  <div style="margin-top:12px"><label class="field" for="code">{code}</label>
+  <div class="mt12"><label class="field" for="code">{code}</label>
   <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{{8}}" maxlength="8" autocomplete="one-time-code" required></div>
   <button class="primary" type="submit">{open}</button>
 </form>
-<p class="meta" style="margin-top:18px">{resend_hint}</p>
+<p class="meta mt18">{resend_hint}</p>
 <form method="post" action="{prefix}/code/resend">
   <label class="field" for="email_resend">{email}</label>
   <input id="email_resend" name="email" type="email" autocomplete="email" required>
-  <p style="margin-top:10px"><button class="ghost" type="submit">{resend}</button></p>
+  <p class="mt10"><button class="ghost" type="submit">{resend}</button></p>
 </form>
 </div>"##,
         title = if de {
@@ -1520,20 +1550,20 @@ pub fn sign_in_page(
         let mut buttons = String::new();
         if oidc {
             buttons.push_str(&format!(
-                r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/oidc/login">{label}</a>"#,
+                r#"<a class="ghost center-link" href="{prefix}/auth/oidc/login">{label}</a>"#,
                 prefix = prefix,
                 label = copy.continue_oidc
             ));
         }
         if saml {
             buttons.push_str(&format!(
-                r#"<a class="ghost" style="display:block;text-align:center;margin-top:10px" href="{prefix}/auth/saml/login">{label}</a>"#,
+                r#"<a class="ghost center-link" href="{prefix}/auth/saml/login">{label}</a>"#,
                 prefix = prefix,
                 label = copy.continue_saml
             ));
         }
         format!(
-            r#"<div style="margin:22px 0 6px;text-align:center;color:var(--muted);font-size:13px">{or}</div>{buttons}"#,
+            r#"<div class="invite-hint">{or}</div>{buttons}"#,
             or = copy.or_word,
             buttons = buttons
         )
@@ -1548,7 +1578,7 @@ pub fn sign_in_page(
   <form method="post" action="{prefix}/auth/login">
     <label class="field" for="email">{lbl_email}</label>
     <input id="email" name="email" type="email" autocomplete="username" required>
-    <div style="margin-top:12px"><label class="field" for="password">{lbl_password}</label>
+    <div class="mt12"><label class="field" for="password">{lbl_password}</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required></div>
     <button class="primary" type="submit">{sign_in}</button>
   </form>
@@ -1589,11 +1619,11 @@ pub fn register_page(copy: &Copy, error: Option<&str>, prefix: &str) -> String {
   <form method="post" action="{prefix}/auth/register">
     <label class="field" for="name">Name</label>
     <input id="name" name="name" type="text" autocomplete="name" required>
-    <div style="margin-top:12px"><label class="field" for="email">{lbl_email}</label>
+    <div class="mt12"><label class="field" for="email">{lbl_email}</label>
     <input id="email" name="email" type="email" autocomplete="username" required></div>
-    <div style="margin-top:12px"><label class="field" for="password">{lbl_password}</label>
+    <div class="mt12"><label class="field" for="password">{lbl_password}</label>
     <input id="password" name="password" type="password" minlength="10" autocomplete="new-password" required>
-    <p class="fsize" style="margin:6px 0 0">{password_hint}</p></div>
+    <p class="fsize gap6">{password_hint}</p></div>
     <button class="primary" type="submit">{create_account}</button>
   </form>
   {notice}
@@ -1752,7 +1782,7 @@ pub fn my_page(
     let body = if rows.is_empty() {
         format!(
             r#"<h1>{title}</h1><p class="lead">{lead}</p>
-<div class="card"><p class="meta">{empty}</p><p style="margin-top:14px"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>"#,
+<div class="card"><p class="meta">{empty}</p><p class="mt14"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>"#,
             title = if copy.lang == "de" {
                 "Meine Transfers"
             } else {
@@ -1789,10 +1819,10 @@ pub fn my_page(
   <div class="meta">{files} · {size} · {downloads}</div>
   <div class="actions">
     <button class="ghost copy" type="button" data-link="{link}">{copy_label}</button>
-    <form method="post" action="{prefix}/my/{id}/extend" style="display:inline"><button class="ghost" type="submit">{extend}</button></form>
+    <form method="post" action="{prefix}/my/{id}/extend" class="inline-form"><button class="ghost" type="submit">{extend}</button></form>
     <a class="button ghost" href="{prefix}/t/{id}/qr.svg" target="_blank" rel="noopener">{qr}</a>
-    <form method="post" action="{prefix}/my/{id}/resend" style="display:inline"><button class="ghost" type="submit">{resend}</button></form>
-    <form method="post" action="{prefix}/my/{id}/delete" style="display:inline" data-confirm="{confirm}"><button class="ghost danger" type="submit">{delete}</button></form>
+    <form method="post" action="{prefix}/my/{id}/resend" class="inline-form"><button class="ghost" type="submit">{resend}</button></form>
+    <form method="post" action="{prefix}/my/{id}/delete" data-confirm="{confirm}" class="inline-form"><button class="ghost danger" type="submit">{delete}</button></form>
   </div>
 </li>"#,
                 state = escape(&row.state),
@@ -1828,7 +1858,7 @@ pub fn my_page(
         format!(
             r#"<h1>{title}</h1><p class="lead">{lead}</p>
 <div class="card"><ul class="transfers">{items}</ul>
-<p style="margin-top:16px"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>
+<p class="mt16"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>
 <script nonce="{nonce}">
 document.querySelectorAll('form[data-confirm]').forEach(function (form) {{
   form.addEventListener('submit', function (event) {{
@@ -1903,7 +1933,7 @@ document.querySelectorAll('.copy').forEach(function (button) {{
         };
         let revoke = if !voucher.revoked {
             format!(
-                r##" <form method="post" action="{prefix}/vouchers/{id}/revoke" style="display:inline"><button class="ghost danger" type="submit">{revoke}</button></form>"##,
+                r##" <form method="post" action="{prefix}/vouchers/{id}/revoke" class="inline-form"><button class="ghost danger" type="submit">{revoke}</button></form>"##,
                 prefix = prefix,
                 id = escape(&voucher.id),
                 revoke = if de { "Widerrufen" } else { "Revoke" },
@@ -1945,20 +1975,20 @@ document.querySelectorAll('.copy').forEach(function (button) {{
         ));
     }
     let voucher_section = format!(
-        r##"<div class="card" id="vouchers" style="margin-top:18px">
-<h2 style="margin:0 0 4px;font-size:20px">{title}</h2>
-<p class="meta" style="margin:0 0 8px">{intro}</p>
+        r##"<div class="card mt18" id="vouchers">
+<h2 class="panel-heading">{title}</h2>
+<p class="meta intro">{intro}</p>
 <ul class="transfers">{items}{empty}</ul>
-<form method="post" action="{prefix}/vouchers" style="margin-top:18px;display:grid;gap:10px">
+<form method="post" action="{prefix}/vouchers" class="form-stack">
   <div><label class="field" for="voucher-label">{label}</label>
     <input id="voucher-label" name="label" type="text" maxlength="80" placeholder="{label_ph}"></div>
-  <div class="opts" style="margin-top:0">
+  <div class="opts mt0">
     <div><label class="field" for="voucher-days">{days}</label><select id="voucher-days" name="days">{day_options}</select></div>
     <div><label class="field" for="voucher-uses">{uses}</label><select id="voucher-uses" name="max_uses">{use_options}</select></div>
   </div>
-  <button class="primary" type="submit" style="margin-top:0">{create}</button>
+  <button class="primary mt0" type="submit">{create}</button>
 </form>
-<p class="meta" style="margin-bottom:0">{hint}</p>
+<p class="meta mb0">{hint}</p>
 </div>"##,
         title = if de { "Gastzugänge" } else { "Guest vouchers" },
         intro = if de {
@@ -1969,7 +1999,7 @@ document.querySelectorAll('.copy').forEach(function (button) {{
         items = voucher_items,
         empty = if voucher_items.is_empty() {
             format!(
-                r#"<li class="transfer"><p class="meta" style="margin:0">{empty_vouchers}</p></li>"#
+                r#"<li class="transfer"><p class="meta no-margin">{empty_vouchers}</p></li>"#
             )
         } else {
             String::new()
@@ -2033,8 +2063,8 @@ pub fn admin_page(
   <div class="tline"><strong>{email}</strong><span class="meta">{created}</span></div>
   <div class="meta">{name} · {transfers} Transfer(s) · {quota}</div>
   <div class="actions">
-    <form method="post" action="{prefix}/admin/users/{id}/toggle" style="display:inline"><button class="ghost" type="submit">{toggle}</button></form>
-    <form method="post" action="{prefix}/admin/users/{id}/quota" style="display:inline"><input name="megabytes" type="number" min="1" max="1000000" placeholder="MB" style="width:84px;display:inline-block;padding:6px 8px"><button class="ghost" type="submit">{quota_set}</button></form>
+    <form method="post" action="{prefix}/admin/users/{id}/toggle" class="inline-form"><button class="ghost" type="submit">{toggle}</button></form>
+    <form method="post" action="{prefix}/admin/users/{id}/quota" class="inline-form"><input name="megabytes" type="number" min="1" max="1000000" placeholder="MB" class="quota-input"><button class="ghost" type="submit">{quota_set}</button></form>
   </div>
 </li>"#,
             email = escape(&user.email),
@@ -2064,10 +2094,10 @@ pub fn admin_page(
     let body = format!(
         r#"<h1>{title}</h1>
 <div class="card"><div class="tline"><strong>{users_label}</strong><span class="meta">{user_count}</span></div>
-<div class="tline" style="margin-top:8px"><strong>{transfers_label}</strong><span class="meta">{transfers}</span></div>
-<div class="tline" style="margin-top:8px"><strong>{bytes_label}</strong><span class="meta">{bytes}</span></div></div>
-<div class="card"><h2 style="margin-top:0">{users_heading}</h2><ul class="transfers">{rows}</ul></div>
-<div class="card"><h2 style="margin-top:0">{log_heading}</h2><ul class="events">{log}</ul></div>"#,
+<div class="tline mt8"><strong>{transfers_label}</strong><span class="meta">{transfers}</span></div>
+<div class="tline mt8"><strong>{bytes_label}</strong><span class="meta">{bytes}</span></div></div>
+<div class="card"><h2 class="mt0">{users_heading}</h2><ul class="transfers">{rows}</ul></div>
+<div class="card"><h2 class="mt0">{log_heading}</h2><ul class="events">{log}</ul></div>"#,
         title = if copy.lang == "de" {
             "Verwaltung"
         } else {

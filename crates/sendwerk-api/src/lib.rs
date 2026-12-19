@@ -2016,7 +2016,11 @@ tokio::task_local! {
 // Only trusted templates call this. Never add nonces by scanning rendered HTML.
 fn page_nonce() -> String {
     PAGE_NONCE
-        .try_with(|cell| cell.borrow_mut().get_or_insert_with(auth::new_token).clone())
+        .try_with(|cell| {
+            cell.borrow_mut()
+                .get_or_insert_with(auth::new_token)
+                .clone()
+        })
         .unwrap_or_default()
 }
 
@@ -2056,10 +2060,10 @@ async fn security_headers(request: Request, next: Next) -> Response {
         .or_insert(HeaderValue::from_static("DENY"));
     if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
         if is_html {
-            let scripts = nonce.map_or_else(|| "'none'".to_owned(), |n| format!("'nonce-{n}'"));
+            let sources = nonce.map_or_else(|| "'none'".to_owned(), |n| format!("'nonce-{n}'"));
             let policy = format!(
-                "default-src 'self'; script-src {scripts}; script-src-attr 'none'; \
-                 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                "default-src 'self'; script-src {sources}; script-src-attr 'none'; \
+                 style-src {sources}; style-src-attr 'none'; img-src 'self' data: blob:; \
                  frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
             );
             headers.insert(
@@ -2070,7 +2074,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
             // A file shown inline is content, not a page of ours.
             headers.insert(
                 header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+                HeaderValue::from_static("default-src 'none'; sandbox"),
             );
         }
     }

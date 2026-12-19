@@ -271,13 +271,14 @@ fn news_ask(
         r#"<!DOCTYPE html><html lang="{code}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Sendwerk</title>
-<style>
+<style nonce="{nonce}">
 body{{margin:0;background:#f5f6f8;color:#151a1f;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
 main{{max-width:560px;margin:12vh auto;padding:36px;background:#fff;border:1px solid #e2e6eb;border-radius:16px}}
 h1{{font-size:24px;margin:0 0 18px}}
 button{{padding:11px 16px;border:0;border-radius:10px;background:#0e4a3a;color:#fff;font:inherit;font-weight:600;cursor:pointer}}
 </style></head><body><main><h1>{title}</h1>
 <form method="post" action="{prefix}/news/{action}"><input type="hidden" name="t" value="{token}"><input type="hidden" name="lang" value="{code}"><button type="submit">{button}</button></form></main></body></html>"#,
+        nonce = crate::page_nonce(),
         code = lang.code()
     ))
 }
@@ -364,12 +365,13 @@ fn news_page(state: &AppState, lang: mail::Lang, title: &str, message: &str) -> 
         r#"<!DOCTYPE html><html lang="{code}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Sendwerk</title>
-<style>
+<style nonce="{nonce}">
 body{{margin:0;background:#f5f6f8;color:#151a1f;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
 main{{max-width:560px;margin:12vh auto;padding:36px;background:#fff;border:1px solid #e2e6eb;border-radius:16px}}
 h1{{font-size:24px;margin:0 0 12px}}p{{margin:0 0 18px;color:#5c6673}}
 a{{display:inline-block;padding:11px 16px;border-radius:10px;background:#0e4a3a;color:#fff;text-decoration:none;font-weight:600}}
 </style></head><body><main><h1>{title}</h1><p>{message}</p><a href="{home}">{home_label}</a></main></body></html>"#,
+        nonce = crate::page_nonce(),
         code = lang.code()
     ))
 }
