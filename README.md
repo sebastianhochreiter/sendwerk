@@ -133,7 +133,7 @@ photo, WeTransfer is the better answer and we do not pretend otherwise.
 ## Status
 
 <!-- release:start -->
-[Sendwerk 0.9.3](CHANGELOG.md#093-2026-12-19) — Upload and download integrity checks with SHA-256.
+[Sendwerk 0.9.4](CHANGELOG.md#094-2026-12-19) — Browser download verification on plain links actually has the SHA-256 helper.
 <!-- release:end -->
 
 See the [deployment and upgrade notes](DEPLOY.md).
