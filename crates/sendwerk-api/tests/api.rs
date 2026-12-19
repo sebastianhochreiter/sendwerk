@@ -2073,3 +2073,104 @@ async fn an_encrypted_transfer_is_opaque_to_the_server() {
     assert_eq!(bytes, vec![7u8; 38]);
     tokio::fs::remove_dir_all(&root).await.ok();
 }
+
+/// A link belongs to exactly one transfer. A file id from another transfer,
+/// or an attempt to move through the path with dot segments, must never reach
+/// a chunk that was not meant for that transfer.
+#[tokio::test]
+async fn a_link_cannot_reach_a_file_from_another_transfer_or_leave_its_directory() {
+    let (app, root) = app().await;
+
+    async fn complete_file(app: &axum::Router, name: &str, bytes: &[u8]) -> (String, String) {
+        let (_, transfer) = send(
+            app,
+            post_json("/rest/transfer", json!({ "validity_days": 1 })),
+        )
+        .await;
+        let id = transfer["id"].as_str().expect("id").to_string();
+        let (_, file) = send(
+            app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": name, "size": bytes.len() }),
+            ),
+        )
+        .await;
+        let file_id = file["file_id"].as_str().expect("file").to_string();
+        let (status, _) = send(
+            app,
+            put_bytes(
+                &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+                bytes,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = send(
+            app,
+            post_json(&format!("/rest/transfer/{id}/complete"), json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        (id, file_id)
+    }
+
+    let (first, _first_file) = complete_file(&app, "first.txt", b"first").await;
+    let (second, second_file) = complete_file(&app, "second.txt", b"second").await;
+
+    for uri in [
+        format!("/download/{first}/{second_file}"),
+        format!("/t/{first}/view/{second_file}"),
+        format!("/t/{first}/zip?files={second_file}"),
+        format!("/download/{first}/..%2f..%2fetc%2fpasswd"),
+        format!("/download/%2e%2e%2f{second}/{second_file}"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(&uri).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert!(
+            response.status().is_client_error(),
+            "a foreign or traversing request must not succeed: {uri} returned {}",
+            response.status()
+        );
+    }
+
+    // A name that tries to leave a directory is refused when the file is
+    // registered, long before any path is built from it.
+    let (_, transfer) = send(
+        &app,
+        post_json("/rest/transfer", json!({ "validity_days": 1 })),
+    )
+    .await;
+    let id = transfer["id"].as_str().expect("id");
+    for name in ["../evil.txt", "..", "a/../../evil.txt", "..\\evil.txt"] {
+        let (status, _) = send(
+            &app,
+            post_json(
+                &format!("/rest/transfer/{id}/file"),
+                json!({ "name": name, "size": 1 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "name {name}");
+    }
+
+    // The chunks on disk are only under the two UUID pairs, never under a
+    // file name or outside the storage root.
+    for entry in std::fs::read_dir(&root).expect("chunks dir") {
+        let entry = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            entry == first || entry == second,
+            "unexpected storage entry {entry}"
+        );
+    }
+    assert!(!root.join("..").join("evil.txt").exists());
+
+    tokio::fs::remove_dir_all(&root).await.ok();
+}

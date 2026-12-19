@@ -175,7 +175,10 @@ A link can also be more than a link:
   many of the allowed downloads are used
 - a virus scan before the link exists: point `SENDWERK_CLAMAV_ADDR` at a clamd,
   every completed upload is scanned, a hit closes the transfer. The protocol is
-  spoken directly, so there is no C library and no daemon in the image.
+  spoken directly, so there is no C library and no daemon in the image. While a
+  scanner is configured, encrypted uploads are refused by default because the
+  scanner cannot see ciphertext; set `SENDWERK_ALLOW_UNSCANNED_ENCRYPTED=1` only
+  when you explicitly accept unscanned files.
 - the name, colour, logo and footer of your own brand, in four variables.
 
 Single sign on:
@@ -406,6 +409,8 @@ is fine for a test on 127.0.0.1 and wrong for the internet.
 | `SENDWERK_ADMIN_EMAILS` | unset | comma separated, these accounts see `/admin` |
 | `SENDWERK_SMTP_HOST` `_PORT` `_USER` `_PASS` `_FROM` `_FROM_NAME` | unset | mail, without them nothing is sent |
 | `SENDWERK_S3_BUCKET` `_ENDPOINT` `_ACCESS_KEY` `_SECRET_KEY` `_REGION` `_PREFIX` | unset | chunks go to the bucket instead of the disk |
+| `SENDWERK_CLAMAV_ADDR` | unset | clamd TCP address, for example `127.0.0.1:3310`; enables scanning before a link exists and disables encrypted uploads unless allowed below |
+| `SENDWERK_ALLOW_UNSCANNED_ENCRYPTED` | unset | `1` allows browser-encrypted transfers while a scanner is configured; those files are not scanned |
 | `SENDWERK_NEWS_ORIGINS` | the GitHub Pages origin | allowed origins for the newsletter form |
 | `SENDWERK_OIDC_ISSUER` `SENDWERK_SAML_IDP_METADATA` | unset | switch nothing on yet, see Status |
 
@@ -451,9 +456,13 @@ chunk, so very large files cost more per chunk than small ones; a download is
 counted when it starts, so resuming with a `Range` request counts again; and
 `SENDWERK_READ_SLOTS` limits concurrent reads, not total process memory.
 
-End-to-end encryption in the browser is on by default: the box "Encrypt in the
-browser" is ticked, and the browser encrypts every chunk and the file names with
-AES-256-GCM under a random 256-bit key before they leave it. AES-256-GCM is
+End-to-end encryption in the browser is on by default on an instance without a
+virus scanner: the box "Encrypt in the browser" is ticked, and the browser
+encrypts every chunk and the file names with AES-256-GCM under a random 256-bit
+key before they leave it. On an instance with `SENDWERK_CLAMAV_ADDR` set, the
+safe default is scan-first: browser encryption is off and encrypted API requests
+are refused unless `SENDWERK_ALLOW_UNSCANNED_ENCRYPTED=1` is set. The scanner
+needs plaintext; an encrypted transfer bypasses it. AES-256-GCM is
 currently considered quantum-resistant: Grover's algorithm halves the effective
 key to 128 bits, which remains out of reach. A fresh 96-bit IV
 per chunk, the transfer id, file id, chunk position and total chunk count in the

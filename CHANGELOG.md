@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.2 (2026-12-19)
+
+Virus scanning is enforced before links when clamd is configured; encrypted uploads are off by default.
+
+### Security
+
+- When `SENDWERK_CLAMAV_ADDR` is configured, browser-encrypted transfers are
+  refused by default because ClamAV cannot inspect ciphertext. The upload page
+  hides the encryption option and explains that the scanner needs plaintext.
+  Set `SENDWERK_ALLOW_UNSCANNED_ENCRYPTED=1` only when unscanned encrypted
+  transfers are explicitly wanted.
+- Add an HTTP regression test that a link to one transfer cannot download,
+  preview or ZIP a file of another transfer, and that dot-segment paths and
+  traversal file names are rejected.
+
+### Upgrade
+
+No database migration is needed.
+
 Newest first. This file starts with the work that led up to the first public
 state, because there were no releases before it.
 

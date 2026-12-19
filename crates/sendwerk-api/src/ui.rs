@@ -852,6 +852,21 @@ pub fn voucher_upload_page(copy: &Copy, label: &str, remaining: u16, expires: &s
     upload_page_inner(copy, Some(&text), false)
 }
 
+/// Browser encryption and server-side virus scanning are mutually exclusive:
+/// the scanner needs the plaintext. When a scanner is configured, the safe
+/// mode is scan-first; the operator can opt into unscanned encryption with
+/// SENDWERK_ALLOW_UNSCANNED_ENCRYPTED=1.
+fn e2ee_allowed() -> bool {
+    let scanner = std::env::var("SENDWERK_CLAMAV_ADDR")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+    let allow = matches!(
+        std::env::var("SENDWERK_ALLOW_UNSCANNED_ENCRYPTED").as_deref(),
+        Ok("1" | "true" | "yes")
+    );
+    !scanner || allow
+}
+
 fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool) -> String {
     let mut day_options = String::new();
     for days in [1u8, 3, 7, 14, 20] {
@@ -882,6 +897,26 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool)
             )
         })
         .unwrap_or_default();
+    let e2ee_block = if e2ee_allowed() {
+        format!(
+            r##"<div class="mt14"><label class="check-line"><input id="e2ee" type="checkbox" checked> {}</label>
+    <p class="fsize gap6" id="e2ee-hint" hidden>{}</p>
+  </div>"##,
+            copy.e2ee_label, copy.e2ee_hint
+        )
+    } else {
+        let note = if copy.lang == "en" {
+            "Virus scanning is active on this instance: uploads are scanned before a link is created. Browser encryption is off here because the scanner cannot see encrypted files."
+        } else {
+            "Der Virenscan ist auf dieser Instanz aktiv: Uploads werden geprüft, bevor ein Link entsteht. Die Verschlüsselung im Browser ist hier aus, weil der Scanner verschlüsselte Dateien nicht sehen kann."
+        };
+        format!(
+            r##"<div class="mt14"><input id="e2ee" type="checkbox" hidden><p class="fsize gap6">{}</p>
+    <p class="fsize gap6" id="e2ee-hint" hidden></p>
+  </div>"##,
+            escape(note)
+        )
+    };
     let account_row = if voucher_notice.is_some() || !signed_in {
         String::new()
     } else {
@@ -918,9 +953,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool)
       <input id="password" type="password" autocomplete="new-password" placeholder="{password_hint}"></div>
     <div></div>
   </div>
-  <div class="mt14"><label class="check-line"><input id="e2ee" type="checkbox" checked> {e2ee_label}</label>
-    <p class="fsize gap6" id="e2ee-hint" hidden>{e2ee_hint}</p>
-  </div>
+  {e2ee_block}
   <div class="mt14"><label class="field" for="recipients">{recipients_label}</label>
     <input id="recipients" type="text" placeholder="name@example.org" autocomplete="off">
     <p class="fsize gap6">{recipients_hint}</p>
@@ -944,6 +977,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool)
         tagline = copy.tagline,
         notice = notice,
         account_row = account_row,
+        e2ee_block = e2ee_block,
         drop_title = copy.drop_title,
         drop_hint = copy.drop_hint,
         folder_hint = copy.folder_hint,
@@ -956,8 +990,6 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool)
         resume_discard = copy.resume_discard,
         recipients_label = copy.recipients,
         recipients_hint = copy.recipients_hint,
-        e2ee_label = copy.e2ee_label,
-        e2ee_hint = copy.e2ee_hint,
         password_label = if copy.lang == "de" {
             "Passwort für den Link"
         } else {
