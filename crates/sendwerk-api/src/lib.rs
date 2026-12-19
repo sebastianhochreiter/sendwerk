@@ -56,6 +56,9 @@ pub struct AppState {
     mailer: Option<mail::MailerConfig>,
     /// Address of a clamd, when the instance was told to scan uploads.
     scanner: Option<String>,
+    /// An encrypted transfer never reaches the scanner. It stays off while a
+    /// scanner is configured unless the operator explicitly accepts that.
+    allow_unscanned_encrypted: bool,
     auth_required: bool,
     oidc: Option<oidc::Config>,
     saml: bool,
@@ -129,6 +132,10 @@ impl AppState {
             chunk_size,
             mailer: if demo_flag { None } else { mailer },
             scanner: scan::from_env(),
+            allow_unscanned_encrypted: matches!(
+                std::env::var("SENDWERK_ALLOW_UNSCANNED_ENCRYPTED").as_deref(),
+                Ok("1" | "true" | "yes")
+            ),
             auth_required,
             oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
             saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
@@ -2388,6 +2395,11 @@ async fn create_transfer(
         } else {
             ApiError::Unauthorized
         });
+    }
+    if body.encrypted && state.scanner.is_some() && !state.allow_unscanned_encrypted {
+        return Err(ApiError::BadRequest(
+            "encrypted transfers are disabled while the virus scanner is enabled",
+        ));
     }
     let validity = match body.validity_days {
         Some(days) => match u8::try_from(days) {
