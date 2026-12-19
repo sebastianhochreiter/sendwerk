@@ -35,6 +35,8 @@ run() {
   fi
 }
 
+run "Parallel downloads and memory" python3 "$HERE/download_bench.py" "$BIN"
+
 # Startet eine Instanz, die sich die Anfrage-Durchläufe teilen.
 start_request_instance() {
   local port="$1" work="$2"
