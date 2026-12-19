@@ -28,6 +28,12 @@ Browser security and lower memory use during parallel downloads.
   log filtering. Build with `--features advanced-logging` for span and field
   filters in `RUST_LOG`.
 
+### Demo
+
+- The public demo at `https://demo.sendwerk.eu/` needs only the access code:
+  no sign-up, no account and no sign-in. Upload limits, the 60 MB cap, hourly
+  wipe and the abuse page stay as before.
+
 ### Upgrade
 
 No database migration is needed. The indexes rebuild on startup. If your

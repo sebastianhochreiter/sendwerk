@@ -32,13 +32,13 @@
 </p>
 
 <p align="center">
-  <a href="https://files.sebastianhochreiter.at/sendwerk-demo/"><img alt="Live demo" src="https://img.shields.io/badge/live%20demo-open%20it-127a52?style=for-the-badge&logo=firefoxbrowser&logoColor=white"></a>
+  <a href="https://demo.sendwerk.eu/"><img alt="Live demo" src="https://img.shields.io/badge/live%20demo-open%20it-127a52?style=for-the-badge&logo=firefoxbrowser&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://files.sebastianhochreiter.at/sendwerk-demo/">Open the demo</a></b> &middot;
+  <b><a href="https://demo.sendwerk.eu/">Open the demo</a></b> &middot;
   access code <code>e974b8b16adf18d75425d21a</code> &middot;
-  sign in with <code>demo@sendwerk.local</code> / <code>sendwerk-demo</code>
+  no account, no sign-in
 </p>
 <p align="center">
   Nothing leaves the instance, 60 MB per transfer, twelve files, wiped every hour

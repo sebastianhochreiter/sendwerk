@@ -406,11 +406,12 @@ async fn index(
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
     }
 
-    with_lang_cookie(
-        Html(ui::upload_page(&copy)).into_response(),
-        &lang,
-        &headers,
-    )
+    let page = if current.is_some() {
+        ui::upload_page(&copy)
+    } else {
+        ui::open_upload_page(&copy)
+    };
+    with_lang_cookie(Html(page).into_response(), &lang, &headers)
 }
 
 #[derive(Deserialize)]
@@ -1118,6 +1119,9 @@ async fn login_page(
 ) -> Response {
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
+    if state.demo && !state.auth_required {
+        return redirect_with_cookie(&format!("{}/", prefix_of(&headers)), "");
+    }
     html(ui::sign_in_page(
         &copy,
         state.oidc.is_some(),
@@ -1150,6 +1154,9 @@ async fn register_page(
     let lang = lang_of(&headers, &query);
     let copy = ui::copy_for(&lang);
     if state.demo {
+        if !state.auth_required {
+            return redirect_with_cookie(&format!("{}/", prefix_of(&headers)), "");
+        }
         return demo_account_page(&headers, &lang);
     }
     // An instance that hands out an access code hands out accounts with it.
@@ -1183,6 +1190,9 @@ async fn login_submit(
 ) -> Response {
     let lang = lang_of(&headers, &HashMap::new());
     let copy = ui::copy_for(&lang);
+    if state.demo && !state.auth_required {
+        return redirect_with_cookie(&format!("{}/", prefix_of(&headers)), "");
+    }
 
     // Before anything expensive: ten attempts per network per quarter hour.
     let block = state.block_of(&headers, peer);
@@ -1272,6 +1282,9 @@ async fn register_submit(
     let copy = ui::copy_for(&lang);
 
     if state.demo {
+        if !state.auth_required {
+            return redirect_with_cookie(&format!("{}/", prefix_of(&headers)), "");
+        }
         return demo_account_page(&headers, &lang);
     }
 
@@ -3449,11 +3462,12 @@ pub async fn serve(
     // the file and dropping the flag is the way back to an open instance.
     // Eine Demo hat einen fertigen Zugang, keinen offenen. Wer ihn teilt, teilt
     // eine Instanz, die jede Stunde leer ist, also nichts, was jemandem gehoert.
+    let auth_required_early = auth_required_from_env();
     let demo = matches!(
         std::env::var("SENDWERK_DEMO").as_deref(),
         Ok("1" | "true" | "yes")
     );
-    if demo {
+    if demo && auth_required_early {
         let email =
             std::env::var("SENDWERK_DEMO_EMAIL").unwrap_or_else(|_| "demo@sendwerk.local".into());
         let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_else(|_| "demo".into());
@@ -3478,7 +3492,6 @@ pub async fn serve(
     // The same default as `auth_required` below: closed unless switched off. The
     // two used to differ, so a bare start had no access code but also no
     // sign-in wall, and anyone could register.
-    let auth_required_early = auth_required_from_env();
     let access_code = match std::env::var("SENDWERK_ACCESS_CODE")
         .ok()
         .filter(|code| !code.trim().is_empty())

@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly wipe of the Sendwerk demo
+
+[Timer]
+OnCalendar=hourly
+Persistent=false
+Unit=sendwerk-demo-wipe.service
+
+[Install]
+WantedBy=timers.target

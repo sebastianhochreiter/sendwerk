@@ -1,0 +1,28 @@
+[Unit]
+Description=Sendwerk live demo
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sendwerk
+Group=sendwerk
+EnvironmentFile=/etc/sendwerk/demo.env
+ExecStart=/opt/sendwerk/sendwerk-demo
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/sendwerk-demo
+MemoryMax=192M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

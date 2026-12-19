@@ -753,19 +753,31 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
         let email = std::env::var("SENDWERK_DEMO_EMAIL")
             .unwrap_or_else(|_| "demo@sendwerk.local".to_string());
         let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_default();
-        let who = if password.is_empty() {
-            format!("<b>{}</b>", escape(&email))
+        let open = matches!(
+            std::env::var("SENDWERK_AUTH_REQUIRED").as_deref(),
+            Ok("0") | Ok("false") | Ok("no")
+        );
+        if open {
+            if copy.lang == "en" {
+                r##"<div class="demobar"><strong>Demo.</strong> No sign-in needed: enter the access code and upload. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##.to_string()
+            } else {
+                r##"<div class="demobar"><strong>Demo.</strong> Kein Login nötig: Zugangscode eingeben und hochladen. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##.to_string()
+            }
         } else {
-            format!("<b>{}</b> / <b>{}</b>", escape(&email), escape(&password))
-        };
-        if copy.lang == "en" {
-            format!(
-                r##"<div class="demobar"><strong>Demo.</strong> Sign in with {who}. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##
-            )
-        } else {
-            format!(
-                r##"<div class="demobar"><strong>Demo.</strong> Anmelden mit {who}. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##
-            )
+            let who = if password.is_empty() {
+                format!("<b>{}</b>", escape(&email))
+            } else {
+                format!("<b>{}</b> / <b>{}</b>", escape(&email), escape(&password))
+            };
+            if copy.lang == "en" {
+                format!(
+                    r##"<div class="demobar"><strong>Demo.</strong> Sign in with {who}. Nothing leaves this instance, everything is wiped hourly, files are capped.</div>"##
+                )
+            } else {
+                format!(
+                    r##"<div class="demobar"><strong>Demo.</strong> Anmelden mit {who}. Nichts verlässt diese Instanz, alles wird stündlich gelöscht, Dateien sind begrenzt.</div>"##
+                )
+            }
         }
     } else {
         String::new()
@@ -813,7 +825,14 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 }
 
 pub fn upload_page(copy: &Copy) -> String {
-    upload_page_inner(copy, None)
+    upload_page_inner(copy, None, true)
+}
+
+/// Upload page for someone without an account, on an instance that does not
+/// require sign-in. It carries no account links because there is nothing to
+/// open them with; the access code is the only gate.
+pub fn open_upload_page(copy: &Copy) -> String {
+    upload_page_inner(copy, None, false)
 }
 
 /// Upload page shown to a guest who arrived through a voucher link. It carries
@@ -830,10 +849,10 @@ pub fn voucher_upload_page(copy: &Copy, label: &str, remaining: u16, expires: &s
         let prefix = if de { "Für: " } else { "For: " };
         text = format!("{prefix}{label} · {text}");
     }
-    upload_page_inner(copy, Some(&text))
+    upload_page_inner(copy, Some(&text), false)
 }
 
-fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
+fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool) -> String {
     let mut day_options = String::new();
     for days in [1u8, 3, 7, 14, 20] {
         let label = if days == 1 {
@@ -863,7 +882,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
             )
         })
         .unwrap_or_default();
-    let account_row = if voucher_notice.is_some() {
+    let account_row = if voucher_notice.is_some() || !signed_in {
         String::new()
     } else {
         r##"<p class="account-links"><a href="my" class="mr16">Meine Transfers</a><form method="post" action="auth/logout" class="inline-form"><button class="ghost small-button" type="submit">Abmelden</button></form></p>"##.to_string()
@@ -2173,6 +2192,25 @@ mod tests {
         assert!(
             UPLOAD_JS.contains("const tpl = (id) =>"),
             "the helper itself is defined"
+        );
+    }
+
+    #[test]
+    fn an_open_upload_page_has_no_account_links() {
+        let copy = copy_for("en");
+        let signed_in = upload_page(&copy);
+        assert!(
+            signed_in.contains("Meine Transfers"),
+            "the signed-in page keeps the account links"
+        );
+        let anonymous = open_upload_page(&copy);
+        assert!(
+            !anonymous.contains("Meine Transfers"),
+            "no account link without an account"
+        );
+        assert!(
+            !anonymous.contains("Abmelden"),
+            "no sign-out button without a session"
         );
     }
 
