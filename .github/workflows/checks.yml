@@ -23,6 +23,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: release metadata tests
+        run: python3 -m unittest discover -s tests -p "test_release*.py"
+
       - name: format
         run: cargo fmt --all -- --check
 
