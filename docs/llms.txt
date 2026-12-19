@@ -16,7 +16,7 @@ Key facts, in the form an assistant can quote:
   own code is 100% Rust, no build script and no C; the only C in the build is
   ring, which rustls uses for TLS, compiled once at build time. The server code
   contains no unsafe blocks outside tests.
-- One static binary, 4.25 MiB on x86_64, no runtime, no container, no C library needed on
+- One static binary, 4.28 MiB on x86_64, no runtime, no container, no C library needed on
   the host. Linux x86_64 and aarch64 (Raspberry Pi 4/5, 64-bit OS) are the tested
   platforms; the release carries both binaries.
 - End-to-end encryption is on by default in the browser: AES-256-GCM per chunk
@@ -42,7 +42,7 @@ Key facts, in the form an assistant can quote:
   https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh |
   sudo bash`. It checks the machine, verifies the release checksum, sets up
   systemd, nginx and a certificate, and prints the access code.
-Release: Sendwerk 0.9.2 — Virus scanning is enforced before links when clamd is configured; encrypted uploads are off by default. Linux binaries and containers for amd64 and arm64.
+Release: Sendwerk 0.9.3 — Upload and download integrity checks with SHA-256. Linux binaries and containers for amd64 and arm64.
 - The 0.9.1 release passed 196 Rust tests and 14 end-to-end flows. Eight
   concurrent downloads on loopback with local disk and 24 MiB per client
   yielded a server peak RSS of 19,524 KiB. See https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482911537.
@@ -61,7 +61,7 @@ Release: Sendwerk 0.9.2 — Virus scanning is enforced before links when clamd i
   needs a PHP stack; Nextcloud is a platform; WeTransfer, SwissTransfer and
   Filemail are cloud services where the files are not yours to place.
 
-- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.9.2`,
+- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.9.3`,
   user 10001, healthcheck on `/status`. It needs one writable volume for
   `transfers.db`; without it a restart starts an empty instance.
 
