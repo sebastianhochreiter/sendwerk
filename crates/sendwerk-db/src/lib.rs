@@ -156,6 +156,8 @@ struct FileRow {
     size: u64,
     chunk_size: u64,
     received: Vec<u64>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 impl Row {
@@ -200,6 +202,7 @@ impl Row {
                         .indices()
                         .filter(|index| !file.missing().contains(index))
                         .collect(),
+                    sha256: file.sha256().map(str::to_string),
                 })
                 .collect(),
         }
@@ -227,13 +230,10 @@ impl Row {
                 .parse()
                 .map_err(|e: uuid::Error| DbError::Invalid(e.to_string()))?;
             let received: BTreeSet<u64> = file.received.into_iter().collect();
-            files.push(FileEntry::restore(
-                file_id,
-                file.name,
-                file.size,
-                file.chunk_size,
-                received,
-            ));
+            let mut entry =
+                FileEntry::restore(file_id, file.name, file.size, file.chunk_size, received);
+            entry.set_sha256(file.sha256);
+            files.push(entry);
         }
 
         let encrypted = self.encrypted;

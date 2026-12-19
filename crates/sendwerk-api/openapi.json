@@ -2,50 +2,145 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sendwerk",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "summary": "Self hosted file transfer with resumable chunked uploads.",
     "description": "The upload and download flow of the web interface uses these endpoints. A chunk is the only unit that is uploaded, so a dropped connection resumes at the last chunk that was acknowledged and not at the start. Authenticate with the session cookie from /login, or with the access code in the X-Access-Code header. A guest who opens /v/<token> receives the sendwerk_voucher cookie; it allows POST /rest/transfer without a session, and transfers created that way belong to the issuer of the voucher.",
-    "license": { "name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later" }
+    "license": {
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
+    }
   },
-  "servers": [{ "url": "/", "description": "This instance" }],
+  "servers": [
+    {
+      "url": "/",
+      "description": "This instance"
+    }
+  ],
   "components": {
     "securitySchemes": {
-      "session": { "type": "apiKey", "in": "cookie", "name": "sendwerk_session" },
-      "accessCode": { "type": "apiKey", "in": "header", "name": "X-Access-Code" },
-      "voucher": { "type": "apiKey", "in": "cookie", "name": "sendwerk_voucher", "description": "Set by opening a guest voucher link. Allows creating a limited number of transfers without a session; the transfers belong to the voucher issuer." }
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sendwerk_session"
+      },
+      "accessCode": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Access-Code"
+      },
+      "voucher": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sendwerk_voucher",
+        "description": "Set by opening a guest voucher link. Allows creating a limited number of transfers without a session; the transfers belong to the voucher issuer."
+      }
     },
     "schemas": {
       "NewTransfer": {
         "type": "object",
         "properties": {
-          "validity_days": { "type": "integer", "minimum": 1, "maximum": 90, "default": 7 },
-          "max_downloads": { "type": "integer", "minimum": 0, "default": 0, "description": "0 means no limit" },
-          "recipients": { "type": "array", "items": { "type": "string", "format": "email" } },
-          "password": { "type": "string", "minLength": 4, "description": "Protects the share page, the download and the archive." },
-          "description": { "type": "string", "maxLength": 400, "description": "One line the sender writes for the recipient." },
-          "code_email": { "type": "string", "format": "email", "description": "Single recipient address. Instead of mailing the link, the instance mails an 8-digit one-time code (valid 15 minutes, one use, 5 attempts) to this address. The recipient enters address and code at /code; no link is mailed. Cannot be combined with recipients or password." },
-          "reference": { "type": "string", "maxLength": 80, "description": "Neutral reference in the code mail, for example a claim number. Only used together with code_email." },
-          "encrypted": { "type": "boolean", "default": false, "description": "The browser encrypts the files with AES-256-GCM and the key stays in the link's # fragment; the server stores ciphertext only. Cannot be combined with recipients or code_email." },
-          "lang": { "type": "string", "enum": ["de", "en"] }
+          "validity_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90,
+            "default": 7
+          },
+          "max_downloads": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "0 means no limit"
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "email"
+            }
+          },
+          "password": {
+            "type": "string",
+            "minLength": 4,
+            "description": "Protects the share page, the download and the archive."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "One line the sender writes for the recipient."
+          },
+          "code_email": {
+            "type": "string",
+            "format": "email",
+            "description": "Single recipient address. Instead of mailing the link, the instance mails an 8-digit one-time code (valid 15 minutes, one use, 5 attempts) to this address. The recipient enters address and code at /code; no link is mailed. Cannot be combined with recipients or password."
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Neutral reference in the code mail, for example a claim number. Only used together with code_email."
+          },
+          "encrypted": {
+            "type": "boolean",
+            "default": false,
+            "description": "The browser encrypts the files with AES-256-GCM and the key stays in the link's # fragment; the server stores ciphertext only. Cannot be combined with recipients or code_email."
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "de",
+              "en"
+            ]
+          }
         }
       },
       "Transfer": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
-          "downloads": { "type": "integer" },
-          "state": { "type": "string", "enum": ["uploading", "available", "expired", "closed"] },
-          "expires_at": { "type": "string", "format": "date-time" },
+          "id": {
+            "type": "string"
+          },
+          "downloads": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "uploading",
+              "available",
+              "expired",
+              "closed"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "files": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "id": { "type": "string" },
-                "file_id": { "type": "string" },
-                "name": { "type": "string" },
-                "size": { "type": "integer" },
-                "chunk_size": { "type": "integer" }
+                "id": {
+                  "type": "string"
+                },
+                "file_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer"
+                },
+                "chunk_size": {
+                  "type": "integer"
+                },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "SHA-256 of the stored bytes once the upload is complete; null for transfers created before digests were recorded."
+                }
               }
             }
           }
@@ -54,19 +149,39 @@
       "Error": {
         "type": "object",
         "properties": {
-          "error": { "type": "string", "description": "A stable code such as link_locked or infected." },
-          "message": { "type": "string", "description": "One sentence a person can act on." }
+          "error": {
+            "type": "string",
+            "description": "A stable code such as link_locked or infected."
+          },
+          "message": {
+            "type": "string",
+            "description": "One sentence a person can act on."
+          }
         }
       }
     }
   },
-  "security": [{ "session": [] }, { "accessCode": [] }, { "voucher": [] }],
+  "security": [
+    {
+      "session": []
+    },
+    {
+      "accessCode": []
+    },
+    {
+      "voucher": []
+    }
+  ],
   "paths": {
     "/status": {
       "get": {
         "summary": "Is the instance alive",
         "security": [],
-        "responses": { "200": { "description": "Everything answers" } }
+        "responses": {
+          "200": {
+            "description": "Everything answers"
+          }
+        }
       }
     },
     "/rest/transfer": {
@@ -75,54 +190,155 @@
         "description": "A guest voucher cookie may be used instead of a session. Each new transfer spends one voucher use; an exhausted, expired or revoked voucher answers 403.",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewTransfer" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTransfer"
+              }
+            }
+          }
         },
         "responses": {
-          "200": { "description": "The empty transfer", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Transfer" } } } },
-          "401": { "description": "Sign in first", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "403": { "description": "The guest voucher is exhausted, expired or revoked", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "422": { "description": "A value out of range", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "200": {
+            "description": "The empty transfer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transfer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The guest voucher is exhausted, expired or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A value out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/rest/transfer/{id}": {
       "get": {
         "summary": "Read one transfer",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "The transfer", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Transfer" } } } },
-          "404": { "description": "No such transfer" }
+          "200": {
+            "description": "The transfer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transfer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such transfer"
+          }
         }
       },
       "delete": {
         "summary": "Delete a transfer and its chunks",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "Deleted" }, "404": { "description": "No such transfer" } }
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "No such transfer"
+          }
+        }
       }
     },
     "/rest/transfer/{id}/file": {
       "post": {
         "summary": "Declare a file, which fixes the chunk grid",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["name", "size"],
+                "required": [
+                  "name",
+                  "size"
+                ],
                 "properties": {
-                  "name": { "type": "string" },
-                  "size": { "type": "integer" },
-                  "chunk_size": { "type": "integer", "description": "Defaults to the instance setting, normally 5 MiB." }
+                  "name": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": "integer"
+                  },
+                  "chunk_size": {
+                    "type": "integer",
+                    "description": "Defaults to the instance setting, normally 5 MiB."
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "The file slot with its id and chunk count" },
-          "409": { "description": "The transfer already left the uploading state" }
+          "200": {
+            "description": "The file slot with its id and chunk count"
+          },
+          "409": {
+            "description": "The transfer already left the uploading state"
+          }
         }
       }
     },
@@ -131,31 +347,116 @@
         "summary": "Upload one chunk",
         "description": "The body must be exactly the number of bytes the grid expects, otherwise it is refused with 400 and nothing is stored. Repeating a chunk is safe.",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "file_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "index", "in": "path", "required": true, "schema": { "type": "integer" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "requestBody": {
           "required": true,
-          "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
         },
         "responses": {
-          "204": { "description": "Stored" },
-          "400": { "description": "The chunk length does not match" },
-          "413": { "description": "Larger than the instance accepts" }
+          "204": {
+            "description": "Stored"
+          },
+          "400": {
+            "description": "The chunk length does not match"
+          },
+          "413": {
+            "description": "Larger than the instance accepts"
+          }
         }
       }
     },
     "/rest/transfer/{id}/complete": {
       "post": {
         "summary": "Close the upload",
-        "description": "Refuses with 409 and a list of pending files when a chunk is missing, and the transfer stays uploadable, so the client can send what is missing and try again. Runs the virus scan when one is configured.",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "description": "Closes the upload. Refuses with 409 and a list of pending files when a chunk is missing, so the transfer stays uploadable. When a SHA-256 map is sent, the server hashes the stored bytes and answers 422 digest_mismatch and closes the transfer on any mismatch. Runs the virus scan when one is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "The transfer is available", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Transfer" } } } },
-          "409": { "description": "Chunks are missing" },
-          "422": { "description": "The scanner found something", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "503": { "description": "The scanner is not reachable, so the upload is not taken" }
+          "200": {
+            "description": "The transfer is available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transfer"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Chunks are missing"
+          },
+          "422": {
+            "description": "The scanner found something, or the uploaded bytes did not match the expected SHA-256",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The scanner is not reachable, so the upload is not taken"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sha256": {
+                    "type": "object",
+                    "description": "Optional map from file_id to the lowercase hexadecimal SHA-256 of the stored bytes. For encrypted transfers this is the ciphertext.",
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[0-9a-fA-F]{64}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -165,19 +466,65 @@
         "description": "Supports a single byte range, answers 206 with Content-Range, and resumes where a client stopped.",
         "security": [],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "file_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "The file" },
-          "206": { "description": "A part of it" },
-          "401": { "description": "The link is password protected" },
-          "410": { "description": "Expired, closed or the chunks are gone" }
+          "200": {
+            "description": "The file",
+            "headers": {
+              "X-Sendwerk-SHA256": {
+                "description": "Lowercase hexadecimal SHA-256 of the stored bytes, when known.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "A part of it",
+            "headers": {
+              "X-Sendwerk-SHA256": {
+                "description": "SHA-256 of the whole stored file (not only the range).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The link is password protected"
+          },
+          "410": {
+            "description": "Expired, closed or the chunks are gone"
+          }
         }
       }
     },
     "/openapi.json": {
-      "get": { "summary": "This document", "security": [], "responses": { "200": { "description": "The API description" } } }
+      "get": {
+        "summary": "This document",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The API description"
+          }
+        }
+      }
     }
   }
 }

@@ -126,6 +126,79 @@ body .gap8{margin:8px 0 0}
 body .quota-input{width:84px;display:inline-block;padding:6px 8px}
 "##;
 
+const SHA256_JS: &str = r##"
+class Sha256 {
+  constructor() {
+    this.h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    this.buf = new Uint8Array(64);
+    this.used = 0;
+    this.bytes = 0;
+  }
+  _block(data, off) {
+    const w = new Uint32Array(64);
+    for (let i = 0; i < 16; i++) {
+      const j = off + i * 4;
+      w[i] = ((data[j] << 24) | (data[j+1] << 16) | (data[j+2] << 8) | data[j+3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i++) {
+      const x = w[i-15], y = w[i-2];
+      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+      w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+    }
+    let a=this.h[0], b=this.h[1], c=this.h[2], d=this.h[3], e=this.h[4], f=this.h[5], g=this.h[6], h=this.h[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    this.h[0]=(this.h[0]+a)>>>0; this.h[1]=(this.h[1]+b)>>>0; this.h[2]=(this.h[2]+c)>>>0; this.h[3]=(this.h[3]+d)>>>0;
+    this.h[4]=(this.h[4]+e)>>>0; this.h[5]=(this.h[5]+f)>>>0; this.h[6]=(this.h[6]+g)>>>0; this.h[7]=(this.h[7]+h)>>>0;
+  }
+  update(data) {
+    let off = 0;
+    this.bytes += data.length;
+    if (this.used) {
+      const take = Math.min(64 - this.used, data.length);
+      this.buf.set(data.subarray(0, take), this.used);
+      this.used += take; off += take;
+      if (this.used === 64) { this._block(this.buf, 0); this.used = 0; }
+    }
+    while (data.length - off >= 64) { this._block(data, off); off += 64; }
+    if (off < data.length) { this.buf.set(data.subarray(off), 0); this.used = data.length - off; }
+  }
+  hex() {
+    const bits = this.bytes * 8;
+    const tail = new Uint8Array(128);
+    tail.set(this.buf.subarray(0, this.used), 0);
+    tail[this.used] = 0x80;
+    const padLen = this.used < 56 ? 64 : 128;
+    const hi = Math.floor(bits / 4294967296) >>> 0;
+    const lo = bits >>> 0;
+    tail[padLen-8] = hi >>> 24; tail[padLen-7] = hi >>> 16; tail[padLen-6] = hi >>> 8; tail[padLen-5] = hi;
+    tail[padLen-4] = lo >>> 24; tail[padLen-3] = lo >>> 16; tail[padLen-2] = lo >>> 8; tail[padLen-1] = lo;
+    this._block(tail, 0);
+    if (padLen === 128) this._block(tail, 64);
+    return [...this.h].map(x => x.toString(16).padStart(8, '0')).join('');
+  }
+}
+const SHA256_K = new Uint32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+]);
+
+"##;
+
 const UPLOAD_JS: &str = r##"
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" :
   n < 1073741824 ? (n/1048576).toFixed(1) + " MB" : (n/1073741824).toFixed(2) + " GB";
@@ -231,9 +304,20 @@ function forget() {
   try { localStorage.removeItem(KEY); sessionStorage.removeItem(KEY_SECRET); } catch {}
 }
 
+async function hashFile(file) {
+  const hasher = new Sha256();
+  const step = 4 * 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += step) {
+    const part = new Uint8Array(await file.slice(offset, Math.min(offset + step, file.size)).arrayBuffer());
+    hasher.update(part);
+  }
+  return hasher.hex();
+}
+
 async function send(transferId, entries, secret) {
   const view = await get("rest/transfer/" + transferId);
   const total = picked.reduce((a, i) => a + i.file.size, 0);
+  const hashes = {};
   let sent = 0;
   let sentAtStart = 0;
 
@@ -253,6 +337,15 @@ async function send(transferId, entries, secret) {
 
     const missing = view.files.find((f) => f.id === entry.file_id).missing;
     const doneBefore = entry.chunks - missing.length;
+    let uploadHasher = null;
+    if (secret) {
+      // Only a complete fresh upload sees every ciphertext chunk in order.
+      // A resumed encrypted upload still gets a server-side digest for the
+      // download check, it just cannot be compared before it starts.
+      if (missing.length === entry.chunks) uploadHasher = new Sha256();
+    } else {
+      hashes[entry.file_id] = await hashFile(item.file);
+    }
     sent += doneBefore * entry.chunk_size;
     if (index === 0) sentAtStart = sent;
     item.label = Math.round((doneBefore / entry.chunks) * 100) + " %";
@@ -269,6 +362,7 @@ async function send(transferId, entries, secret) {
         const start = part * entry.chunk_size;
         blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
       }
+      if (uploadHasher) uploadHasher.update(new Uint8Array(await blob.arrayBuffer()));
       await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item);
       sent += blob.size;
       $("#bar").style.width = Math.min(100, Math.round((sent / total) * 100)) + "%";
@@ -277,6 +371,7 @@ async function send(transferId, entries, secret) {
       render();
     }
 
+    if (uploadHasher) hashes[entry.file_id] = uploadHasher.hex();
     item.busy = false;
     item.label = tpl("label_done");
     render();
@@ -284,7 +379,7 @@ async function send(transferId, entries, secret) {
 
   $("#pause").hidden = true;
   paused = false;
-  const done = await post("rest/transfer/" + transferId + "/complete", {});
+  const done = await post("rest/transfer/" + transferId + "/complete", { sha256: hashes });
   forget();
   show(done, secret ? secret.text : null);
   hint.textContent = tpl("done_text");
@@ -1007,6 +1102,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool)
         open = copy.open,
     );
 
+    let js = format!("{}\n{}", SHA256_JS, UPLOAD_JS);
     let script = format!(
         r##"<template id="done_text">{done}</template>
 <template id="meta_text">{meta}</template>
@@ -1030,7 +1126,7 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool)
         continue_label = copy.continue_label,
         retry_text = copy.retry_text,
         eta_text = copy.eta_text,
-        js = UPLOAD_JS,
+        js = js,
     );
 
     shell(copy, &body, &script)
@@ -1052,11 +1148,12 @@ pub fn encrypted_download_page(
         .iter()
         .map(|file| {
             format!(
-                r##"<div class="dl"><span class="fname" data-name="{name}">&hellip;</span><span class="fsize">{size}</span><button class="ghost dec" type="button" data-href="{href}" data-bytes="{bytes}">{label}</button></div>"##,
+                r##"<div class="dl"><span class="fname" data-name="{name}">&hellip;</span><span class="fsize">{size}</span><button class="ghost dec" type="button" data-href="{href}" data-bytes="{bytes}" data-sha256="{sha}">{label}</button></div>"##,
                 name = escape(&file.name),
                 size = escape(&file.size_label),
                 href = escape(&file.href),
                 bytes = file.bytes,
+                sha = file.sha256.as_deref().unwrap_or(""),
                 label = escape(copy.e2ee_download),
             )
         })
@@ -1064,6 +1161,7 @@ pub fn encrypted_download_page(
     let notice = notice
         .map(|text| format!(r##"<p class="hint err">{}</p>"##, escape(text)))
         .unwrap_or_default();
+    let js = format!("{}\n{}", SHA256_JS, DECRYPT_JS);
     let body = format!(
         r##"<h1>{title}</h1>
 <p class="lead">{lead}</p>
@@ -1085,7 +1183,7 @@ pub fn encrypted_download_page(
         transfer_id = escape(transfer_id),
         failed = escape(copy.e2ee_failed),
         nokey = escape(copy.e2ee_nokey),
-        js = DECRYPT_JS,
+        js = js,
     );
     shell(copy, &body, "")
 }
@@ -1137,6 +1235,8 @@ const DECRYPT_JS: &str = r##"
     const fileId = new URL(button.dataset.href, location.href).pathname.split("/").pop() || "";
     const total = Number(button.dataset.bytes);
     const count = Math.max(1, Math.ceil(total / CIPHER_CHUNK));
+    const expected = button.dataset.sha256 || "";
+    const hasher = expected ? new Sha256() : null;
     button.disabled = true; status.className = "hint"; status.textContent = "";
     try {
       const response = await fetch(button.dataset.href);
@@ -1160,6 +1260,7 @@ const DECRYPT_JS: &str = r##"
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (hasher) hasher.update(value);
         let offset = 0;
         while (offset < value.length) {
           const take = Math.min(CIPHER_CHUNK - filled, value.length - offset);
@@ -1170,6 +1271,10 @@ const DECRYPT_JS: &str = r##"
       }
       if (filled > 0) await flush();
       if (index !== count) throw new Error("incomplete");
+      if (hasher && hasher.hex() !== expected) {
+        if (sink) await sink.abort();
+        throw new Error("digest");
+      }
 
       if (sink) { await sink.close(); }
       else {
@@ -1194,6 +1299,8 @@ pub struct DownloadFile {
     pub href: String,
     /// Size in bytes, which the decrypting page needs to count the chunks.
     pub bytes: u64,
+    /// SHA-256 of the stored bytes, when the uploader or server provided it.
+    pub sha256: Option<String>,
     /// Where to look at the file in the browser, for kinds a browser can show.
     pub view_href: Option<String>,
     /// Images become a thumbnail, everything else becomes a link.
@@ -1219,14 +1326,20 @@ pub fn download_page(
                 ),
                 None => String::new(),
             };
+            let verify = file
+                .sha256
+                .as_deref()
+                .map(|sha| format!(r##" data-sha256="{sha}" data-name="{}""##, escape(&file.name)))
+                .unwrap_or_default();
             format!(
                 r##"<div class="dl"><span class="fname">{name}</span><span class="fsize">{size}</span>
-{look}<a href="{href}" download>{download}</a></div>"##,
+{look}<a href="{href}" download{verify}>{download}</a></div>"##,
                 name = escape(&file.name),
                 size = escape(&file.size_label),
                 href = file.href,
                 look = look,
                 download = copy.download,
+                verify = verify,
             )
         })
         .collect();
@@ -1347,9 +1460,69 @@ pub fn download_page(
         notice = notice,
     );
 
-    let script = GALLERY_SCRIPT.replace("PAGE_NONCE", &crate::page_nonce());
+    let nonce = crate::page_nonce();
+    let script = format!(
+        "{}{}",
+        VERIFY_JS.replace("PAGE_NONCE", &nonce),
+        GALLERY_SCRIPT.replace("PAGE_NONCE", &nonce)
+    );
     shell(copy, &body, &script)
 }
+
+const VERIFY_JS: &str = r#"
+<script nonce="PAGE_NONCE">
+(() => {
+  const en = document.documentElement.lang === "en";
+  const bad = en
+    ? "The downloaded file did not match the expected SHA-256 and was not saved."
+    : "Die heruntergeladene Datei entspricht nicht dem erwarteten SHA-256 und wurde nicht gespeichert.";
+  const failed = en ? "The download could not be verified." : "Der Download konnte nicht geprüft werden.";
+  const checking = en ? "Checking file..." : "Datei wird geprüft...";
+  document.addEventListener("click", async (event) => {
+    const link = event.target.closest("a[download][data-sha256]");
+    if (!link) return;
+    event.preventDefault();
+    const expected = link.dataset.sha256;
+    const name = link.dataset.name || "download";
+    const label = link.textContent;
+    link.style.pointerEvents = "none";
+    link.textContent = checking;
+    try {
+      const response = await fetch(link.href, { credentials: "same-origin" });
+      if (!response.ok) throw new Error("http " + response.status);
+      const header = (response.headers.get("x-sendwerk-sha256") || "").toLowerCase();
+      if (header && header !== expected) throw new Error("header");
+      const reader = response.body.getReader();
+      const hasher = new Sha256();
+      const parts = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        hasher.update(value);
+        parts.push(value);
+      }
+      if (hasher.hex() !== expected) {
+        alert(bad);
+        return;
+      }
+      const url = URL.createObjectURL(new Blob(parts));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      alert(failed);
+    } finally {
+      link.style.pointerEvents = "";
+      link.textContent = label;
+    }
+  });
+})();
+</script>
+"#;
 
 /// Auswahl und Vorschau brauchen ein paar Zeilen JavaScript. Sie stehen hier
 /// als Konstante ohne `format!`, weil geschweifte Klammern in JavaScript sonst

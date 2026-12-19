@@ -15,7 +15,6 @@
 //! written against.
 
 use crate::chunk::{ChunkError, ChunkGrid};
-use crate::digest::sha256_hex;
 use crate::ids::{FileId, TransferId};
 use std::collections::BTreeSet;
 use time::{Duration, OffsetDateTime};
@@ -162,6 +161,7 @@ pub struct FileEntry {
     name: String,
     grid: ChunkGrid,
     received: BTreeSet<u64>,
+    sha256: Option<String>,
 }
 
 impl FileEntry {
@@ -171,6 +171,7 @@ impl FileEntry {
             name: name.into(),
             grid: ChunkGrid::new(chunk_size, size)?,
             received: BTreeSet::new(),
+            sha256: None,
         })
     }
 
@@ -189,7 +190,19 @@ impl FileEntry {
             name,
             grid: ChunkGrid::with_chunk_size(chunk_size, size),
             received,
+            sha256: None,
         }
+    }
+
+    /// SHA-256 over the stored bytes, once the upload was completed and
+    /// verified. `None` for transfers created before the digest existed.
+    #[must_use]
+    pub fn sha256(&self) -> Option<&str> {
+        self.sha256.as_deref()
+    }
+
+    pub fn set_sha256(&mut self, digest: Option<String>) {
+        self.sha256 = digest;
     }
 
     #[must_use]
@@ -245,11 +258,11 @@ impl FileEntry {
         if !self.is_complete() || chunks.len() as u64 != self.grid.chunk_count() {
             return None;
         }
-        let mut flat = Vec::with_capacity(self.size() as usize);
+        let mut hasher = crate::digest::Sha256Hasher::new();
         for chunk in chunks {
-            flat.extend_from_slice(chunk);
+            hasher.update(chunk);
         }
-        Some(sha256_hex(&flat))
+        Some(hasher.finish_hex())
     }
 }
 
@@ -779,6 +792,8 @@ impl Transfer {
 
 #[cfg(test)]
 mod tests {
+    use crate::digest::sha256_hex;
+
     #[test]
     fn extending_moves_the_end_but_never_past_twenty_days_from_now() {
         use time::Duration as D;

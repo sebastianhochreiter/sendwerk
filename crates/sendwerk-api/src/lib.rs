@@ -539,6 +539,7 @@ async fn transfer_page(
                 name: file.name().to_string(),
                 size_label: human_size(file.size()),
                 bytes: file.size(),
+                sha256: file.sha256().map(str::to_string),
                 href: format!("{}/download/{id}/{}", prefix_of(&headers), file.id()),
                 view_href: showable
                     .then(|| format!("{}/t/{id}/view/{}", prefix_of(&headers), file.id())),
@@ -2113,6 +2114,10 @@ enum ApiError {
     Infected(String),
     #[error("the scanner is not reachable, so this upload was not taken: {0}")]
     ScanUnavailable(String),
+    #[error(
+        "the uploaded bytes do not match the expected SHA-256 for {file}, so this upload was not taken"
+    )]
+    DigestMismatch { file: String },
     #[error("this instance takes at most {0} files per transfer")]
     TooManyFiles(usize),
 
@@ -2182,6 +2187,7 @@ impl ApiError {
             Self::Locked => (StatusCode::UNAUTHORIZED, "link_locked"),
             Self::Infected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "infected"),
             Self::ScanUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "scan_unavailable"),
+            Self::DigestMismatch { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "digest_mismatch"),
             Self::TooManyFiles(_) => (StatusCode::UNPROCESSABLE_ENTITY, "too_many_files"),
 
             Self::TransferTooLarge { .. } => {
@@ -2332,6 +2338,7 @@ struct FileView {
     chunk_size: u64,
     chunks: u64,
     missing: Vec<u64>,
+    sha256: Option<String>,
 }
 
 fn view(transfer: &Transfer) -> TransferView {
@@ -2356,6 +2363,7 @@ fn view(transfer: &Transfer) -> TransferView {
                 chunk_size: file.grid().chunk_size(),
                 chunks: file.grid().chunk_count(),
                 missing: file.missing(),
+                sha256: file.sha256().map(str::to_string),
             })
             .collect(),
     }
@@ -2528,6 +2536,7 @@ async fn get_transfer(
     {
         for file in &mut shown.files {
             file.name = String::new();
+            file.sha256 = None;
         }
     }
     Ok(Json(shown))
@@ -2538,6 +2547,14 @@ struct AddFile {
     name: String,
     size: u64,
     chunk_size: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CompleteBody {
+    /// SHA-256 of each file, over the bytes exactly as stored. Optional for
+    /// older clients; when present a mismatch closes the transfer.
+    #[serde(default)]
+    sha256: HashMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2724,7 +2741,14 @@ async fn put_chunk(
 async fn complete(
     State(state): State<AppState>,
     Path(id): Path<TransferId>,
+    body: Bytes,
 ) -> Result<Json<TransferView>, ApiError> {
+    let expected: CompleteBody = if body.is_empty() {
+        CompleteBody::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| ApiError::BadRequest("the complete body is not valid JSON"))?
+    };
     // While the scan runs no chunk may be replaced, and a second `complete` for
     // the same transfer has nothing to add.
     let Some(_completing) = state.begin_completing(id) else {
@@ -2735,6 +2759,74 @@ async fn complete(
 
     match checked.complete() {
         Ok(()) => {
+            let mut actual_hashes: HashMap<FileId, String> = HashMap::new();
+            if !expected.sha256.is_empty() {
+                for file in checked.files() {
+                    let key = file.id().to_string();
+                    if let Some(want) = expected.sha256.get(&key) {
+                        let want = want.trim();
+                        if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(ApiError::BadRequest(
+                                "the sha256 value is not a hex digest",
+                            ));
+                        }
+                    }
+                }
+                let known: Vec<String> = checked
+                    .files()
+                    .iter()
+                    .map(|file| file.id().to_string())
+                    .collect();
+                if expected
+                    .sha256
+                    .keys()
+                    .any(|key| !known.iter().any(|id| id == key))
+                {
+                    return Err(ApiError::BadRequest(
+                        "the sha256 map names a file that is not in this transfer",
+                    ));
+                }
+            }
+            for file in checked.files() {
+                let mut hasher = sendwerk_core::digest::Sha256Hasher::new();
+                for index in 0..file.grid().chunk_count() {
+                    let permit =
+                        state
+                            .read_slots
+                            .clone()
+                            .acquire_owned()
+                            .await
+                            .map_err(|error| {
+                                ApiError::Store(StoreError::Io {
+                                    path: std::path::PathBuf::from("read slots"),
+                                    source: std::io::Error::other(error.to_string()),
+                                })
+                            })?;
+                    let bytes = state.store.get_chunk(id, file.id(), index).await?;
+                    drop(permit);
+                    hasher.update(&bytes);
+                }
+                let actual = hasher.finish_hex();
+                if let Some(want) = expected.sha256.get(&file.id().to_string()) {
+                    let want = want.trim().to_ascii_lowercase();
+                    if want != actual {
+                        tracing::warn!(
+                            file = %file.name(),
+                            expected = %want,
+                            actual = %actual,
+                            "upload digest mismatch"
+                        );
+                        state.transfers.modify(id, &mut |t| {
+                            t.close();
+                            Ok(())
+                        })?;
+                        return Err(ApiError::DigestMismatch {
+                            file: file.name().to_string(),
+                        });
+                    }
+                }
+                actual_hashes.insert(file.id(), actual);
+            }
             // Vor dem Link wird geprueft, nicht danach: was schon als krank
             // bekannt ist, geht nicht raus.
             // Ciphertext cannot be scanned: for an encrypted transfer the scan is
@@ -2763,7 +2855,14 @@ async fn complete(
                     }
                 }
             }
-            let transfer = state.transfers.modify(id, &mut |t| t.complete())?;
+            let transfer = state.transfers.modify(id, &mut |t| {
+                for (file_id, hash) in &actual_hashes {
+                    if let Some(file) = t.file_mut(*file_id) {
+                        file.set_sha256(Some(hash.clone()));
+                    }
+                }
+                t.complete()
+            })?;
 
             hook::send(
                 "transfer.completed",
@@ -3003,7 +3102,7 @@ async fn serve_file(
     headers: HeaderMap,
     count: bool,
 ) -> Result<Response, ApiError> {
-    let (size, name, chunk_size) = {
+    let (size, name, chunk_size, sha256) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         if !share_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
@@ -3028,6 +3127,7 @@ async fn serve_file(
             file.size(),
             file.name().to_string(),
             file.grid().chunk_size(),
+            file.sha256().map(str::to_string),
         )
     };
 
@@ -3182,7 +3282,7 @@ async fn serve_file(
 
     let length = range.map_or(size, ByteRange::len);
     let stream = axum::body::Body::from_stream(body);
-    Ok(if count {
+    let mut response = if count {
         attachment_with_range(
             stream,
             &name,
@@ -3193,7 +3293,13 @@ async fn serve_file(
         )
     } else {
         inline_with_range(stream, &name, content_type_for(&name), length, range, size)
-    })
+    };
+    if let Some(sha256) = sha256
+        && let Ok(value) = sha256.parse()
+    {
+        response.headers_mut().insert("x-sendwerk-sha256", value);
+    }
+    Ok(response)
 }
 
 /// Was ein Browser anzeigen kann, ohne dass es heruntergeladen wird.
