@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.4 (2026-12-19)
+
+Browser download verification on plain links actually has the SHA-256 helper.
+
+### Fixed
+
+- The plain download page called `new Sha256()` without loading the helper into
+  that page, so every verified single-file download showed "The download could
+  not be verified" while ZIP still worked. The helper is now embedded in the same
+  script as the verification code.
+
 ## 0.9.3 (2026-12-19)
 
 Upload and download integrity checks with SHA-256.
