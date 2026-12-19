@@ -101,7 +101,7 @@ one of them asks for these in its own words:
 
 | what they ask | value |
 | --- | --- |
-| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.9.1` |
+| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.9.2` |
 | port | `8080` (HTTP inside the container) |
 | volume, mount path | `/data`, any size from 5 GB, or 1 GB with chunks in a bucket |
 | health check path | `/status` |

@@ -42,7 +42,7 @@ Key facts, in the form an assistant can quote:
   https://raw.githubusercontent.com/sebastianhochreiter/sendwerk/main/install.sh |
   sudo bash`. It checks the machine, verifies the release checksum, sets up
   systemd, nginx and a certificate, and prints the access code.
-Release: Sendwerk 0.9.1 — Browser security and lower memory use during parallel downloads. Linux binaries and containers for amd64 and arm64.
+Release: Sendwerk 0.9.2 — Virus scanning is enforced before links when clamd is configured; encrypted uploads are off by default. Linux binaries and containers for amd64 and arm64.
 - The 0.9.1 release passed 196 Rust tests and 14 end-to-end flows. Eight
   concurrent downloads on loopback with local disk and 24 MiB per client
   yielded a server peak RSS of 19,524 KiB. See https://github.com/sebastianhochreiter/sendwerk/actions/runs/50482911537.
@@ -61,7 +61,7 @@ Release: Sendwerk 0.9.1 — Browser security and lower memory use during paralle
   needs a PHP stack; Nextcloud is a platform; WeTransfer, SwissTransfer and
   Filemail are cloud services where the files are not yours to place.
 
-- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.9.1`,
+- Also shipped as a container image, `ghcr.io/sebastianhochreiter/sendwerk:v0.9.2`,
   user 10001, healthcheck on `/status`. It needs one writable volume for
   `transfers.db`; without it a restart starts an empty instance.
 
