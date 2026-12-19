@@ -23,6 +23,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: check release automation
+        run: |
+          python3 -m unittest discover -s tests -p 'test_release*.py'
+          python3 scripts/release_sync.py check
+          bash -n scripts/package-linux.sh
+          bash -n scripts/sync-release.sh
+          bash tests/test_release_workflow.sh
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            python3 scripts/release_sync.py tag "$GITHUB_REF_NAME"
+          fi
+
       - name: format
         run: cargo fmt --all -- --check
 
@@ -56,7 +67,7 @@ jobs:
         run: cargo test --target x86_64-unknown-linux-musl
 
       - name: build
-        run: cargo build --release --target x86_64-unknown-linux-musl
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
 
       # `file` calls a static-pie build "static-pie linked", so its wording is
       # not a check. ldd is: a static binary has no interpreter to report.
@@ -81,6 +92,16 @@ jobs:
           done
           kill "$pid" 2>/dev/null || true
           test "$ok" = 1
+
+      - name: smoke test the native runtime image
+        run: bash scripts/package-linux.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: sendwerk-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
   # The same artifact for Raspberry Pi and other 64-bit ARM Linux machines.
   # Built and exercised on a native arm64 runner, because a cross build that
@@ -129,20 +150,15 @@ jobs:
           kill "$pid" 2>/dev/null || true
           test "$ok" = 1
 
-      - name: package for release
+      - name: smoke test the native runtime image
+        run: bash scripts/package-linux.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          mkdir -p dist
-          install -m 755 target/aarch64-unknown-linux-musl/release/sendwerk dist/sendwerk-aarch64-unknown-linux-musl
-          (cd dist && sha256sum sendwerk-aarch64-unknown-linux-musl > sendwerk-aarch64-unknown-linux-musl.sha256)
-
-      - name: hand the artifact to the release job
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sendwerk-arm64
-          path: dist/sendwerk-aarch64-unknown-linux-musl*
+          path: dist/
           if-no-files-found: error
+          retention-days: 7
 
   # `rust-version = "1.89"` ist ein Versprechen an alle, die aus der
   # Distributionstoolchain bauen statt mit rustup. Nichts hat es geprüft, also
@@ -358,118 +374,75 @@ jobs:
       - name: dependencies are allowed by deny.toml
         run: cargo deny check
 
-  # The image is how this gets onto the platforms that take containers and
-  # nothing else (PikaPods, Elestio, Fly, Railway, ECS). It is built on every
-  # push so a broken Dockerfile cannot reach a release, started once so the
-  # build is known to answer, and pushed only for a tag or a manual run.
-  image:
+  dockerfile:
     runs-on: ubuntu-latest
-    needs: [test, e2e, size]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: docker build -t sendwerk:ci .
+
+  # Publish only images that have passed native smoke tests.
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: [test, musl, musl-arm64, msrv, e2e, size, audit, licences, script, dockerfile, database-format, sbom]
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: did anything the image is made of change
-        id: code
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          # Ein Doku-Fix braucht kein neues Abbild. Der Job bleibt trotzdem
-          # gruen, damit die Pflicht-Checks nicht auf "erwartet" haengen.
-          base="$BASE_SHA"
-          git fetch --no-tags --depth=1 origin "$base" 2>/dev/null || true
-          if git diff --quiet FETCH_HEAD HEAD -- crates Cargo.toml Cargo.lock Dockerfile .dockerignore; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::nothing the image is built from changed, skipping the build"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-        if: steps.code.outputs.changed == 'true'
-
-      - name: build
-        if: steps.code.outputs.changed == 'true'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          context: .
-          load: true
-          tags: sendwerk:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: the image answers
-        if: steps.code.outputs.changed == 'true'
-        run: |
-          docker run -d --name sw -p 8080:8080 sendwerk:ci
-          ok=0
-          for _ in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8080/status | grep -q '"status":"ok"'; then ok=1; break; fi
-            sleep 1
-          done
-          docker logs sw || true
-          docker rm -f sw
-          test "$ok" = 1
-
+          pattern: sendwerk-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: log in to the registry
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: push
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          push: true
-          cache-from: type=gha
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+      - name: refuse older tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$(printf '%s\n' "$current" "$GITHUB_REF_NAME" | sort -V | tail -1)" = "$GITHUB_REF_NAME"
+      - name: assemble the multi-platform tag
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker load -i "$arch.tar.gz"
+            docker tag "sendwerk:$arch" "$IMAGE:$GITHUB_RUN_ID-$arch"
+            docker push "$IMAGE:$GITHUB_RUN_ID-$arch"
+          done
+          docker buildx imagetools create -t "$IMAGE:$GITHUB_REF_NAME" \
+            "$IMAGE:$GITHUB_RUN_ID-amd64" "$IMAGE:$GITHUB_RUN_ID-arm64"
+          docker buildx imagetools inspect --raw "$IMAGE:$GITHUB_REF_NAME" |
+            jq -e '[.manifests[].platform | select(.os=="linux").architecture] | sort == ["amd64","arm64"]'
 
   # The installer fetches the binary from the release, so every tag has to carry
   # it with its checksum. This is also the artifact a person downloads by hand.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    needs: [musl, musl-arm64, e2e, size]
+    needs: image
     permissions:
       contents: write
+      packages: write
       # cosign holt sich sein Zertifikat ueber die OIDC-Identitaet des
       # Workflows. Ohne dieses Recht antwortet Fulcio mit expired_token, und
       # genau daran ist der erste 0.6.0-Lauf gescheitert.
       id-token: write
-    env:
-      CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - name: musl toolchain
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: sendwerk-arm64
-          path: .
-
-      - name: build
-        run: cargo build --release --locked --target x86_64-unknown-linux-musl
-
-      - name: package
-        run: |
-          install -m 755 target/x86_64-unknown-linux-musl/release/sendwerk sendwerk-x86_64-unknown-linux-musl
-          sha256sum sendwerk-x86_64-unknown-linux-musl > sendwerk-x86_64-unknown-linux-musl.sha256
+          pattern: sendwerk-*
+          merge-multiple: true
+          path: dist
 
       # Zwei Dinge, die eine Beschaffungsstelle pruefen kann, ohne uns zu
       # glauben: die Stueckliste als Asset, und eine Signatur ueber alle Assets.
@@ -487,23 +460,34 @@ jobs:
       - name: attach to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # A tag can exist without a release object, and then gh upload says
-        # "release not found" and the installer has nothing to download. Create
-        # it first, notes generated from the commits since the last tag.
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
-            || gh release create "${GITHUB_REF_NAME}" \
-                 --title "Sendwerk ${GITHUB_REF_NAME#v}" --generate-notes
-          for asset in sendwerk-x86_64-unknown-linux-musl sendwerk-aarch64-unknown-linux-musl; do
-            test -f "$asset"
-            chmod +x "$asset"
-            gh release upload "${GITHUB_REF_NAME}" "$asset" "$asset.sha256" --clobber
-            # keyless, ueber die OIDC-Identitaet des Workflows: jeder kann pruefen,
-            # dass genau dieser Commit von genau diesem Repo signiert hat.
+          set -euo pipefail
+          cd dist
+          for asset in sendwerk-{x86_64,aarch64}-unknown-linux-musl; do
+            sha256sum -c "$asset.sha256"
             cosign sign-blob --yes --bundle "$asset.sigstore.json" "$asset"
-            gh release upload "${GITHUB_REF_NAME}" "$asset.sigstore.json" --clobber
           done
-          gh release upload "${GITHUB_REF_NAME}" sendwerk-sbom.cdx.json --clobber
+          files=(sendwerk-*-unknown-linux-musl* ../sendwerk-sbom.cdx.json)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "Sendwerk ${GITHUB_REF_NAME#v}" --generate-notes "${files[@]}"
+          fi
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: promote only the current stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) == "$GITHUB_REF_NAME" ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$GITHUB_REF_NAME"
+          fi
 
   # The installer is the first thing most people run. A broken one is worse than
   # no installer.

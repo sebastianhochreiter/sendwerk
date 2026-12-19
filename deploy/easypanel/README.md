@@ -33,5 +33,6 @@ not share a volume.
 
 ## After the release
 
-The image tag in `meta.yaml` is pinned on purpose: their README refuses `latest`.
-When a new version is out, bump `appServiceImage` and add a line to `changeLog`.
+[Release sync](../APPSTORES.md#release-automation) updates the pinned
+`appServiceImage` and `changeLog` here. Upstream publication requires the
+template repository's approval.

@@ -46,12 +46,11 @@ belongs to you.
 ### Runs on a small server or a Pi
 
 Releases carry static Linux binaries for x86_64 and aarch64, including the
-one-line installer on Raspberry Pi OS Lite 64-bit. The container image remains
-x86_64.
+one-line installer on Raspberry Pi OS Lite 64-bit.
 
 ## Don't trust us. Check.
 
-Sendwerk 0.9.1 gives each page a fresh nonce for scripts and styles. Parallel downloads share a read-ahead budget, and the static x86_64 binary fits in 4.25 MiB.
+Release: Sendwerk 0.9.1 — Browser security and lower memory use during parallel downloads.
 
 Verify the binary you downloaded against the public GitHub Actions workflow that
 built it. The aarch64 binary has the same checksum and signature files.
