@@ -63,6 +63,9 @@ pub struct AppState {
     /// this, one download per connection would each hold a chunk and a burst
     /// of downloads would multiply straight into memory use.
     read_slots: Arc<tokio::sync::Semaphore>,
+    // Separate speculative reads from demand reads. A slow client may fill
+    // this queue but must never prevent another stream from making progress.
+    prefetch_slots: Arc<tokio::sync::Semaphore>,
     /// Addresses that asked for the newsletter, with the minute they did.
     news_seen: Arc<std::sync::Mutex<std::collections::HashMap<String, (u32, i64)>>>,
     /// The public address of this instance, with the path prefix it runs under.
@@ -178,6 +181,7 @@ impl AppState {
             code_limit: Arc::new(auth::LoginLimiter::new()),
             news_block_limit: Arc::new(auth::LoginLimiter::new()),
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            prefetch_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_PREFETCH)),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
                     .ok()
@@ -760,7 +764,7 @@ async fn unlock_transfer(
     let Some(hash) = transfer.password_hash() else {
         return axum::response::Redirect::to(&format!("{prefix}/t/{id}/")).into_response();
     };
-    if !auth::verify_password(&form.password, hash) {
+    if !auth::verify_async(&form.password, hash).await {
         return (
             StatusCode::UNAUTHORIZED,
             html(ui::lock_page(&copy, &prefix, id.as_ref(), true)),
@@ -895,7 +899,7 @@ async fn code_submit(
         return invalid();
     }
 
-    let Ok(transfers) = state.transfers.list() else {
+    let Ok(transfers) = state.transfers.list_recipient(&email) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "storage error").into_response();
     };
     // Only transfers that are still available, have a code and are bound to
@@ -910,13 +914,15 @@ async fn code_submit(
         })
         .collect();
 
-    let matched = candidates
-        .iter()
-        .find(|t| {
-            t.code_hash()
-                .is_some_and(|hash| auth::verify_password(code, hash))
-        })
-        .cloned();
+    let mut matched = None;
+    for candidate in &candidates {
+        if let Some(hash) = candidate.code_hash()
+            && auth::verify_async(code, hash).await
+        {
+            matched = Some(candidate);
+            break;
+        }
+    }
 
     if let Some(found) = matched {
         if !found.code_usable(now) {
@@ -929,10 +935,19 @@ async fn code_submit(
             return invalid();
         };
         let updated = match state.transfers.modify(found.id(), &mut |t| {
-            t.mark_code_used(now);
+            let checked = OffsetDateTime::now_utc();
+            if t.code_hash() != Some(hash.as_str())
+                || !t.code_usable(checked)
+                || t.state() != TransferState::Available
+                || t.expires_at() <= checked
+            {
+                return Err(TransferError::NotAvailable);
+            }
+            t.mark_code_used(checked);
             Ok(())
         }) {
             Ok(transfer) => transfer,
+            Err(ModifyError::Rule(_)) => return invalid(),
             Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "storage error").into_response(),
         };
         state.code_limit.forget(&key);
@@ -1014,7 +1029,7 @@ async fn code_resend(
     }
     let email = form.email.trim().to_ascii_lowercase();
     if !email.is_empty()
-        && let Ok(transfers) = state.transfers.list()
+        && let Ok(transfers) = state.transfers.list_recipient(&email)
     {
         for transfer in transfers.into_iter().filter(|t| {
             t.has_code()
@@ -1031,7 +1046,7 @@ async fn code_resend(
                 continue;
             }
             let code = random_digits(sendwerk_core::CODE_LENGTH);
-            let Ok(hash) = auth::hash_password(&code) else {
+            let Ok(hash) = auth::hash_async(&code).await else {
                 continue;
             };
             let Ok(updated) = state.transfers.modify(transfer.id(), &mut |t| {
@@ -1197,7 +1212,7 @@ async fn login_submit(
         _ => {
             // Same wait as for a real account, so the answer does not tell
             // whether the address exists.
-            auth::spend_verify_time(&form.password);
+            auth::dummy_async(&form.password).await;
             return html(ui::sign_in_page(
                 &copy,
                 state.oidc.is_some(),
@@ -1209,7 +1224,7 @@ async fn login_submit(
     };
 
     let Some(hash) = user.password_hash.clone() else {
-        auth::spend_verify_time(&form.password);
+        auth::dummy_async(&form.password).await;
         return html(ui::sign_in_page(
             &copy,
             state.oidc.is_some(),
@@ -1221,7 +1236,7 @@ async fn login_submit(
         ));
     };
 
-    if !auth::verify_password(&form.password, &hash) {
+    if !auth::verify_async(&form.password, &hash).await {
         return html(ui::sign_in_page(
             &copy,
             state.oidc.is_some(),
@@ -1305,7 +1320,7 @@ async fn register_submit(
         ));
     }
 
-    let Ok(hash) = auth::hash_password(&form.password) else {
+    let Ok(hash) = auth::hash_async(&form.password).await else {
         return html(ui::register_page(
             &copy,
             Some(copy.err_hash),
@@ -1536,7 +1551,7 @@ async fn my_resend(
                 && transfer.expires_at() > OffsetDateTime::now_utc()
             {
                 let code = random_digits(sendwerk_core::CODE_LENGTH);
-                if let Ok(hash) = auth::hash_password(&code) {
+                if let Ok(hash) = auth::hash_async(&code).await {
                     let now = OffsetDateTime::now_utc();
                     if let Ok(updated) = state.transfers.modify(id, &mut |t| {
                         t.issue_code(hash.clone(), now);
@@ -1994,12 +2009,28 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+tokio::task_local! {
+    static PAGE_NONCE: std::cell::RefCell<Option<String>>;
+}
+
+// Only trusted templates call this. Never add nonces by scanning rendered HTML.
+fn page_nonce() -> String {
+    PAGE_NONCE
+        .try_with(|cell| cell.borrow_mut().get_or_insert_with(auth::new_token).clone())
+        .unwrap_or_default()
+}
+
 /// Headers for every answer. Nothing here changes what a page does; it closes
 /// doors a browser would otherwise leave open: framing the pages, guessing a
 /// content type, passing the address on in the Referer, and running script that
 /// somebody managed to put in a page or a file.
 async fn security_headers(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
+    let (mut response, nonce) = PAGE_NONCE
+        .scope(std::cell::RefCell::new(None), async {
+            let response = next.run(request).await;
+            (response, PAGE_NONCE.with(std::cell::RefCell::take))
+        })
+        .await;
     let headers = response.headers_mut();
     let kind = headers
         .get(header::CONTENT_TYPE)
@@ -2025,15 +2056,15 @@ async fn security_headers(request: Request, next: Next) -> Response {
         .or_insert(HeaderValue::from_static("DENY"));
     if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
         if is_html {
-            // The pages carry their own small script and style, so those stay
-            // allowed; everything else must come from this origin.
+            let scripts = nonce.map_or_else(|| "'none'".to_owned(), |n| format!("'nonce-{n}'"));
+            let policy = format!(
+                "default-src 'self'; script-src {scripts}; script-src-attr 'none'; \
+                 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                 frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
+            );
             headers.insert(
                 header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static(
-                    "default-src 'self'; script-src 'self' 'unsafe-inline'; \
-                     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
-                     frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
-                ),
+                HeaderValue::from_str(&policy).expect("ASCII nonce"),
             );
         } else if is_preview {
             // A file shown inline is content, not a page of ours.
@@ -2395,7 +2426,7 @@ async fn create_transfer(
                 "the password needs at least four characters",
             ));
         }
-        match auth::hash_password(password) {
+        match auth::hash_async(password).await {
             Ok(hash) => transfer.set_password_hash(Some(hash)),
             Err(_) => return Err(ApiError::BadRequest("the password could not be stored")),
         }
@@ -2720,7 +2751,7 @@ async fn complete(
                 // issued and only its argon2 hash is stored; the mail carries
                 // the code and the neutral reference, nothing else.
                 let code = random_digits(sendwerk_core::CODE_LENGTH);
-                let hash = match auth::hash_password(&code) {
+                let hash = match auth::hash_async(&code).await {
                     Ok(hash) => hash,
                     Err(_) => {
                         return Err(ApiError::BadRequest("the access code could not be stored"));
@@ -2848,7 +2879,11 @@ fn slice_chunk(bytes: Vec<u8>, chunk_start: u64, start: u64, end: u64) -> Option
 }
 
 /// One chunk on its way, index and task.
-type PendingChunk = (u64, tokio::task::JoinHandle<Result<Vec<u8>, String>>);
+type PendingChunk = (
+    u64,
+    tokio::task::JoinHandle<Result<Vec<u8>, String>>,
+    tokio::sync::OwnedSemaphorePermit,
+);
 
 fn spawn_chunk(
     store: Arc<dyn ChunkStore>,
@@ -3052,6 +3087,7 @@ async fn serve_file(
 
     let store = Arc::clone(&state.store);
     let slots = Arc::clone(&state.read_slots);
+    let prefetch = Arc::clone(&state.prefetch_slots);
     let body = async_stream::stream! {
         if let Some(part) = slice_chunk(first, first_index * chunk_size, start, end) {
             yield Ok::<Vec<u8>, std::io::Error>(part);
@@ -3059,14 +3095,26 @@ async fn serve_file(
         let mut queued = first_index + 1;
         let mut pending: std::collections::VecDeque<PendingChunk> =
             std::collections::VecDeque::new();
-        while queued <= last_index && pending.len() < DOWNLOAD_PREFETCH {
-            pending.push_back((
-                queued,
-                spawn_chunk(Arc::clone(&store), Arc::clone(&slots), id, file_id, queued),
-            ));
-            queued += 1;
-        }
-        while let Some((index, handle)) = pending.pop_front() {
+        while queued <= last_index || !pending.is_empty() {
+            while queued <= last_index && pending.len() < DOWNLOAD_PREFETCH {
+                let Ok(permit) = prefetch.clone().try_acquire_owned() else {
+                    break;
+                };
+                pending.push_back((
+                    queued,
+                    spawn_chunk(Arc::clone(&store), Arc::clone(&slots), id, file_id, queued),
+                    permit,
+                ));
+                queued += 1;
+            }
+            let (index, handle) = if let Some((index, task, permit)) = pending.pop_front() {
+                drop(permit);
+                (index, task)
+            } else {
+                let index = queued;
+                queued += 1;
+                (index, spawn_chunk(Arc::clone(&store), Arc::clone(&slots), id, file_id, index))
+            };
             match handle.await {
                 Ok(Ok(bytes)) => {
                     if let Some(part) = slice_chunk(bytes, index * chunk_size, start, end) {
@@ -3083,13 +3131,6 @@ async fn serve_file(
                     yield Err(std::io::Error::other(error.to_string()));
                     break;
                 }
-            }
-            if queued <= last_index {
-                pending.push_back((
-                    queued,
-                    spawn_chunk(Arc::clone(&store), Arc::clone(&slots), id, file_id, queued),
-                ));
-                queued += 1;
             }
         }
     };
@@ -3414,13 +3455,13 @@ pub async fn serve(
         let password = std::env::var("SENDWERK_DEMO_PASSWORD").unwrap_or_else(|_| "demo".into());
         match db.user_by_email(&email) {
             Ok(Some(mut user)) => {
-                if let Ok(hash) = auth::hash_password(&password) {
+                if let Ok(hash) = auth::hash_async(&password).await {
                     user.password_hash = Some(hash);
                     let _ = db.upsert_user(&user);
                 }
             }
             _ => {
-                if let Ok(hash) = auth::hash_password(&password) {
+                if let Ok(hash) = auth::hash_async(&password).await {
                     let mut user = sendwerk_db::User::new(&email, "Demo", Some(hash));
                     user.admin = true;
                     let _ = db.upsert_user(&user);

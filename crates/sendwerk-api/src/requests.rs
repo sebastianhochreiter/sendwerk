@@ -192,7 +192,7 @@ pub async fn unlock(
     if !request.open_at(OffsetDateTime::now_utc().unix_timestamp()) {
         return not_found(lang, &t);
     }
-    if !crate::auth::verify_password(&form.password, &request.rules.password_hash) {
+    if !crate::auth::verify_async(&form.password, &request.rules.password_hash).await {
         let body = format!(
             r#"<div class="card"><h1>{title}</h1><p class="err">{wrong}</p>
 <form method="post" action="{prefix}/r/{token}/unlock">
@@ -427,7 +427,7 @@ pub async fn create(
         total_bytes: form.total_mb.unwrap_or(0) * 1024 * 1024,
         max_downloads: form.max_downloads.unwrap_or(0),
         password_hash: match form.password.as_deref().map(str::trim) {
-            Some(password) if !password.is_empty() => match crate::auth::hash_password(password) {
+            Some(password) if !password.is_empty() => match crate::auth::hash_async(password).await {
                 Ok(hash) => hash,
                 Err(_) => return error_page_at(lang, &t, t.err_storage, &prefix),
             },
@@ -593,7 +593,7 @@ pub async fn page_public(
 <p><button class="btn" id="send" disabled>{send}</button></p>
 <p id="msg" class="muted"></p>
 </div>
-<script>
+<script nonce="{nonce}">
 const pre = {prefix_json};
 const token = {token_json};
 const maxFiles = {max_files};
@@ -663,6 +663,7 @@ send.onclick = async () => {{
   }}
 }};
 </script>"##,
+        nonce = crate::page_nonce(),
         title = esc(&request.title),
         who = who,
         message = message,

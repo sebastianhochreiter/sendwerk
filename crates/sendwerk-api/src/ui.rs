@@ -937,7 +937,8 @@ fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>) -> String {
 <template id="continue_label">{continue_label}</template>
 <template id="retry_text">{retry_text}</template>
 <template id="eta_text">{eta_text}</template>
-<script>{js}</script>"##,
+<script nonce="{nonce}">{js}</script>"##,
+        nonce = crate::page_nonce(),
         done = copy.done_text,
         meta = copy.meta_text,
         copied = copy.copied,
@@ -993,7 +994,8 @@ pub fn encrypted_download_page(
 </div>
 <template id="e2ee_failed">{failed}</template>
 <template id="e2ee_nokey">{nokey}</template>
-<script>{js}</script>"##,
+<script nonce="{nonce}">{js}</script>"##,
+        nonce = crate::page_nonce(),
         title = escape(title),
         lead = escape(lead),
         rows = rows,
@@ -1264,14 +1266,15 @@ pub fn download_page(
         notice = notice,
     );
 
-    shell(copy, &body, GALLERY_SCRIPT)
+    let script = GALLERY_SCRIPT.replace("PAGE_NONCE", &crate::page_nonce());
+    shell(copy, &body, &script)
 }
 
 /// Auswahl und Vorschau brauchen ein paar Zeilen JavaScript. Sie stehen hier
 /// als Konstante ohne `format!`, weil geschweifte Klammern in JavaScript sonst
 /// maskiert werden muessten und der Code unlesbar wird.
 const GALLERY_SCRIPT: &str = r#"
-<script>
+<script nonce="PAGE_NONCE">
 (() => {
   const box = document.querySelector('.shots[data-zipbase]');
   if (!box) return;
@@ -1789,7 +1792,7 @@ pub fn my_page(
     <form method="post" action="{prefix}/my/{id}/extend" style="display:inline"><button class="ghost" type="submit">{extend}</button></form>
     <a class="button ghost" href="{prefix}/t/{id}/qr.svg" target="_blank" rel="noopener">{qr}</a>
     <form method="post" action="{prefix}/my/{id}/resend" style="display:inline"><button class="ghost" type="submit">{resend}</button></form>
-    <form method="post" action="{prefix}/my/{id}/delete" style="display:inline" onsubmit="return confirm('{confirm}')"><button class="ghost danger" type="submit">{delete}</button></form>
+    <form method="post" action="{prefix}/my/{id}/delete" style="display:inline" data-confirm="{confirm}"><button class="ghost danger" type="submit">{delete}</button></form>
   </div>
 </li>"#,
                 state = escape(&row.state),
@@ -1826,7 +1829,12 @@ pub fn my_page(
             r#"<h1>{title}</h1><p class="lead">{lead}</p>
 <div class="card"><ul class="transfers">{items}</ul>
 <p style="margin-top:16px"><a class="button" href="{prefix}/">{send}</a> <a class="button ghost" href="{prefix}/requests">{ask}</a></p></div>
-<script>
+<script nonce="{nonce}">
+document.querySelectorAll('form[data-confirm]').forEach(function (form) {{
+  form.addEventListener('submit', function (event) {{
+    if (!confirm(form.dataset.confirm)) event.preventDefault();
+  }});
+}});
 document.querySelectorAll('.copy').forEach(function (button) {{
   button.addEventListener('click', function () {{
     navigator.clipboard.writeText(button.dataset.link).then(function () {{
@@ -1836,6 +1844,7 @@ document.querySelectorAll('.copy').forEach(function (button) {{
   }});
 }});
 </script>"#,
+            nonce = crate::page_nonce(),
             title = if copy.lang == "de" {
                 "Meine Transfers"
             } else {

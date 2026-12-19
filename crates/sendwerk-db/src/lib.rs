@@ -93,6 +93,13 @@ pub trait TransferRepository: Send + Sync {
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
     fn list(&self) -> Result<Vec<Transfer>, DbError>;
     fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError>;
+    fn list_recipient(&self, email: &str) -> Result<Vec<Transfer>, DbError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|t| t.code_recipient() == Some(email))
+            .collect())
+    }
     fn delete(&self, id: TransferId) -> Result<(), DbError>;
     fn count(&self) -> Result<u64, DbError>;
 }
@@ -264,8 +271,28 @@ impl Row {
     }
 }
 
+// Derived, never persisted: a downgrade can still write the same database.
+// Only the two indexed fields are decoded at startup.
+#[derive(Deserialize, PartialEq, Eq)]
+struct Lookup {
+    owner: Option<String>,
+    code_recipient: Option<String>,
+}
+
+impl Lookup {
+    fn keys(&self, id: &str) -> impl Iterator<Item = String> {
+        [
+            self.owner.as_deref().map(|s| format!("o{s}\0{id}")),
+            self.code_recipient.as_deref().map(|s| format!("r{s}\0{id}")),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 pub struct Store {
     database: Database,
+    index: std::sync::RwLock<BTreeSet<String>>,
 }
 
 impl Store {
@@ -280,20 +307,69 @@ impl Store {
             let _voucher_tokens = write.open_table(VOUCHER_TOKENS)?;
         }
         write.commit()?;
-        let store = Self { database };
+        let mut index = BTreeSet::new();
+        let read = database.begin_read()?;
+        for entry in read.open_table(TRANSFERS)?.iter()? {
+            let (id, value) = entry?;
+            let lookup: Lookup = serde_json::from_str(value.value())?;
+            index.extend(lookup.keys(id.value()));
+        }
+        let store = Self {
+            database,
+            index: std::sync::RwLock::new(index),
+        };
         store.ensure_tables()?;
         Ok(store)
     }
 
-    fn collect_transfers(&self, owner: Option<&str>) -> Result<Vec<Transfer>, DbError> {
+    // Writers already hold redb's single writer transaction. Hold the lock
+    // across commit and index publication so readers see one consistent snapshot.
+    fn commit_indexed(
+        &self,
+        write: redb::WriteTransaction,
+        id: &str,
+        old: Option<Lookup>,
+        new: Option<Lookup>,
+    ) -> Result<(), DbError> {
+        if old == new {
+            write.commit()?;
+            return Ok(());
+        }
+        let mut index = self.index.write().expect("transfer index");
+        write.commit()?;
+        if let Some(old) = old {
+            for key in old.keys(id) {
+                index.remove(&key);
+            }
+        }
+        if let Some(new) = new {
+            index.extend(new.keys(id));
+        }
+        Ok(())
+    }
+
+    fn lookup(&self, kind: char, value: &str) -> Result<Vec<Transfer>, DbError> {
+        let prefix = format!("{kind}{value}\0");
+        let index = self.index.read().expect("transfer index");
         let read = self.database.begin_read()?;
+        let ids: Vec<_> = index
+            .range(prefix.clone()..)
+            .map_while(|key| key.strip_prefix(&prefix).map(str::to_owned))
+            .collect();
+        drop(index);
         let table = read.open_table(TRANSFERS)?;
-        let mut out = Vec::new();
-        for entry in table.iter()? {
-            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
-            let row: Row = serde_json::from_str(value.value())?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(data) = table.get(id.as_str())? else {
+                continue;
+            };
+            let row: Row = serde_json::from_str(data.value())?;
             let transfer = row.into_transfer()?;
-            if owner.is_none() || transfer.owner() == owner {
+            let field = match kind {
+                'o' => transfer.owner(),
+                _ => transfer.code_recipient(),
+            };
+            if field == Some(value) {
                 out.push(transfer);
             }
         }
@@ -306,12 +382,18 @@ impl Store {
         let key = row.id.clone();
 
         let write = self.database.begin_write()?;
-        {
+        let old = {
             let mut table = write.open_table(TRANSFERS)?;
-            table.insert(key.as_str(), json.as_str())?;
-        }
-        write.commit()?;
-        Ok(())
+            table
+                .insert(key.as_str(), json.as_str())?
+                .map(|data| serde_json::from_str(data.value()))
+                .transpose()?
+        };
+        let new = Lookup {
+            owner: row.owner,
+            code_recipient: row.code_recipient,
+        };
+        self.commit_indexed(write, &key, old, Some(new))
     }
 }
 
@@ -331,7 +413,7 @@ impl TransferRepository for Store {
     ) -> Result<Transfer, ModifyError> {
         let key = id.to_string();
         let write = self.database.begin_write().map_err(DbError::from)?;
-        let changed = {
+        let (changed, old, new) = {
             let mut table = write.open_table(TRANSFERS).map_err(DbError::from)?;
             let current = table
                 .get(key.as_str())
@@ -339,6 +421,10 @@ impl TransferRepository for Store {
                 .map(|value| value.value().to_string())
                 .ok_or(ModifyError::NotFound)?;
             let row: Row = serde_json::from_str(&current).map_err(DbError::from)?;
+            let old = Lookup {
+                owner: row.owner.clone(),
+                code_recipient: row.code_recipient.clone(),
+            };
             let mut transfer = row.into_transfer()?;
             change(&mut transfer).map_err(ModifyError::Rule)?;
             let json =
@@ -346,9 +432,13 @@ impl TransferRepository for Store {
             table
                 .insert(key.as_str(), json.as_str())
                 .map_err(DbError::from)?;
-            transfer
+            let new = Lookup {
+                owner: transfer.owner().map(str::to_owned),
+                code_recipient: transfer.code_recipient().map(str::to_owned),
+            };
+            (transfer, old, new)
         };
-        write.commit().map_err(DbError::from)?;
+        self.commit_indexed(write, &key, Some(old), Some(new))?;
         Ok(changed)
     }
 
@@ -364,21 +454,36 @@ impl TransferRepository for Store {
     }
 
     fn list(&self) -> Result<Vec<Transfer>, DbError> {
-        self.collect_transfers(None)
+        let read = self.database.begin_read()?;
+        let table = read.open_table(TRANSFERS)?;
+        let mut out = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry?;
+            let row: Row = serde_json::from_str(value.value())?;
+            out.push(row.into_transfer()?);
+        }
+        Ok(out)
     }
 
     fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError> {
-        self.collect_transfers(Some(owner))
+        self.lookup('o', owner)
+    }
+
+    fn list_recipient(&self, email: &str) -> Result<Vec<Transfer>, DbError> {
+        self.lookup('r', email)
     }
 
     fn delete(&self, id: TransferId) -> Result<(), DbError> {
         let write = self.database.begin_write()?;
-        {
+        let key = id.to_string();
+        let old = {
             let mut table = write.open_table(TRANSFERS)?;
-            table.remove(id.to_string().as_str())?;
-        }
-        write.commit()?;
-        Ok(())
+            table
+                .remove(key.as_str())?
+                .map(|data| serde_json::from_str(data.value()))
+                .transpose()?
+        };
+        self.commit_indexed(write, &key, old, None)
     }
 
     fn count(&self) -> Result<u64, DbError> {
@@ -423,6 +528,34 @@ mod tests {
         assert_eq!(owned.len(), 1);
         assert_eq!(owned[0].id(), mine.id());
         assert_eq!(store.list().expect("all").len(), 3);
+        drop(store);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn indexes_follow_changes_and_reopen() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut mine = sample();
+        mine.set_owner("alice");
+        let email = "test@example.org";
+        store.insert(&mine).expect("insert");
+        store
+            .modify(mine.id(), &mut |t| {
+                t.set_owner("bob");
+                t.set_code_recipient(Some(email.into()))
+            })
+            .expect("modify");
+        assert!(store.list_owned("alice").expect("old").is_empty());
+        assert_eq!(store.list_recipient(email).expect("mail").len(), 1);
+        drop(store);
+        let store = Store::open(&path).expect("reopen");
+        assert_eq!(store.list_owned("bob").expect("new").len(), 1);
+        assert_eq!(store.list_recipient(email).expect("mail").len(), 1);
+        store.update(&mine).expect("replace");
+        assert!(store.list_recipient(email).expect("old mail").is_empty());
+        store.delete(mine.id()).expect("delete");
+        assert!(store.index.read().expect("index").is_empty());
         drop(store);
         std::fs::remove_file(&path).ok();
     }

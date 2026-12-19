@@ -976,7 +976,7 @@ async fn only_the_marked_files_go_into_the_archive() {
         .uri(format!("/t/{id}/"))
         .body(Body::empty())
         .expect("request");
-    let (status, _, page) = raw(&app, request).await;
+    let (status, headers, page) = raw(&app, request).await;
     assert_eq!(status, StatusCode::OK);
     let page = String::from_utf8_lossy(&page);
     assert!(
@@ -991,10 +991,17 @@ async fn only_the_marked_files_go_into_the_archive() {
         page.contains("data-zip"),
         "there is a button for the selection"
     );
-    assert!(
-        page.contains("<script>"),
-        "the selection script is wrapped, not printed as text"
-    );
+    let csp = headers["content-security-policy"].to_str().expect("csp");
+    let nonce = csp
+        .split_once("script-src 'nonce-")
+        .expect("script policy")
+        .1
+        .split_once('\'')
+        .expect("nonce")
+        .0;
+    assert!(!nonce.is_empty());
+    assert!(page.contains(&format!("<script nonce=\"{nonce}\">")));
+    assert!(!page.contains("<script>"));
     assert!(
         page.contains("class=\"lightbox\" hidden"),
         "the page carries a lightbox"
