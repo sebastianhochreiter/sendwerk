@@ -93,8 +93,9 @@ sync_pr() (
   workflows='[".github/workflows/checks.yml",".github/workflows/quality.yml",".github/workflows/codeql.yml"]'
   if [[ $remote != "$repo" ]]; then workflows='[".github/workflows/test.yml"]'; fi
   # The CodeRabbit verdict gate is a pull_request_target workflow and therefore
-  # not part of the pull_request runs above. It is required on the main repo and
-  # may wait up to 90 minutes for the OSS review quota, so give it the full window.
+  # not part of the pull_request runs above. Read its run through the Actions API
+  # (RELEASE_SYNC_TOKEN has Actions read but no Checks permission). It is required
+  # on the main repo and may wait up to 90 minutes for the OSS review quota.
   for attempt in {1..460}; do
     runs=$(gh api "repos/$remote/actions/runs?head_sha=$sha&event=pull_request" --jq '.workflow_runs')
     if jq -e 'any(.[]; .status=="completed" and .conclusion!="success" and .conclusion!="skipped")' \
@@ -108,8 +109,8 @@ sync_pr() (
         all($runs[]; .status=="completed")' <<<"$runs" >/dev/null; then
       verdict=not-required
       if [[ $remote == "$repo" ]]; then
-        verdict=$(gh api "repos/$remote/commits/$sha/check-runs?per_page=100" --jq '
-          [.check_runs[] | select(.name == "CodeRabbit verdict")][0] |
+        verdict=$(gh api "repos/$remote/actions/runs?head_sha=$sha&event=pull_request_target" --jq '
+          [.workflow_runs[] | select(.path == ".github/workflows/coderabbit-gate.yml")][0] |
           if . == null then "missing" else "\(.status) \(.conclusion)" end')
       fi
       if [[ $verdict == "not-required" || $verdict == "completed success" ]]; then

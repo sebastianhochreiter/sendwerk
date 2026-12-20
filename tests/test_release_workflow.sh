@@ -25,7 +25,7 @@ case "$1 $2 ${3:-}" in
   'api '*'/releases/latest --jq') echo "$STABLE_TAG" ;;
   'api '*'/actions/runs?'*)
     jq -n --arg status "$RESULT" '["checks","quality","codeql"] | map({status:"completed",path:(".github/workflows/"+. + ".yml"),conclusion:$status})' ;;
-  'api '*'/check-runs?per_page=100 --jq') printf '%s\n' "${VERDICT:-completed success}" ;;
+  'api '*'/actions/runs?*event=pull_request_target'*) printf '%s\n' "${VERDICT:-completed success}" ;;
   'api '*'/branches/main --jq') git rev-parse main ;;
   'api -X PUT')
     test "$4" = repos/sebastianhochreiter/sendwerk/pulls/42/merge
