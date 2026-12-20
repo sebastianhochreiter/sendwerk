@@ -224,6 +224,9 @@ Verifiable handover and CLI:
   The standard server includes SAML. For a smaller source build use
   `cargo build --release --locked -p sendwerk-api --no-default-features`.
   SAML requires HTTPS and does not auto-link existing accounts by email.
+  For Keycloak enable signed documents, signed assertions, Include AuthnStatement,
+  POST binding, and an email NameID or email attribute; configure the explicit
+  IdP entity ID when importing namespaced or multi-entity metadata.
 - **Operating profiles** `scan-first`, `e2ee-first`, `standard` via
   `SENDWERK_PROFILE` (also reported by `/status`), so the scan/encryption trade
   is a named decision instead of env side effects.

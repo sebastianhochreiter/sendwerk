@@ -219,12 +219,12 @@ jobs:
           set -euo pipefail
           docker run --detach --name sendwerk-keycloak --publish 127.0.0.1:8988:8080 \
             -v "$GITHUB_WORKSPACE/tests/e2e/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro" \
-            quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm --hostname http://localhost:8988
+            quay.io/keycloak/keycloak:26.8.2@sha256:8671e6d0c04be1cbad611282a4f01180c548af08a2b028686b00245e90c24406 start-dev --import-realm --hostname http://localhost:8988
           trap 'docker logs sendwerk-keycloak; docker rm -f sendwerk-keycloak' EXIT
           node tests/e2e/saml_keycloak.js target/x86_64-unknown-linux-musl/release/sendwerk
 
       - name: compare concurrent transfer performance against main
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SENDWERK_BENCH_MIB: "8"
