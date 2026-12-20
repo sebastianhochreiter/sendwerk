@@ -803,15 +803,25 @@ fn urlencode(value: &str) -> String {
 }
 
 fn random_bytes(count: usize) -> Vec<u8> {
-    use rand::RngCore;
+    use rand::TryRng;
     let mut bytes = vec![0u8; count];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("OS randomness unavailable");
     bytes
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oidc_random_bytes_have_the_requested_length() {
+        assert!(random_bytes(0).is_empty());
+        let first = random_bytes(32);
+        assert_eq!(first.len(), 32);
+        assert_ne!(first, random_bytes(32));
+    }
 
     #[test]
     fn base64url_round_trips_and_has_no_padding() {
