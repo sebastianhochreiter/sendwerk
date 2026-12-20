@@ -50,14 +50,15 @@ def regressions(baseline, candidate, clients):
 
 
 def run(binary, clients):
+    env = dict(os.environ, SENDWERK_BENCH_CLIENTS=",".join(map(str, clients)))
     result = subprocess.run([sys.executable, str(BENCH), str(binary)],
-                            check=True, capture_output=True, text=True, timeout=180)
+                            check=True, capture_output=True, text=True, timeout=180, env=env)
     print(result.stdout, end="")
     return parse(result.stdout, clients)
 
 
 def main():
-    before, after = map(Path, sys.argv[1:3])
+    before, after = (Path(arg).resolve() for arg in sys.argv[1:3])
     old_size, new_size = before.stat().st_size, after.stat().st_size
     print(f"Full SAML binary bytes: {old_size} -> {new_size}")
     # A relative guard complements the existing absolute 8-MiB release budget.
