@@ -92,7 +92,11 @@ sync_pr() (
   # would require a GitHub App. Match the exact PR head and workflow file.
   workflows='[".github/workflows/checks.yml",".github/workflows/quality.yml",".github/workflows/codeql.yml"]'
   if [[ $remote != "$repo" ]]; then workflows='[".github/workflows/test.yml"]'; fi
-  for attempt in {1..100}; do
+  # The CodeRabbit verdict gate is a pull_request_target workflow and therefore
+  # not part of the pull_request runs above. Read its run through the Actions API
+  # (RELEASE_SYNC_TOKEN has Actions read but no Checks permission). It is required
+  # on the main repo and may wait up to 90 minutes for the OSS review quota.
+  for attempt in {1..460}; do
     runs=$(gh api "repos/$remote/actions/runs?head_sha=$sha&event=pull_request" --jq '.workflow_runs')
     if jq -e 'any(.[]; .status=="completed" and .conclusion!="success" and .conclusion!="skipped")' \
         <<<"$runs" >/dev/null; then
@@ -103,11 +107,24 @@ sync_pr() (
         all($workflows[]; . as $workflow |
           any($runs[]; .path==$workflow and .conclusion=="success")) and
         all($runs[]; .status=="completed")' <<<"$runs" >/dev/null; then
-      test "$(latest)" = "$tag"
-      test "$(gh api "repos/$remote/branches/main" --jq .commit.sha)" = "$(git rev-parse HEAD^)"
-      gh api -X PUT "repos/$remote/pulls/${pr##*/}/merge" -f sha="$sha" -f merge_method=squash |
-        jq -e '.merged == true'
-      exit 0
+      verdict=not-required
+      if [[ $remote == "$repo" ]]; then
+        verdict=$(gh api "repos/$remote/actions/runs?head_sha=$sha&event=pull_request_target" --jq '
+          [.workflow_runs[] | select(.path == ".github/workflows/coderabbit-gate.yml")][0] |
+          if . == null then "missing" else "\(.status) \(.conclusion)" end')
+      fi
+      if [[ $verdict == "not-required" || $verdict == "completed success" ]]; then
+        test "$(latest)" = "$tag"
+        test "$(gh api "repos/$remote/branches/main" --jq .commit.sha)" = "$(git rev-parse HEAD^)"
+        gh api -X PUT "repos/$remote/pulls/${pr##*/}/merge" -f sha="$sha" -f merge_method=squash |
+          jq -e '.merged == true'
+        exit 0
+      fi
+      if [[ $verdict == completed\ * && $verdict != "completed success" ]]; then
+        echo "::error::CodeRabbit verdict failed on $pr ($verdict)"
+        exit 1
+      fi
+      echo "Waiting for CodeRabbit verdict on $pr ($verdict)"
     fi
     sleep 12
   done

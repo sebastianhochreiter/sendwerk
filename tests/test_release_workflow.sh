@@ -23,6 +23,7 @@ case "$1 $2 ${3:-}" in
   'auth setup-git '|'pr list -R') ;;
   'pr create -R') echo https://github.com/example/example/pull/42 ;;
   'api '*'/releases/latest --jq') echo "$STABLE_TAG" ;;
+  'api '*'event=pull_request_target'*) printf '%s\n' "${VERDICT:-completed success}" ;;
   'api '*'/actions/runs?'*)
     jq -n --arg status "$RESULT" '["checks","quality","codeql"] | map({status:"completed",path:(".github/workflows/"+. + ".yml"),conclusion:$status})' ;;
   'api '*'/branches/main --jq') git rev-parse main ;;
@@ -41,6 +42,13 @@ STUB
 chmod +x "$tmp/gh"
 if RESULT=failure bash scripts/sync-release.sh publish >"$tmp/failure.log"; then exit 1; fi
 grep -q "Failed checks on" "$tmp/failure.log"
+test ! -f "$tmp/merged"
+test ! -f "$tmp/store"
+git switch main
+echo update >> README.md
+git branch -D "$(git branch --list 'release-sync/*' | xargs)"
+if RESULT=success VERDICT="completed failure" bash scripts/sync-release.sh publish >"$tmp/verdict.log"; then exit 1; fi
+grep -q "CodeRabbit verdict failed" "$tmp/verdict.log"
 test ! -f "$tmp/merged"
 test ! -f "$tmp/store"
 git switch main

@@ -10,7 +10,10 @@ const NON_BLOCKING = new Set(["minor", "low", "nitpick", "trivial"]);
 const BLOCKING = new Set(["critical", "major", "high", "medium", "blocker"]);
 
 export function inlineSeverity(body) {
-  const match = String(body || "").match(
+  // CodeRabbit puts an icon <picture> element inside the bold badge, e.g.
+  // "**<picture>…</picture> Minor** · …", so strip markup before matching.
+  const text = String(body || "").replace(/<[^>]*>/g, " ");
+  const match = text.match(
     /\*\*\s*(Critical|Major|High|Medium|Minor|Low|Nitpick|Trivial|Blocker)\s*\*\*/i,
   );
   return match ? match[1].toLowerCase() : null;

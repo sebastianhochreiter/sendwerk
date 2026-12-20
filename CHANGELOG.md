@@ -1,9 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-20)
 
-Verifiable handover: receipts, audit export, recipient links, API keys, SAML,
-profiles and CLI.
+Verifiable handover with signed receipts, audit export, recipient links, API keys, SAML SSO, profiles and the CLI.
 
 ### Added
 
