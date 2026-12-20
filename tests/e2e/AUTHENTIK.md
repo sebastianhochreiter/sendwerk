@@ -1,10 +1,6 @@
-# Manual Authentik SAML interoperability test
+# Authentik SAML interoperability test
 
-The normal CI suite runs the independent Keycloak SAML browser flow and the
-Authentik harness's syntax/guardrail tests. The full Authentik test needs a
-disposable local IdP and is deliberately not invoked automatically against an
-operator's Authentik installation. Nothing in this harness is shipped in the
-Sendwerk binary.
+The CI suite runs independent Keycloak and Authentik browser flows. The Authentik job creates a disposable local IdP with random fixture credentials via `run_authentik_ci.sh`, executes the positive and negative cases and removes its containers and volumes. It never uses an operator instance or stored production secrets. Nothing in this harness is shipped in the Sendwerk binary. The instructions below describe an alternative manual fixture.
 
 ## Fixture
 

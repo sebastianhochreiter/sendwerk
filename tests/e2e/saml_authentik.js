@@ -153,8 +153,21 @@ async function loginFlow(options = {}) {
 
 (async () => {
   await verifyProvider(api, fixture.providerId);
-  const response = await fetch(idpEntity, { redirect: "error", signal: AbortSignal.timeout(15000) });
-  assert(response.ok, "Authentik metadata not reachable");
+  console.log("Authentik provider configuration verified");
+  // Authentik's public metadata endpoint redirects to its download API.
+  // Never send credentials or follow a redirect outside this disposable IdP.
+  let url = new URL(idpEntity), response;
+  for (let hop = 0; hop < 4; hop++) {
+    response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000) })
+      .catch(error => { throw Error("Authentik metadata request failed: " + (error.cause?.code || error.name)); });
+    if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    const location = response.headers.get("location");
+    assert(location, "Metadata redirect has no location");
+    url = new URL(location, url);
+    assert(url.origin === IDP && !url.username && !url.password, "Metadata redirect left the local fixture");
+    await response.body?.cancel();
+  }
+  assert(response.ok, "Authentik metadata not reachable: HTTP " + response.status);
   const metadata = path.join(work, "metadata.xml");
   fs.writeFileSync(metadata, await response.text());
   const key = path.join(work, "key.pem"), cert = path.join(work, "cert.pem");

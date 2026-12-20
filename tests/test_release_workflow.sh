@@ -24,7 +24,7 @@ case "$1 $2 ${3:-}" in
   'pr create -R') echo https://github.com/example/example/pull/42 ;;
   'api '*'/releases/latest --jq') echo "$STABLE_TAG" ;;
   'api '*'/actions/runs?'*)
-    jq -n --arg status "$RESULT" '[{status:"completed",path:".github/workflows/checks.yml",conclusion:$status}]' ;;
+    jq -n --arg status "$RESULT" '["checks","quality","codeql"] | map({status:"completed",path:(".github/workflows/"+. + ".yml"),conclusion:$status})' ;;
   'api '*'/branches/main --jq') git rev-parse main ;;
   'api -X PUT')
     test "$4" = repos/sebastianhochreiter/sendwerk/pulls/42/merge

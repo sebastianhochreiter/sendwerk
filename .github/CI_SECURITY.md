@@ -1,0 +1,62 @@
+# CI security and quality
+
+All new tools are CI-only; they add no runtime components to Sendwerk or its
+minimal build. Use standard GitHub-hosted runners and keep artifacts short-lived.
+
+## Checks
+
+- **quality**: Actionlint, redacted Gitleaks commit-range scans (full history on
+  schedule), GitHub Dependency Review (high/critical), and npm audit (high/critical).
+  Gitleaks findings must be investigated and real credentials rotated; do not
+  add broad allowlists to make a run green. GitHub Secret Scanning is independent.
+- **codeql**: Rust, browser JavaScript/TypeScript, and Actions, with the
+  security-extended query suite. Review new results in Security and quality.
+  A completed analysis job alone is not a guarantee of zero alerts.
+- **fuzz**: isolated nightly cargo-fuzz workspace and bounded chunk arithmetic,
+  ID and SAML metadata inputs. Save crash inputs briefly to reproduce failures.
+  The separate fuzz lockfile is generated in CI; the production Cargo.lock and
+  release build are unchanged.
+- **checks**: independent Authentik and Keycloak browser tests; performance
+  baseline/candidate measurements alternate for three pairs on the same runner.
+  Fail only if every pair shows a throughput loss above 25%, or a memory
+  increase above 25% **and** 8 MiB. Keep the 8 MiB full and 5 MiB minimal size
+  caps, plus a full-binary regression guard (max 64 KiB or 1%).
+- **release**: scan both locally loaded native runtime images before either is
+  pushed; only publish the tested images. Trivy blocks fixable high/critical
+  findings. Review unfixed findings separately and update the underlying base
+  images through Dependabot when patches exist.
+- **Dependabot**: now also checks the browser test dependencies and Dockerfile.
+
+The Authentik fixture version is 2026.11.1; the disposable database uses the
+upstream PostgreSQL 16 Alpine tag. Fixture images are not part of the production
+release. The fixture uses no repository or production credentials and is removed
+after each run.
+
+## GitHub repository settings (owner/admin)
+
+After first successful runs, review the existing main ruleset and retain its
+required checks. Add the always-present `musl-arm64`, `coverage`, `dockerfile`,
+`database-format`, `sbom`, `script`, `authentik`, `actionlint`, `gitleaks`,
+`npm-audit`, and `dependency-review` checks, plus CodeQL matrix check names once
+registered. Keep strict up-to-date branches. Do not require path-filtered jobs
+such as fuzz or security.yml universally; otherwise unaffected PRs can hang.
+Use GitHub's code-scanning merge protection where available to gate high or
+critical findings after initial triage, not merely completion of analysis.
+Do not require AI approval.
+
+In Settings → Security and quality, verify that Secret Scanning alerts and push
+protection are enabled for this public repository. If CodeQL default setup is
+already enabled, disable default setup before switching to the checked-in
+advanced workflow to avoid duplicate analysis. No production secrets need to be
+added to Actions.
+
+## Optional advisory CodeRabbit integration
+
+Install the official GitHub App from https://github.com/apps/coderabbitai and
+give it access to **only** sebastianhochreiter/sendwerk. Use the public-repository
+OSS offer; do not activate any paid plan. The checked-in .coderabbit.yaml guides
+review scope and does not request changes or authorize merging. Depending on the
+current OSS limits, a public repository with fewer than ten stars needs a manual
+`@coderabbitai review` comment or the review button on each PR.
+
+Provider instructions: https://www.coderabbit.ai/oss

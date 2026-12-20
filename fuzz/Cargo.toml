@@ -1,0 +1,38 @@
+[package]
+name = "sendwerk-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+saml-rs = { version = "=0.9.0", default-features = false, features = ["crypto-rustcrypto", "serde"] }
+sendwerk-core = { path = "../crates/sendwerk-core" }
+
+# Isolate fuzz-only dependencies and instrumentation from release builds.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "chunk_grid"
+path = "fuzz_targets/chunk_grid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ids"
+path = "fuzz_targets/ids.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_metadata"
+path = "fuzz_targets/saml_metadata.rs"
+test = false
+doc = false
+bench = false
