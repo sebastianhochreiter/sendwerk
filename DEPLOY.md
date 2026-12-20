@@ -318,3 +318,17 @@ journalctl -u sendwerk-update.service -n 20
 The timer runs daily at 05:30 with up to fifteen minutes of jitter, and five
 minutes after boot. The previous binary stays as `sendwerk.prev` beside the
 running one.
+
+### Minimal Linux binary
+
+Release assets `sendwerk-minimal-x86_64-unknown-linux-musl` and
+`sendwerk-minimal-aarch64-unknown-linux-musl` omit optional SAML support; the
+standard binaries and container retain it. Both variants are statically linked,
+smoke-tested, checksummed and signed. Use the same Sigstore verification procedure
+as for the standard binary. The standard installer selects the standard binary.
+For offline receipt verification, obtain the trusted `receipt_public_key` from
+`/status` through an independently trusted operator channel, then use
+`sendwerk-cli verify-receipt receipt.json --public-key HEX`.
+Receipts record the completion-time scan only and omit email addresses; recipient
+identities remain in owner-only audit data. A download-start event is not proof
+that the recipient received every byte.

@@ -212,6 +212,36 @@ jobs:
           NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
         run: bash tests/e2e/run.sh target/x86_64-unknown-linux-musl/release/sendwerk
 
+      - name: independent Keycloak SAML browser sign-in
+        env:
+          NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
+        run: |
+          set -euo pipefail
+          docker run --detach --name sendwerk-keycloak --publish 127.0.0.1:8988:8080 \
+            -v "$GITHUB_WORKSPACE/tests/e2e/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro" \
+            quay.io/keycloak/keycloak:26.8.2@sha256:8671e6d0c04be1cbad611282a4f01180c548af08a2b028686b00245e90c24406 start-dev --import-realm --hostname http://localhost:8988
+          trap 'docker logs sendwerk-keycloak; docker rm -f sendwerk-keycloak' EXIT
+          node tests/e2e/saml_keycloak.js target/x86_64-unknown-linux-musl/release/sendwerk
+
+      - name: compare concurrent transfer performance against main
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SENDWERK_BENCH_MIB: "8"
+          SENDWERK_BENCH_CLIENTS: "10,50,100"
+        run: |
+          set -euo pipefail
+          cp target/x86_64-unknown-linux-musl/release/sendwerk "$RUNNER_TEMP/sendwerk-candidate"
+          git fetch --no-tags origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/sendwerk-base" "$BASE_SHA"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --manifest-path "$RUNNER_TEMP/sendwerk-base/Cargo.toml" --release --locked --target x86_64-unknown-linux-musl
+          {
+            echo '### Baseline performance'
+            python3 tests/e2e/download_bench.py target/x86_64-unknown-linux-musl/release/sendwerk
+            echo '### Candidate performance'
+            python3 tests/e2e/download_bench.py "$RUNNER_TEMP/sendwerk-candidate"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Zwei Grenzen, die still verrutschen, wenn niemand sie bewacht: die Größe der
   # Binary und ihre Abhängigkeiten. 5 MiB ist die Zusage an die Pods, auf denen
   # das läuft; wird sie gerissen, scheitert der Merge und nicht der Kunde.
@@ -219,7 +249,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CC_x86_64_unknown_linux_musl: musl-gcc
-      BUDGET: 5242880
+      # Full SAML build measured 7.37 MiB. Keep a tight regression budget.
+      BUDGET: 8388608
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -263,6 +294,14 @@ jobs:
           set -o pipefail
           ldd target/x86_64-unknown-linux-musl/release/sendwerk 2>&1 \
             | tee /dev/stderr | grep -qE "not a dynamic executable|statically linked"
+
+      - name: measure the minimal server without SAML
+        run: |
+          cargo build --release --locked -p sendwerk-api --no-default-features --target x86_64-unknown-linux-musl
+          bytes=$(stat -c %s target/x86_64-unknown-linux-musl/release/sendwerk)
+          echo "Minimal server: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
+          test "$bytes" -le 5242880
+          cargo test --locked -p sendwerk-api --no-default-features --target x86_64-unknown-linux-musl
 
   # Wie viel des Codes ein Test ueberhaupt erreicht. Nicht als Note, sondern als
   # Zahl, die man in der Pull-Request-Ansicht sieht und mit dem Badge im README
@@ -463,7 +502,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for asset in sendwerk-{x86_64,aarch64}-unknown-linux-musl; do
+          for asset in sendwerk-{x86_64,aarch64}-unknown-linux-musl sendwerk-minimal-{x86_64,aarch64}-unknown-linux-musl; do
             sha256sum -c "$asset.sha256"
             cosign sign-blob --yes --bundle "$asset.sigstore.json" "$asset"
           done

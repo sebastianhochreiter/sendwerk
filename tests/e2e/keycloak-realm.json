@@ -1,0 +1,45 @@
+{
+  "realm": "sendwerk-ci",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "CI",
+      "lastName": "User",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "https://127.0.0.1:8989/auth/saml/metadata",
+      "name": "Sendwerk CI",
+      "enabled": true,
+      "protocol": "saml",
+      "redirectUris": [
+        "https://127.0.0.1:8989/auth/saml/acs"
+      ],
+      "adminUrl": "https://127.0.0.1:8989/auth/saml/acs",
+      "attributes": {
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml.signature.algorithm": "RSA_SHA256",
+        "saml.force.post.binding": "true",
+        "saml_name_id_format": "email",
+        "saml_force_name_id_format": "true",
+        "saml.authnstatement": "true"
+      }
+    }
+  ]
+}

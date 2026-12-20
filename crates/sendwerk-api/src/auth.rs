@@ -336,6 +336,10 @@ pub fn start_session(db: &Store, user: &User) -> Result<String, String> {
 
 /// The signed in user, if the request carries a session that has not run out.
 pub async fn current_user(db: &Arc<Store>, headers: &HeaderMap) -> Option<User> {
+    // Long lived API key first: an automated client usually sends no cookie.
+    if crate::apikeys::bearer(headers).is_some() {
+        return None;
+    }
     let key = token_key(&token_from(headers)?);
     let (user_id, expires_at) = db.session_user(&key).ok()??;
     if expires_at < OffsetDateTime::now_utc().unix_timestamp() {
@@ -359,6 +363,9 @@ impl FromRequestParts<super::AppState> for CurrentUser {
         parts: &mut Parts,
         state: &super::AppState,
     ) -> Result<Self, Self::Rejection> {
+        if let Some(auth) = parts.extensions.get::<crate::apikeys::AuthenticatedKey>() {
+            return Ok(CurrentUser(Some(auth.user.clone())));
+        }
         Ok(CurrentUser(current_user(&state.db, &parts.headers).await))
     }
 }

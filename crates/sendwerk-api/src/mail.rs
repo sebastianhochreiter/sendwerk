@@ -138,42 +138,48 @@ pub async fn send_links(
     }
 
     let transport = config.transport();
-    let link = config.link(transfer);
+    let base_link = config.link(transfer);
     let files: Vec<String> = transfer
         .files()
         .iter()
         .map(|file| format!("{} ({})", file.name(), human(file.size())))
         .collect();
 
-    let (subject, text, html) = match lang {
-        Lang::De => (
-            format!("{} Datei(en) für Sie", files.len()),
-            format!(
-                "Guten Tag\n\njemand hat Ihnen {} Datei(en) über Sendwerk geschickt:\n\n{}\n\n\
-                 Herunterladen: {}\n\nDer Link ist bis {} gültig.\n",
-                files.len(),
-                files.join("\n"),
-                link,
-                date(transfer)
-            ),
-            html_body("Dateien für Sie", &link, transfer, &files, "Herunterladen"),
-        ),
-        Lang::En => (
-            format!("{} file(s) for you", files.len()),
-            format!(
-                "Hello\n\nsomeone sent you {} file(s) with Sendwerk:\n\n{}\n\n\
-                 Download: {}\n\nThe link is valid until {}.\n",
-                files.len(),
-                files.join("\n"),
-                link,
-                date(transfer)
-            ),
-            html_body("Files for you", &link, transfer, &files, "Download"),
-        ),
-    };
-
     let mut sent = 0;
     for recipient in recipients {
+        // Each recipient gets their own capability link: revocable, counted and
+        // traceable on its own. Grants without a token fall back to the shared
+        // transfer link, which is what older transfers have.
+        let link = transfer
+            .grant(recipient)
+            .map(|grant| format!("{base_link}?g={}", grant.token))
+            .unwrap_or_else(|| base_link.clone());
+        let (subject, text, html) = match lang {
+            Lang::De => (
+                format!("{} Datei(en) für Sie", files.len()),
+                format!(
+                    "Guten Tag\n\njemand hat Ihnen {} Datei(en) über Sendwerk geschickt:\n\n{}\
+\n\n             Herunterladen: {}\n\nDer Link ist bis {} gültig.\n",
+                    files.len(),
+                    files.join("\n"),
+                    link,
+                    date(transfer)
+                ),
+                html_body("Dateien für Sie", &link, transfer, &files, "Herunterladen"),
+            ),
+            Lang::En => (
+                format!("{} file(s) for you", files.len()),
+                format!(
+                    "Hello\n\nsomeone sent you {} file(s) with Sendwerk:\n\n{}\
+\n\n             Download: {}\n\nThe link is valid until {}.\n",
+                    files.len(),
+                    files.join("\n"),
+                    link,
+                    date(transfer)
+                ),
+                html_body("Files for you", &link, transfer, &files, "Download"),
+            ),
+        };
         let from_address = config
             .from
             .parse()
@@ -183,18 +189,18 @@ pub async fn send_links(
             .to(recipient
                 .parse()
                 .map_err(|e: lettre::address::AddressError| e.to_string())?)
-            .subject(subject.clone())
+            .subject(subject)
             .multipart(
                 MultiPart::alternative()
                     .singlepart(
                         SinglePart::builder()
                             .header(ContentType::TEXT_PLAIN)
-                            .body(text.clone()),
+                            .body(text),
                     )
                     .singlepart(
                         SinglePart::builder()
                             .header(ContentType::TEXT_HTML)
-                            .body(html.clone()),
+                            .body(html),
                     ),
             )
             .map_err(|e| e.to_string())?;

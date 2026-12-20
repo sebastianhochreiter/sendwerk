@@ -92,6 +92,27 @@ const server = spawn(bin, [], {
 
   const violations = await page.evaluate(() => window.policyViolations);
   report("upload has no CSP violations", violations.length === 0, violations.join(", "));
+  // A non-retryable response cancels the other workers and prevents completion.
+  const failedPage = await browser.newPage();
+  await failedPage.goto(base + "/?lang=en");
+  if (await failedPage.isChecked("#e2ee")) await failedPage.uncheck("#e2ee");
+  const bigFile = path.join(work, "fatal-worker.bin");
+  fs.writeFileSync(bigFile, Buffer.alloc(24 * 1024 * 1024, 17));
+  let fatalPuts = 0, completions = 0;
+  await failedPage.route("**/complete", route => { completions++; return route.continue(); });
+  await failedPage.route("**/chunk/*", async route => {
+    fatalPuts++;
+    if (fatalPuts === 1) return route.fulfill({ status: 400, body: "{}" });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    try { await route.continue(); } catch {}
+  });
+  await failedPage.setInputFiles("#file", bigFile);
+  await failedPage.click("#go");
+  await failedPage.waitForFunction(() => !document.querySelector("#go").disabled);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  report("fatal upload cancels parallel workers before completion",
+    fatalPuts >= 1 && fatalPuts <= 3 && completions === 0 && await failedPage.isHidden("#result"));
+  await failedPage.close();
   await browser.close();
 })().catch((error) => { console.log("  FAIL", error.message); results.push(false); })
   .finally(() => {

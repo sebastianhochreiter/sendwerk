@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const http = require("http");
 
 let chromium;
 try { ({ chromium } = require("playwright")); } catch { console.log("skip: playwright is not installed"); process.exit(0); }
@@ -67,6 +68,54 @@ const server = spawn(bin, [], {
   const [download] = await Promise.all([recipient.waitForEvent("download", { timeout: 60000 }), recipient.click(".dec")]);
   const got = fs.readFileSync(await download.path());
   report("the decrypted file is identical byte for byte", got.equals(payload), `${got.length} bytes, name ${download.suggestedFilename()}`);
+
+  // A real interrupted TCP body, after receipt of the initial headers and
+  // ciphertext bytes. The browser must resume and count one logical download.
+  let interrupted = false, resumed = false;
+  const proxy = http.createServer((req, res) => {
+    const upstream = http.request(base + req.url, { method: req.method, headers: req.headers }, (reply) => {
+      res.writeHead(reply.statusCode, reply.headers);
+      if (req.url.startsWith("/download/") && !interrupted) {
+        interrupted = true;
+        let sent = 0;
+        reply.on("data", (chunk) => {
+          if (sent >= 256 * 1024) return;
+          res.write(chunk);
+          sent += chunk.length;
+          if (sent >= 256 * 1024) {
+            reply.pause();
+            setTimeout(() => { res.destroy(); reply.destroy(); }, 150);
+          }
+        });
+        reply.on("error", () => {});
+      } else {
+        if (req.url.startsWith("/download/") && req.headers.range && req.headers["x-sendwerk-resume"]) {
+          resumed = true;
+        }
+        reply.pipe(res);
+      }
+    });
+    upstream.on("error", () => res.destroy());
+    req.pipe(upstream);
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  try {
+    const before = (await (await fetch(`${base}/rest/transfer/${id}`)).json()).downloads;
+    const resumedPage = await context.newPage();
+    await resumedPage.goto(link.replace(base, "http://127.0.0.1:" + proxy.address().port));
+    await resumedPage.waitForFunction(() => document.querySelector(".fname")?.textContent.includes("geheimer"));
+    const [download] = await Promise.all([
+      resumedPage.waitForEvent("download", { timeout: 60000 }),
+      resumedPage.click(".dec"),
+    ]);
+    const after = (await (await fetch(`${base}/rest/transfer/${id}`)).json()).downloads;
+    report("interrupted ciphertext download resumes exactly once", interrupted && resumed &&
+      fs.readFileSync(await download.path()).equals(payload) && after === before + 1);
+    await resumedPage.close();
+  } finally {
+    proxy.closeAllConnections();
+    proxy.close();
+  }
 
   // Ohne Schluessel geht nichts.
   const keyless = await context.newPage();

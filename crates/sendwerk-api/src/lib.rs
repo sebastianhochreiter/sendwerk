@@ -34,17 +34,71 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 
 mod abuse;
+mod apikeys;
 mod auth;
+mod handover;
 mod hook;
 mod mail;
 mod news;
 mod oidc;
+mod receipt;
 mod requests;
+#[cfg(feature = "saml")]
+mod saml;
+#[cfg(not(feature = "saml"))]
+#[path = "saml_disabled.rs"]
+mod saml;
 mod scan;
 mod sweep;
 mod ui;
 mod vouchers;
 mod zip;
+
+/// Named operating profile of an instance. It makes the encryption/scanning
+/// trade explicit instead of leaving it to a pile of environment variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// Virus scanner on, browser encryption off: maximum malware safety.
+    ScanFirst,
+    /// Browser encryption on, scanner off: maximum confidentiality.
+    E2eeFirst,
+    /// Neutral default: scan when a scanner is configured, otherwise allow
+    /// (E2EE by default) as before.
+    Standard,
+}
+
+impl Profile {
+    fn from_env(scanner: bool) -> Self {
+        match std::env::var("SENDWERK_PROFILE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "scan-first" | "scan" => Self::ScanFirst,
+            "e2ee-first" | "e2ee" => Self::E2eeFirst,
+            "standard" => Self::Standard,
+            _ => {
+                if scanner {
+                    Self::ScanFirst
+                } else {
+                    Self::Standard
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ScanFirst => "scan-first",
+            Self::E2eeFirst => "e2ee-first",
+            Self::Standard => "standard",
+        }
+    }
+}
+
+type UploadLocks = HashMap<TransferId, std::sync::Weak<tokio::sync::RwLock<()>>>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -62,6 +116,12 @@ pub struct AppState {
     auth_required: bool,
     oidc: Option<oidc::Config>,
     saml: bool,
+    saml_state: Option<Arc<saml::SamlState>>,
+    /// Operating profile: scan-first, e2ee-first or standard.
+    profile: Profile,
+    /// Ed25519 key that signs handover receipts.
+    receipt_key: Arc<receipt::ReceiptKey>,
+    resume_tickets: Arc<std::sync::Mutex<HashMap<String, ResumeTicket>>>,
     /// How many chunks may be read from storage at the same time. Without
     /// this, one download per connection would each hold a chunk and a burst
     /// of downloads would multiply straight into memory use.
@@ -109,6 +169,7 @@ pub struct AppState {
     /// Transfers that are being completed right now (the scan can take a while).
     /// They take no more chunks in that time.
     completing: Arc<std::sync::Mutex<std::collections::HashSet<TransferId>>>,
+    upload_locks: Arc<std::sync::Mutex<UploadLocks>>,
 }
 
 impl AppState {
@@ -124,6 +185,22 @@ impl AppState {
             std::env::var("SENDWERK_DEMO").as_deref(),
             Ok("1" | "true" | "yes")
         );
+        let scanner = scan::from_env();
+        let profile = Profile::from_env(scanner.is_some());
+        // e2ee-first switches the scanner off on purpose: a scanner needs the
+        // plaintext, and this profile chose confidentiality over scanning.
+        let scanner = if profile == Profile::E2eeFirst {
+            None
+        } else {
+            scanner
+        };
+        let receipt_key =
+            Arc::new(receipt::ReceiptKey::load_or_create(&db).expect("receipt signing key"));
+        let base_url = std::env::var("SENDWERK_BASE_URL")
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_string();
+        let saml_state = saml::SamlState::from_env(&base_url).map(Arc::new);
         Self {
             transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
             db,
@@ -131,19 +208,20 @@ impl AppState {
             access_code,
             chunk_size,
             mailer: if demo_flag { None } else { mailer },
-            scanner: scan::from_env(),
+            scanner,
+            profile,
+            receipt_key,
+            resume_tickets: Arc::new(std::sync::Mutex::new(HashMap::new())),
             allow_unscanned_encrypted: matches!(
                 std::env::var("SENDWERK_ALLOW_UNSCANNED_ENCRYPTED").as_deref(),
                 Ok("1" | "true" | "yes")
             ),
             auth_required,
             oidc: oidc::Config::from_env(&std::env::var("SENDWERK_BASE_URL").unwrap_or_default()),
-            saml: std::env::var("SENDWERK_SAML_IDP_METADATA").is_ok(),
+            saml: saml_state.is_some(),
+            saml_state,
             news_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            base_url: std::env::var("SENDWERK_BASE_URL")
-                .unwrap_or_default()
-                .trim_end_matches('/')
-                .to_string(),
+            base_url,
             login_limit: Arc::new(auth::LoginLimiter::new()),
             max_files: std::env::var("SENDWERK_MAX_FILES")
                 .ok()
@@ -188,6 +266,7 @@ impl AppState {
             code_limit: Arc::new(auth::LoginLimiter::new()),
             news_block_limit: Arc::new(auth::LoginLimiter::new()),
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            upload_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             prefetch_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_PREFETCH)),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
@@ -238,6 +317,41 @@ impl AppState {
             }
         }
         query.is_some_and(|value| auth::ct_eq(value, expected))
+    }
+
+    /// Whether browser encryption is allowed under the active profile.
+    fn encryption_allowed(&self) -> bool {
+        match self.profile {
+            Profile::ScanFirst => false,
+            Profile::E2eeFirst => true,
+            Profile::Standard => self.scanner.is_none() || self.allow_unscanned_encrypted,
+        }
+    }
+
+    /// Builds and signs the receipt for a completed transfer and stores it.
+    fn sign_receipt_for(
+        &self,
+        transfer: &sendwerk_core::Transfer,
+        scan: &str,
+    ) -> Result<String, ApiError> {
+        let completed_at = OffsetDateTime::now_utc().unix_timestamp();
+        let receipt = receipt::receipt_object(transfer, completed_at, self.profile.as_str(), scan);
+        receipt::signed_envelope(&self.receipt_key, &receipt)
+            .map_err(|_| ApiError::BadRequest("the receipt could not be signed"))
+    }
+
+    fn upload_lock(&self, id: TransferId) -> Arc<tokio::sync::RwLock<()>> {
+        let mut locks = self
+            .upload_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(lock) = locks.get(&id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(id, Arc::downgrade(&lock));
+        lock
     }
 
     fn is_completing(&self, id: TransferId) -> bool {
@@ -306,7 +420,11 @@ async fn require_access(State(state): State<AppState>, request: Request, next: N
         .uri()
         .query()
         .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")));
-    if state.is_authorized(request.headers(), from_query)
+    if request
+        .extensions()
+        .get::<apikeys::AuthenticatedKey>()
+        .is_some()
+        || state.is_authorized(request.headers(), from_query)
         || vouchers::access_allowed(&state, request.headers())
     {
         return next.run(request).await;
@@ -500,7 +618,28 @@ async fn transfer_page(
         }
     };
 
-    if !share_unlocked(&headers, &transfer) {
+    // A recipient link carries its token as ?g=... once; the page turns it
+    // into a cookie so download and archive links work without the parameter.
+    if let Some(token) = query.get("g") {
+        let Some(grant) = transfer.grant_by_token(token) else {
+            return ApiError::Locked.into_response();
+        };
+        let max_age = (transfer.expires_at() - OffsetDateTime::now_utc()).whole_seconds();
+        if grant.revoked_at.is_some() || max_age <= 0 {
+            return StatusCode::GONE.into_response();
+        }
+        let cookie = grant_cookie_header(id, token, max_age, auth::is_https(&headers));
+        return redirect_with_cookie(&format!("{}/t/{id}/", prefix_of(&headers)), &cookie);
+    }
+
+    if !transfer.grants().is_empty() && grant_from_headers(&headers, &transfer).is_none() {
+        return ApiError::Locked.into_response();
+    }
+
+    if grant_from_headers(&headers, &transfer).is_some_and(|grant| grant.revoked_at.is_some()) {
+        return StatusCode::GONE.into_response();
+    }
+    if !link_unlocked(&headers, &transfer) {
         let page = if transfer.has_code() {
             ui::code_entry_page(&copy, &prefix_of(&headers), None, false)
         } else {
@@ -533,8 +672,10 @@ async fn transfer_page(
             let kind = content_type_for(file.name());
             // A link with a download limit shows nothing inline: a look at the
             // whole file is the download, and it would not be counted.
-            let showable =
-                kind != "application/octet-stream" && transfer.policy().max_downloads() == 0;
+            let showable = kind != "application/octet-stream"
+                && transfer.policy().max_downloads() == 0
+                && grant_from_headers(&headers, &transfer)
+                    .is_none_or(|grant| grant.effective_max(transfer.policy()) == 0);
             ui::DownloadFile {
                 name: file.name().to_string(),
                 size_label: human_size(file.size()),
@@ -589,6 +730,7 @@ async fn transfer_page(
         None
     };
 
+    let finish = |page: String| with_lang_cookie(html(page), &lang, &headers);
     if transfer.is_encrypted() {
         let id_text = id.to_string();
         let page = ui::encrypted_download_page(
@@ -600,7 +742,7 @@ async fn transfer_page(
             notice,
             &id_text,
         );
-        return with_lang_cookie(html(page), &lang, &headers);
+        return finish(page);
     }
     let page = ui::download_page(
         &copy,
@@ -611,7 +753,7 @@ async fn transfer_page(
         &meta,
         notice,
     );
-    with_lang_cookie(html(page), &lang, &headers)
+    finish(page)
 }
 
 /// Die Beschreibung der API, mitgeliefert statt irgendwo gehostet. Sie liegt als
@@ -703,6 +845,59 @@ fn share_cookie_header(id: TransferId, hash: &str, max_age: i64, secure: bool) -
         max_age.max(0),
         if secure { "; Secure" } else { "" }
     )
+}
+
+/// Per-recipient linkage cookie. It carries a digest of transfer id and token,
+/// so only this one recipient link of this one transfer matches.
+pub(crate) const GRANT_COOKIE: &str = "sendwerk_grant";
+
+fn grant_value(id: TransferId, token: &str) -> String {
+    sendwerk_core::sha256_hex(format!("{id}:grant:{token}").as_bytes())
+}
+
+fn grant_cookie_matches(headers: &HeaderMap, id: TransferId, token: &str) -> bool {
+    let wanted = grant_value(id, token);
+    headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|cookies| {
+            cookies.split(';').any(|cookie| {
+                cookie
+                    .trim()
+                    .strip_prefix(GRANT_COOKIE)
+                    .and_then(|rest| rest.strip_prefix('='))
+                    .is_some_and(|value| value == wanted)
+            })
+        })
+}
+
+fn grant_cookie_header(id: TransferId, token: &str, max_age: i64, secure: bool) -> String {
+    format!(
+        "{GRANT_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        grant_value(id, token),
+        max_age.max(0),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+/// The grant that belongs to this browser, if it carries one. Revoked grants
+/// are returned too so the caller can answer with a clear refusal instead of
+/// falling through to the general link.
+pub(crate) fn grant_from_headers(
+    headers: &HeaderMap,
+    transfer: &sendwerk_core::Transfer,
+) -> Option<sendwerk_core::RecipientGrant> {
+    transfer
+        .grants()
+        .iter()
+        .find(|grant| grant_cookie_matches(headers, transfer.id(), &grant.token))
+        .cloned()
+}
+
+/// Password or code and, when configured, an individual recipient grant are required.
+fn link_unlocked(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
+    share_unlocked(headers, transfer)
+        && (transfer.grants().is_empty() || grant_from_headers(headers, transfer).is_some())
 }
 
 /// A transfer with a mailed one-time code never opens from the link alone:
@@ -1092,9 +1287,13 @@ async fn transfer_redirect(State(_state): State<AppState>, request: Request) -> 
         prefix_of(request.headers()),
         request.uri().path().trim_end_matches('/')
     );
+    let path = match request.uri().query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
     match axum::http::HeaderValue::from_str(&path) {
         Ok(location) => (
-            StatusCode::MOVED_PERMANENTLY,
+            StatusCode::TEMPORARY_REDIRECT,
             [(header::LOCATION, location)],
         )
             .into_response(),
@@ -1375,21 +1574,6 @@ async fn register_submit(
     }
 }
 
-/// The login page offers these buttons as soon as the matching variable is set,
-/// but the flows themselves are not written yet. A 404 in the face of the user
-/// would look like a broken deployment, so both say what is going on.
-async fn provider_not_ready(State(_state): State<AppState>, headers: HeaderMap) -> Response {
-    let lang = lang_of(&headers, &HashMap::new());
-    let copy = ui::copy_for(&lang);
-    let mut response = html(ui::error_page(
-        &copy,
-        copy.provider_title,
-        copy.provider_text,
-    ));
-    *response.status_mut() = StatusCode::NOT_IMPLEMENTED;
-    response
-}
-
 async fn logout_submit(State(state): State<AppState>, headers: HeaderMap) -> Response {
     // Clearing the cookie alone would leave a copied token valid for 30 days.
     if let Some(token) = auth::token_from(&headers) {
@@ -1494,6 +1678,24 @@ fn my_rows(state: &AppState, user: &User, lang: &str) -> Vec<ui::MyTransfer> {
                     .as_ref()
                     .map(|mailer| mailer.link(&transfer))
                     .unwrap_or_else(|| format!("/t/{}", transfer.id())),
+                grants: transfer
+                    .grants()
+                    .iter()
+                    .map(|grant| {
+                        let base = state
+                            .mailer
+                            .as_ref()
+                            .map(|mailer| mailer.link(&transfer))
+                            .unwrap_or_else(|| format!("/t/{}", transfer.id()));
+                        ui::MyGrant {
+                            email: grant.email.clone(),
+                            link: format!("{base}?g={}", grant.token),
+                            downloads: grant.downloads,
+                            max_downloads: grant.max_downloads,
+                            revoked: grant.revoked_at.is_some(),
+                        }
+                    })
+                    .collect(),
             }
         })
         .collect();
@@ -1544,8 +1746,26 @@ async fn my_page(
             revoked: voucher.closed,
         })
         .collect::<Vec<_>>();
+    let keys = handover::keys_for(&state, &user)
+        .into_iter()
+        .map(|key| ui::MyKey {
+            id: key.id,
+            name: key.name,
+            scopes: key.scopes.join(", "),
+            created: OffsetDateTime::from_unix_timestamp(key.created_at)
+                .ok()
+                .map(|value| value.format(&DATE_FORMAT).unwrap_or_default())
+                .unwrap_or_default(),
+            last_used: key
+                .last_used_at
+                .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok())
+                .map(|value| value.format(&DATE_FORMAT).unwrap_or_default())
+                .unwrap_or_default(),
+            revoked: key.revoked_at.is_some(),
+        })
+        .collect::<Vec<_>>();
     let flash = query.get("ok").map(String::as_str);
-    html(ui::my_page(&copy, &rows, &vouchers, &prefix, flash))
+    html(ui::my_page(&copy, &rows, &vouchers, &keys, &prefix, flash))
 }
 
 async fn my_resend(
@@ -1724,7 +1944,9 @@ async fn my_delete(
 async fn list_mine(
     State(state): State<AppState>,
     user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_READ, user.0.is_some())?;
     let user = user.0.ok_or(ApiError::Unauthorized)?;
     let items: Vec<serde_json::Value> = state
         .transfers
@@ -1747,8 +1969,10 @@ async fn list_mine(
 async fn delete_transfer(
     State(state): State<AppState>,
     user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
     Path(id): Path<TransferId>,
 ) -> Result<StatusCode, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_DELETE, user.0.is_some())?;
     let user = user.0.ok_or(ApiError::Unauthorized)?;
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     if transfer.owner() != Some(user.id.as_str()) && !is_admin(&state, &user) {
@@ -1940,6 +2164,14 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Verifies a signed handover receipt envelope without touching the database.
+/// Useful for scripts and tests: feed it the JSON from `/t/{id}/receipt.json`.
+pub fn verify_receipt_envelope(json: &str) -> Result<serde_json::Value, String> {
+    let envelope: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    receipt::verify_envelope(&envelope)
+}
+
 pub fn router(state: AppState) -> Router {
     let writes = Router::new()
         .route("/rest/transfer", post(create_transfer))
@@ -1958,12 +2190,28 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/status", get(status))
         .route("/rest/transfer/{id}", get(get_transfer))
+        .route("/rest/transfer/{id}/receipt", get(handover::rest_receipt))
+        .route("/rest/transfer/{id}/audit", get(handover::rest_audit))
+        .route(
+            "/rest/transfer/{id}/recipients",
+            get(handover::rest_recipients),
+        )
+        .route(
+            "/rest/transfer/{id}/recipients/{email}/revoke",
+            post(handover::rest_grant_revoke),
+        )
+        .route(
+            "/rest/transfer/{id}/recipients/{email}/limit",
+            post(handover::rest_grant_limit),
+        )
         .route("/download/{id}/{file_id}", get(download))
         .route("/t/{id}", get(transfer_redirect))
         .route("/t/{id}/", get(transfer_page))
         .route("/t/{id}/zip", get(zip_download))
         .route("/t/{id}/unlock", post(unlock_transfer))
         .route("/t/{id}/view/{file_id}", get(view_file))
+        .route("/t/{id}/receipt.json", get(handover::receipt_json))
+        .route("/verify/{id}", get(handover::verify_page))
         .route("/login", get(login_page))
         .route("/register", get(register_page))
         .route("/access", post(access_submit))
@@ -1974,9 +2222,13 @@ pub fn router(state: AppState) -> Router {
         .route("/openapi.json", get(openapi))
         .route("/auth/oidc/login", get(oidc::start))
         .route("/auth/oidc/start", get(oidc::start))
-        .route("/auth/saml/login", get(provider_not_ready))
+        .route("/auth/saml/login", get(saml::start))
+        .route("/auth/saml/metadata", get(saml::metadata))
         .route("/auth/oidc/callback", get(oidc::callback))
-        .route("/auth/saml/acs", post(provider_not_ready))
+        .route(
+            "/auth/saml/acs",
+            post(saml::acs).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))
         .route(
@@ -1995,6 +2247,20 @@ pub fn router(state: AppState) -> Router {
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))
         .route("/my/{id}/extend", post(my_extend))
+        .route("/my/{id}/receipt.json", get(handover::my_receipt))
+        .route("/my/{id}/audit.csv", get(handover::my_audit))
+        .route("/my/{id}/audit", get(handover::my_audit))
+        .route(
+            "/my/{id}/recipients/{email}/revoke",
+            post(handover::grant_revoke),
+        )
+        .route(
+            "/my/{id}/recipients/{email}/limit",
+            post(handover::grant_limit),
+        )
+        .route("/apikeys", post(handover::create_key))
+        .route("/apikeys/{id}/revoke", post(handover::revoke_key))
+        .route("/admin/audit.csv", get(handover::admin_audit))
         .route("/vouchers", post(vouchers::create))
         .route("/vouchers/{id}/revoke", post(vouchers::revoke))
         .route("/v/{token}", get(vouchers::open))
@@ -2025,6 +2291,10 @@ pub fn router(state: AppState) -> Router {
         // plus a megabyte of slack for the small forms.
         .layer(DefaultBodyLimit::max(
             state.chunk_size.saturating_add(1024 * 1024) as usize,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            apikeys::guard,
         ))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -2229,6 +2499,15 @@ impl ApiError {
             Self::Transfer(TransferError::TooManyRecipients(_)) => {
                 (StatusCode::BAD_REQUEST, "too_many_recipients")
             }
+            Self::Transfer(TransferError::GrantUnknown) => {
+                (StatusCode::NOT_FOUND, "recipient_link_unknown")
+            }
+            Self::Transfer(TransferError::GrantRevoked) => {
+                (StatusCode::GONE, "recipient_link_revoked")
+            }
+            Self::Transfer(TransferError::GrantLimitReached) => {
+                (StatusCode::FORBIDDEN, "recipient_download_limit")
+            }
             Self::Transfer(TransferError::IncompleteFile { .. }) => {
                 (StatusCode::CONFLICT, "transfer_files_incomplete")
             }
@@ -2374,6 +2653,11 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+        "profile": state.profile.as_str(),
+        "scanner": state.scanner.is_some(),
+        "encryption": state.encryption_allowed(),
+        "receipt_key_id": state.receipt_key.key_id(),
+        "receipt_public_key": receipt::hex(&state.receipt_key.public_key()),
         "transfers": transfers,
         "time": OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
@@ -2384,9 +2668,11 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
 async fn create_transfer(
     State(state): State<AppState>,
     user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
     headers: HeaderMap,
     Json(body): Json<CreateTransfer>,
 ) -> Result<Json<TransferView>, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_CREATE, user.0.is_some())?;
     let presented = if user.0.is_none() {
         vouchers::presented_from_headers(&state, &headers)
     } else {
@@ -2404,9 +2690,9 @@ async fn create_transfer(
             ApiError::Unauthorized
         });
     }
-    if body.encrypted && state.scanner.is_some() && !state.allow_unscanned_encrypted {
+    if body.encrypted && !state.encryption_allowed() {
         return Err(ApiError::BadRequest(
-            "encrypted transfers are disabled while the virus scanner is enabled",
+            "encrypted transfers are disabled on this instance (profile scan-first); ask the operator",
         ));
     }
     let validity = match body.validity_days {
@@ -2442,6 +2728,14 @@ async fn create_transfer(
         transfer.set_encrypted(true);
     }
     transfer.set_recipients(body.recipients)?;
+    transfer.set_profile(Some(state.profile.as_str().to_string()));
+    let now = OffsetDateTime::now_utc();
+    let tokens: Vec<(String, String)> = transfer
+        .recipients()
+        .iter()
+        .map(|email| (email.clone(), auth::new_token()[..32].to_string()))
+        .collect();
+    transfer.ensure_grants(&tokens, now);
     transfer.set_description(body.description.clone());
     if let Some(lang) = body.lang.as_deref() {
         transfer.set_lang(lang);
@@ -2508,6 +2802,20 @@ async fn create_transfer(
     let _ = state
         .db
         .record_event("transfer.created", &actor, &transfer_id);
+    let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
+        at: OffsetDateTime::now_utc().unix_timestamp(),
+        transfer_id: transfer_id.clone(),
+        kind: "transfer.created".to_string(),
+        actor: actor.clone(),
+        file_id: None,
+        file_name: None,
+        detail: Some(json!({
+            "validity_days": transfer.validity().days(),
+            "recipients": transfer.grants().iter().map(|grant| grant.email.clone()).collect::<Vec<_>>(),
+            "encrypted": transfer.is_encrypted(),
+            "profile": transfer.profile(),
+        })),
+    });
     if let Some(voucher) = &voucher {
         let _ = state.db.record_event("voucher.used", &actor, &voucher.id);
     }
@@ -2524,15 +2832,25 @@ async fn create_transfer(
 
 async fn get_transfer(
     State(state): State<AppState>,
+    user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
     Path(id): Path<TransferId>,
     headers: HeaderMap,
 ) -> Result<Json<TransferView>, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_READ, user.0.is_some())?;
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     let mut shown = view(&transfer);
     // The uploader needs the chunk list to resume while the transfer is still
     // loading. Once it is finished, the file names of a protected link are for
     // whoever knows the password, not for whoever knows the address.
-    if !matches!(transfer.state(), TransferState::Uploading) && !share_unlocked(&headers, &transfer)
+    if !matches!(transfer.state(), TransferState::Uploading)
+        && !user
+            .0
+            .as_ref()
+            .is_some_and(|u| transfer.owner() == Some(u.id.as_str()) || is_admin(&state, u))
+        && (!link_unlocked(&headers, &transfer)
+            || grant_from_headers(&headers, &transfer).is_some_and(|g| g.revoked_at.is_some())
+            || OffsetDateTime::now_utc() >= transfer.expires_at())
     {
         for file in &mut shown.files {
             file.name = String::new();
@@ -2566,11 +2884,16 @@ struct AddFileResponse {
 
 async fn add_file(
     State(state): State<AppState>,
+    user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
     auth::Peer(peer): auth::Peer,
     Path(id): Path<TransferId>,
     headers: HeaderMap,
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.write().await;
     let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
     // The client may pick the chunk size, but not so small that one file turns
     // into billions of chunks: the list of missing chunks is built from it on
@@ -2702,9 +3025,14 @@ pub(crate) fn sanitise_file_name(raw: &str) -> Result<String, ApiError> {
 /// possibly downloaded, and replacing one would swap the file under all of that.
 async fn put_chunk(
     State(state): State<AppState>,
+    user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
     Path((id, file_id, index)): Path<(TransferId, FileId, u64)>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.read().await;
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     if transfer.expire_if_due(OffsetDateTime::now_utc()) {
         return Err(ApiError::Transfer(TransferError::Expired));
@@ -2740,9 +3068,14 @@ async fn put_chunk(
 
 async fn complete(
     State(state): State<AppState>,
+    user: auth::CurrentUser,
+    scopes: apikeys::ApiScopes,
     Path(id): Path<TransferId>,
     body: Bytes,
 ) -> Result<Json<TransferView>, ApiError> {
+    apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.write().await;
     let expected: CompleteBody = if body.is_empty() {
         CompleteBody::default()
     } else {
@@ -2855,14 +3188,49 @@ async fn complete(
                     }
                 }
             }
+            // Sign the checked snapshot before making it available; publish both atomically.
+            for (file_id, hash) in &actual_hashes {
+                if let Some(file) = checked.file_mut(*file_id) {
+                    file.set_sha256(Some(hash.clone()));
+                }
+            }
+            let scan_state = if checked.is_encrypted() {
+                "not_applicable_encrypted"
+            } else if state.scanner.is_some() {
+                "clean"
+            } else {
+                "not_configured"
+            };
+            let envelope = state.sign_receipt_for(&checked, scan_state)?;
             let transfer = state.transfers.modify(id, &mut |t| {
                 for (file_id, hash) in &actual_hashes {
                     if let Some(file) = t.file_mut(*file_id) {
                         file.set_sha256(Some(hash.clone()));
                     }
                 }
-                t.complete()
+                t.complete()?;
+                t.set_receipt(Some(envelope.clone()));
+                Ok(())
             })?;
+            let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
+                at: OffsetDateTime::now_utc().unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "transfer.completed".to_string(),
+                actor: transfer
+                    .owner()
+                    .map_or_else(|| "anonymous".to_string(), str::to_string),
+                file_id: None,
+                file_name: None,
+                detail: Some(json!({
+                    "files": transfer.files().iter().map(|file| json!({
+                        "name": file.name(),
+                        "size": file.size(),
+                        "sha256": file.sha256(),
+                    })).collect::<Vec<_>>(),
+                    "scan": scan_state,
+                    "profile": state.profile.as_str(),
+                })),
+            });
 
             hook::send(
                 "transfer.completed",
@@ -3095,6 +3463,15 @@ async fn view_file(
     }
 }
 
+// A bounded, single-use continuation of one counted encrypted download.
+struct ResumeTicket {
+    transfer: TransferId,
+    file: FileId,
+    expires: i64,
+    offset: u64,
+    retries: u8,
+}
+
 async fn serve_file(
     state: AppState,
     id: TransferId,
@@ -3102,10 +3479,22 @@ async fn serve_file(
     headers: HeaderMap,
     count: bool,
 ) -> Result<Response, ApiError> {
-    let (size, name, chunk_size, sha256) = {
+    let mut grant_actor: Option<String> = None;
+    let (size, name, chunk_size, sha256, encrypted) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
-        if !share_unlocked(&headers, &transfer) {
+        if !link_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
+        }
+        if let Some(grant) = grant_from_headers(&headers, &transfer) {
+            if grant.revoked_at.is_some() {
+                return Err(ApiError::Transfer(TransferError::GrantRevoked));
+            }
+            if !count {
+                let max = grant.effective_max(transfer.policy());
+                if max > 0 {
+                    return Err(ApiError::Transfer(TransferError::GrantLimitReached));
+                }
+            }
         }
         // Expiry is applied here, on read: a transfer that ran out is gone even
         // when the sweep has not marked it yet.
@@ -3119,7 +3508,7 @@ async fn serve_file(
         }
         // A look at a file is no download, but it is not a way around the limit
         // either: once the downloads are used up, the preview is closed as well.
-        if !count && !transfer.policy().allows(transfer.downloads()) {
+        if !count && transfer.policy().max_downloads() > 0 {
             return Err(ApiError::Transfer(TransferError::DownloadLimitReached));
         }
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;
@@ -3128,6 +3517,7 @@ async fn serve_file(
             file.name().to_string(),
             file.grid().chunk_size(),
             file.sha256().map(str::to_string),
+            transfer.is_encrypted(),
         )
     };
 
@@ -3142,6 +3532,35 @@ async fn serve_file(
         }
     };
     let (start, end) = range.map_or((0, size.saturating_sub(1)), |r| (r.start, r.end));
+    let resume_header = headers
+        .get("x-sendwerk-resume")
+        .and_then(|v| v.to_str().ok());
+    let mut continuation = None;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    if let Some(token) = resume_header.filter(|token| *token != "new") {
+        if !count || !encrypted || range.is_none() || start == 0 || end != size - 1 {
+            return Err(ApiError::Forbidden);
+        }
+        let mut tickets = state
+            .resume_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let valid = tickets.get(token).is_some_and(|ticket| {
+            ticket.transfer == id
+                && ticket.file == file_id
+                && ticket.expires > now
+                && ticket.retries > 0
+                && start >= ticket.offset
+        });
+        if !valid {
+            return Err(ApiError::Forbidden);
+        }
+        let mut ticket = tickets.remove(token).ok_or(ApiError::Forbidden)?;
+        ticket.offset = start;
+        ticket.retries -= 1;
+        continuation = Some(ticket);
+    }
+    let resumed = continuation.is_some();
     let first_index = start / chunk_size;
     let last_index = end / chunk_size;
 
@@ -3166,13 +3585,25 @@ async fn serve_file(
     };
 
     let mut counted: Option<Transfer> = None;
-    if count {
+    if count && !resumed {
         // Check and count in one transaction: two downloads at the same moment
         // cannot both take the last one.
         let now = OffsetDateTime::now_utc();
         let mut notify = false;
+        let grant_token = grant_from_headers(
+            &headers,
+            &state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?,
+        )
+        .map(|grant| grant.token);
         let after = state.transfers.modify(id, &mut |transfer| {
             transfer.expire_if_due(now);
+            if !transfer.grants().is_empty() && grant_token.is_none() {
+                return Err(TransferError::GrantUnknown);
+            }
+            if let Some(token) = &grant_token {
+                let registered = transfer.register_grant_download(token, now)?;
+                grant_actor = Some(registered.email);
+            }
             transfer.register_download(now)?;
             // Ein Absender, der nie erfaehrt, dass es angekommen ist, ruft an.
             // Genau einmal, beim ersten Download, damit hinterher niemand
@@ -3268,6 +3699,10 @@ async fn serve_file(
     // Die Mail dagegen geht genau einmal raus, beim ersten Download, im Block
     // oben: eine Mail pro Download ist Spam, keine Mail ist schlimmer.
     if let Some(transfer) = counted {
+        let actor = grant_actor
+            .clone()
+            .or_else(|| transfer.code_recipient().map(str::to_string))
+            .unwrap_or_else(|| "link".to_string());
         if let Some(recipient) = transfer.code_recipient() {
             // The audit trail asks who downloaded and when. For a code transfer
             // the bound address is the closest thing to a person, and the
@@ -3276,10 +3711,46 @@ async fn serve_file(
                 .db
                 .record_event("transfer.downloaded", recipient, transfer.id().as_ref());
         } else if let Some(owner) = transfer.owner().map(str::to_string) {
-            let _ = state.db.record_event("transfer.downloaded", &name, &owner);
+            let _ = state.db.record_event("transfer.downloaded", &actor, &owner);
         }
+        let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
+            at: OffsetDateTime::now_utc().unix_timestamp(),
+            transfer_id: id.to_string(),
+            kind: "file.download_started".to_string(),
+            actor,
+            file_id: Some(file_id.to_string()),
+            file_name: Some(name.clone()),
+            detail: Some(json!({
+                "downloads": transfer.downloads(),
+                "bytes": range.map_or(size, ByteRange::len),
+            })),
+        });
     }
 
+    let resume_token =
+        if count && encrypted && (resumed || (resume_header == Some("new") && range.is_none())) {
+            let ticket = continuation.unwrap_or(ResumeTicket {
+                transfer: id,
+                file: file_id,
+                expires: now + 1800,
+                offset: 0,
+                retries: 6,
+            });
+            let mut tickets = state
+                .resume_tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tickets.retain(|_, ticket| ticket.expires > now);
+            if tickets.len() < 4096 && ticket.retries > 0 {
+                let token = auth::new_token();
+                tickets.insert(token.clone(), ticket);
+                Some(token)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
     let length = range.map_or(size, ByteRange::len);
     let stream = axum::body::Body::from_stream(body);
     let mut response = if count {
@@ -3294,6 +3765,9 @@ async fn serve_file(
     } else {
         inline_with_range(stream, &name, content_type_for(&name), length, range, size)
     };
+    if let Some(token) = resume_token.and_then(|token| token.parse().ok()) {
+        response.headers_mut().insert("x-sendwerk-resume", token);
+    }
     if let Some(sha256) = sha256
         && let Ok(value) = sha256.parse()
     {
@@ -3460,8 +3934,13 @@ async fn zip_inner(
 ) -> Result<Response, ApiError> {
     let (files, transfer_name, length) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
-        if !share_unlocked(&headers, &transfer) {
+        if !link_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
+        }
+        if let Some(grant) = grant_from_headers(&headers, &transfer)
+            && grant.revoked_at.is_some()
+        {
+            return Err(ApiError::Transfer(TransferError::GrantRevoked));
         }
         // An archive of ciphertext opens nothing. Each file is decrypted in the
         // browser, one by one.
@@ -3512,9 +3991,32 @@ async fn zip_inner(
             return Err(ApiError::ArchiveTooLarge);
         }
 
-        state
-            .transfers
-            .modify(id, &mut |t| t.register_download(now))?;
+        let grant_token = grant_from_headers(
+            &headers,
+            &state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?,
+        )
+        .map(|grant| grant.token);
+        let mut zip_actor: Option<String> = None;
+        state.transfers.modify(id, &mut |t| {
+            if !t.grants().is_empty() && grant_token.is_none() {
+                return Err(TransferError::GrantUnknown);
+            }
+            if let Some(token) = &grant_token {
+                zip_actor = Some(t.register_grant_download(token, now)?.email);
+            }
+            t.register_download(now)
+        })?;
+        let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
+            at: now.unix_timestamp(),
+            transfer_id: id.to_string(),
+            kind: "archive.download_started".to_string(),
+            actor: zip_actor.unwrap_or_else(|| "link".to_string()),
+            file_id: None,
+            file_name: None,
+            detail: Some(json!({
+                "files": files.iter().map(|(_, name, _, _)| name.clone()).collect::<Vec<_>>(),
+            })),
+        });
         (
             files,
             format!("sendwerk-{}.zip", &id.to_string()[..8]),

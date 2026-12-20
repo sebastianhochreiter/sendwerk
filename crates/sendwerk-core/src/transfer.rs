@@ -151,8 +151,50 @@ pub enum TransferError {
     AtTheLimit,
     #[error("at most {0} recipients per transfer")]
     TooManyRecipients(usize),
+    #[error("this recipient link is unknown")]
+    GrantUnknown,
+    #[error("this recipient link was revoked")]
+    GrantRevoked,
+    #[error("this recipient reached its download limit")]
+    GrantLimitReached,
     #[error(transparent)]
     Chunk(#[from] ChunkError),
+}
+
+/// One recipient of a transfer with its own capability link. The token is the
+/// secret in that link; it can be revoked, and it may carry its own download
+/// budget independent of the transfer level limit (zero means it inherits the
+/// transfer policy).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecipientGrant {
+    pub email: String,
+    pub token: String,
+    #[serde(default)]
+    pub max_downloads: u32,
+    #[serde(default)]
+    pub downloads: u32,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+    #[serde(default)]
+    pub last_download_at: Option<i64>,
+}
+
+impl RecipientGrant {
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.revoked_at.is_none()
+    }
+
+    #[must_use]
+    pub fn effective_max(&self, policy: DownloadPolicy) -> u32 {
+        if self.max_downloads > 0 {
+            self.max_downloads
+        } else {
+            policy.max_downloads()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,6 +343,14 @@ pub struct Transfer {
     code_locked: bool,
     /// When the current code was last sent, for the resend throttle.
     code_sent_at: Option<OffsetDateTime>,
+    /// Per-recipient capability links, each revocable and limited on its own.
+    grants: Vec<RecipientGrant>,
+    /// Named operating profile of the instance when the transfer was created
+    /// ("scan-first", "e2ee-first", "standard").
+    profile: Option<String>,
+    /// The signed handover receipt, as the JSON envelope that is served and can
+    /// be verified without this server.
+    receipt: Option<String>,
 }
 
 impl Transfer {
@@ -330,6 +380,9 @@ impl Transfer {
             code_used_at: None,
             code_locked: false,
             code_sent_at: None,
+            grants: Vec::new(),
+            profile: None,
+            receipt: None,
         }
     }
 
@@ -384,7 +437,121 @@ impl Transfer {
             code_used_at,
             code_locked,
             code_sent_at,
+            grants: Vec::new(),
+            profile: None,
+            receipt: None,
         }
+    }
+
+    /// Per-recipient links of this transfer.
+    #[must_use]
+    pub fn grants(&self) -> &[RecipientGrant] {
+        &self.grants
+    }
+
+    pub fn set_grants(&mut self, grants: Vec<RecipientGrant>) {
+        self.grants = grants;
+    }
+
+    #[must_use]
+    pub fn grant(&self, email: &str) -> Option<&RecipientGrant> {
+        self.grants
+            .iter()
+            .find(|grant| grant.email.eq_ignore_ascii_case(email))
+    }
+
+    #[must_use]
+    pub fn grant_by_token(&self, token: &str) -> Option<&RecipientGrant> {
+        self.grants.iter().find(|grant| grant.token == token)
+    }
+
+    /// Creates one grant per recipient that does not have one yet. Existing
+    /// grants keep their token and counters, so calling this twice never
+    /// invalidates a link that was already mailed.
+    pub fn ensure_grants(&mut self, tokens: &[(String, String)], now: OffsetDateTime) {
+        for (email, token) in tokens {
+            if self.grant(email).is_some() {
+                continue;
+            }
+            self.grants.push(RecipientGrant {
+                email: email.clone(),
+                token: token.clone(),
+                max_downloads: 0,
+                downloads: 0,
+                created_at: now.unix_timestamp(),
+                revoked_at: None,
+                last_download_at: None,
+            });
+        }
+    }
+
+    pub fn set_grant_limit(
+        &mut self,
+        email: &str,
+        max_downloads: u32,
+    ) -> Result<(), TransferError> {
+        let grant = self
+            .grants
+            .iter_mut()
+            .find(|grant| grant.email.eq_ignore_ascii_case(email))
+            .ok_or(TransferError::GrantUnknown)?;
+        grant.max_downloads = max_downloads;
+        Ok(())
+    }
+
+    pub fn revoke_grant(&mut self, email: &str, now: OffsetDateTime) -> Result<(), TransferError> {
+        let grant = self
+            .grants
+            .iter_mut()
+            .find(|grant| grant.email.eq_ignore_ascii_case(email))
+            .ok_or(TransferError::GrantUnknown)?;
+        if grant.revoked_at.is_none() {
+            grant.revoked_at = Some(now.unix_timestamp());
+        }
+        Ok(())
+    }
+
+    /// Counts a download against one recipient link. Refuses a revoked or
+    /// exhausted grant before the transfer level counter is touched.
+    pub fn register_grant_download(
+        &mut self,
+        token: &str,
+        now: OffsetDateTime,
+    ) -> Result<RecipientGrant, TransferError> {
+        let policy = self.policy;
+        let grant = self
+            .grants
+            .iter_mut()
+            .find(|grant| grant.token == token)
+            .ok_or(TransferError::GrantUnknown)?;
+        if grant.revoked_at.is_some() {
+            return Err(TransferError::GrantRevoked);
+        }
+        let max = grant.effective_max(policy);
+        if max > 0 && grant.downloads >= max {
+            return Err(TransferError::GrantLimitReached);
+        }
+        grant.downloads += 1;
+        grant.last_download_at = Some(now.unix_timestamp());
+        Ok(grant.clone())
+    }
+
+    #[must_use]
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
+    pub fn set_profile(&mut self, profile: Option<String>) {
+        self.profile = profile;
+    }
+
+    #[must_use]
+    pub fn receipt(&self) -> Option<&str> {
+        self.receipt.as_deref()
+    }
+
+    pub fn set_receipt(&mut self, receipt: Option<String>) {
+        self.receipt = receipt;
     }
 
     #[must_use]

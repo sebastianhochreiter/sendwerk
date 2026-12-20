@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+Verifiable handover: receipts, audit export, recipient links, API keys, SAML,
+profiles and CLI.
+
+### Added
+
+- Signed handover receipt (Ed25519, key generated once and kept in the database):
+  `GET /t/{id}/receipt.json`, `/verify/{id}`, `GET /rest/transfer/{id}/receipt`,
+  `sendwerk-cli verify-receipt --public-key HEX`. Covers transfer id, recipient
+  count, each file with size and SHA-256, profile and actual scan result without emails.
+- Per-transfer audit trail with export as CSV and JSON
+  (`/my/{id}/audit.csv`, `/rest/transfer/{id}/audit`, `/admin/audit.csv`); each
+  download-start line names actor, file and time in Europe/Vienna and UTC.
+- Per-recipient links with own token, revocation, download budget and counters;
+  mail uses the individual link; REST under `/rest/transfer/{id}/recipients`.
+- API keys with scopes, shown once and stored as SHA-256, Bearer auth for REST,
+  used as `Authorization: Bearer`; revoked keys stop working immediately.
+- SAML 2.0 SSO as Service Provider (metadata, login redirect, signed assertion
+  verification, replay cache, attribute/nameid mapping, allowed/admin domains).
+- Operating profiles `SENDWERK_PROFILE=scan-first|e2ee-first|standard`, exposed
+  in `/status`.
+- `sendwerk-cli`: upload with bounded parallel workers and resume, download with
+  Range resume and SHA-256 check, JSON output, offline receipt verification.
+- Benchmark harness.
+- Plain browser uploads use three parallel workers; fresh encrypted uploads
+  hash ciphertext in order. Encrypted downloads stream once and resume with
+  bounded single-use tickets, with exact Range and digest verification.
+- Static minimal Linux release assets without SAML for amd64 and arm64,
+  with checksums, signatures and native smoke tests; standard releases keep SAML.
+- Indexed audit lookups with automatic migration and isolated SAML provisioning.
+- Independent Keycloak browser SSO and main-vs-PR concurrent load comparison in CI.
+
 ## 0.9.4 (2026-12-19)
 
 Browser download verification on plain links actually has the SHA-256 helper.

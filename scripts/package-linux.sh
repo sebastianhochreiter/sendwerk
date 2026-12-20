@@ -34,3 +34,28 @@ fi
 if [[ $GITHUB_REF == refs/tags/v* ]]; then
   docker save "sendwerk:$arch" | gzip > "dist/$arch.tar.gz"
 fi
+
+# Build a separate, SAML-free static release without replacing the full asset.
+cargo build --release --locked -p sendwerk-api --no-default-features --target "$target"
+minimal="sendwerk-minimal-$target"
+install -m 755 "target/$target/release/sendwerk" "dist/$minimal"
+bytes=$(stat -c %s "dist/$minimal")
+echo "Minimal $target: $bytes bytes"
+test "$bytes" -le $((5 * 1024 * 1024))
+out="$(ldd "dist/$minimal" 2>&1 || true)"
+grep -qE 'not a dynamic executable|statically linked' <<< "$out"
+(cd dist && sha256sum "$minimal" > "$minimal.sha256")
+sed -n '/^FROM .*\/alpine:/,$p' Dockerfile |
+  sed "s|^COPY --from=build .* /usr/local/bin/sendwerk$|COPY $minimal /usr/local/bin/sendwerk|" |
+  docker build -t "sendwerk-minimal:$arch" -f - dist
+docker rm -f smoke
+docker run -d --name smoke -p 127.0.0.1:8080:8080 "sendwerk-minimal:$arch"
+ready=false
+for attempt in {1..30}; do
+  if curl -fs --max-time 2 http://127.0.0.1:8080/status | grep -q '"status":"ok"'; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+test "$ready" = true

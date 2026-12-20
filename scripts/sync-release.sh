@@ -21,7 +21,14 @@ if [[ $1 == verify ]]; then
   (
     cd "$tmp"
     jq -e '.bomFormat == "CycloneDX"' sendwerk-sbom.cdx.json
-    for bin in sendwerk-{x86_64,aarch64}-unknown-linux-musl; do
+    bins=(sendwerk-{x86_64,aarch64}-unknown-linux-musl)
+    # Older tags did not ship the optional minimal variant. If the tagged
+    # workflow supports it, both signed native variants are mandatory.
+    workflow=$(gh api "repos/$repo/contents/.github/workflows/checks.yml?ref=$tag" --jq .content | base64 -d)
+    if [[ $workflow == *sendwerk-minimal-* ]]; then
+      bins+=(sendwerk-minimal-{x86_64,aarch64}-unknown-linux-musl)
+    fi
+    for bin in "${bins[@]}"; do
       test "$(sha256sum "$bin")" = "$(cat "$bin.sha256")"
       cosign verify-blob --bundle "$bin.sigstore.json" \
         --certificate-identity "https://github.com/$repo/.github/workflows/checks.yml@refs/tags/$tag" \

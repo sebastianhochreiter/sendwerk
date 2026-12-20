@@ -7,7 +7,7 @@
   <a href="https://github.com/sebastianhochreiter/sendwerk/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sebastianhochreiter/sendwerk?style=flat-square&color=127a52"></a>
   <a href="https://github.com/sebastianhochreiter/sendwerk/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/sebastianhochreiter/sendwerk/checks.yml?branch=main&label=checks&style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-127a52?style=flat-square"></a>
-  <img alt="Binary size" src="https://img.shields.io/badge/binary-4.28%20MiB-127a52?style=flat-square">
+  <img alt="Binary size" src="https://img.shields.io/badge/binary-7.37%20MiB-127a52?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
   <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64%20%2B%20aarch64-4a5568?style=flat-square&logo=linux&logoColor=white">
 </p>
@@ -199,10 +199,48 @@ Single sign on:
 - `/abuse` with `SENDWERK_ABUSE_EMAIL`, and `install.sh --check-mail` which reads
   the zone of your sending domain and names what is missing.
 
+Verifiable handover and CLI:
+
+- **Signed handover receipt (Ed25519).** On completion the instance signs a JSON
+  receipt with transfer id, every file with size and SHA-256, recipient count,
+  profile and the actual completion-time scan result, without email addresses.
+  `GET /t/{id}/receipt.json` and `/verify/{id}` require link authorization;
+  `sendwerk-cli verify-receipt <file> --public-key HEX` checks the signature
+  against an independently trusted instance key.
+- **Audit export.** Every creation, completion, download and revocation lands in
+  a per-transfer audit trail. `GET /my/{id}/audit.csv` (or `?format=json`), the
+  owner page and `/admin/audit.csv` export it; download-start events identify
+  the authorized actor, file and time (Europe/Vienna and UTC), not proof of delivery.
+- **Per-recipient links.** Every recipient gets an own token (`/t/{id}?g=...`),
+  which can be revoked and limited separately, with counters and audit lines.
+  The recipient mails carry the individual link.
+- **API keys with scopes.** `/my` creates long lived keys (`swk_...`, stored as
+  SHA-256 only, shown once) with scopes `transfer:create`, `transfer:write`,
+  `transfer:read`, `transfer:delete`, `audit:read`, `admin`; used as
+  `Authorization: Bearer`.
+- **SAML 2.0 SSO** as a Service Provider (`SENDWERK_SAML_IDP_METADATA`, SP
+  metadata under `/auth/saml/metadata`, ACS `/auth/saml/acs`). LDAP/AD is covered
+  through an OIDC broker (for example Keycloak), not by a native LDAP client.
+  The standard server includes SAML. For a smaller source build use
+  `cargo build --release --locked -p sendwerk-api --no-default-features`.
+  SAML requires HTTPS and does not auto-link existing accounts by email.
+  For Keycloak enable signed documents, signed assertions, Include AuthnStatement,
+  POST binding, and an email NameID or email attribute; configure the explicit
+  IdP entity ID when importing namespaced or multi-entity metadata.
+- **Operating profiles** `scan-first`, `e2ee-first`, `standard` via
+  `SENDWERK_PROFILE` (also reported by `/status`), so the scan/encryption trade
+  is a named decision instead of env side effects.
+- **CLI.** `sendwerk-cli` (upload with `--parallel`, resume via
+  `--resume`, download with Range resume and SHA-256 check, JSON output,
+  `verify-receipt`).
+- **Parallel upload and resumable encrypted download.** The browser uploads with
+  three bounded workers; encrypted downloads fetch chunks with Range and retry
+  from the last received byte. A benchmark harness lives under
+  `scripts/benchmark.py`.
+
 Not there yet, and not pretending to be:
 
-- SAML. The button answers 501 with an explanation.
-- multi tenancy, deduplication
+- a native LDAP/AD client (use an OIDC broker), multi tenancy, deduplication
 - packages beyond the container image and the one-line installer
 
 ## Asking for files
@@ -418,7 +456,11 @@ is fine for a test on 127.0.0.1 and wrong for the internet.
 | `SENDWERK_CLAMAV_ADDR` | unset | clamd TCP address, for example `127.0.0.1:3310`; enables scanning before a link exists and disables encrypted uploads unless allowed below |
 | `SENDWERK_ALLOW_UNSCANNED_ENCRYPTED` | unset | `1` allows browser-encrypted transfers while a scanner is configured; those files are not scanned |
 | `SENDWERK_NEWS_ORIGINS` | the GitHub Pages origin | allowed origins for the newsletter form |
-| `SENDWERK_OIDC_ISSUER` `SENDWERK_SAML_IDP_METADATA` | unset | switch nothing on yet, see Status |
+| `SENDWERK_PROFILE` | from scanner | `scan-first`, `e2ee-first` or `standard`; scan-first refuses encrypted uploads, e2ee-first ignores the scanner |
+| `SENDWERK_OIDC_ISSUER` | unset | OIDC issuer, login page offers the button |
+| `SENDWERK_SAML_IDP_METADATA` | unset | path to IdP metadata XML (or the XML itself); fixes the entity id unless `SENDWERK_SAML_IDP_ENTITY_ID` is set |
+| `SENDWERK_SAML_ENTITY_ID` `SENDWERK_SAML_ACS_URL` | derived from `SENDWERK_BASE_URL` | SP entity id and ACS URL for `/auth/saml/metadata` |
+| `SENDWERK_SAML_ALLOWED_DOMAINS` `SENDWERK_SAML_ADMIN_DOMAINS` | unset | comma separated mail domains allowed to sign in / become admin |
 
 ## Security
 
@@ -520,3 +562,17 @@ fit.
 
 Contributions need the CLA in `CLA.md`, because dual licensing only works while
 one party holds the rights to the whole code base.
+
+### Minimal Linux binary
+
+Release assets `sendwerk-minimal-x86_64-unknown-linux-musl` and
+`sendwerk-minimal-aarch64-unknown-linux-musl` omit optional SAML support; the
+standard binaries and container retain it. Both variants are statically linked,
+smoke-tested, checksummed and signed. Use the same Sigstore verification procedure
+as for the standard binary. The standard installer selects the standard binary.
+For offline receipt verification, obtain the trusted `receipt_public_key` from
+`/status` through an independently trusted operator channel, then use
+`sendwerk-cli verify-receipt receipt.json --public-key HEX`.
+Receipts record the completion-time scan only and omit email addresses; recipient
+identities remain in owner-only audit data. A download-start event is not proof
+that the recipient received every byte.

@@ -54,7 +54,7 @@ def prepare(version):
     if number(version) < number(source()):
         raise ValueError("refusing source downgrade")
     replace("Cargo.toml", r'(?<=^version = ")' + VERSION + '"$', version + '"')
-    for crate in ["api", "storage", "db", "core"]:
+    for crate in ["api", "storage", "db", "core", "cli"]:
         replace("Cargo.lock", rf'(?<=name = "sendwerk-{crate}"\nversion = ")' + VERSION, version)
     replace("crates/sendwerk-api/openapi.json", r'(?<=    "version": ")' + VERSION, version)
 
@@ -64,7 +64,7 @@ def validate():
     packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
     versions = [p["version"] for p in packages if p["name"].startswith("sendwerk-")]
     spec = json.loads(Path("crates/sendwerk-api/openapi.json").read_text())
-    if versions != [version] * 4 or spec["info"]["version"] != version:
+    if not versions or any(v != version for v in versions) or spec["info"]["version"] != version:
         raise ValueError("Cargo.lock or OpenAPI version differs from Cargo.toml")
     for path in ["install.sh", "deploy/sendwerk-update.sh"]:
         script = Path(path).read_text()

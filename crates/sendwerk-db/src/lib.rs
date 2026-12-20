@@ -12,8 +12,8 @@
 
 use redb::{Database, DatabaseError, ReadableTable, ReadableTableMetadata, TableDefinition};
 use sendwerk_core::{
-    DownloadPolicy, FileEntry, FileId, Transfer, TransferError, TransferId, TransferState,
-    Validity, Voucher, VoucherError,
+    DownloadPolicy, FileEntry, FileId, RecipientGrant, Transfer, TransferError, TransferId,
+    TransferState, Validity, Voucher, VoucherError,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -146,6 +146,12 @@ struct Row {
     code_locked: bool,
     #[serde(default)]
     code_sent_at: Option<i64>,
+    #[serde(default)]
+    grants: Vec<RecipientGrant>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    receipt: Option<String>,
     files: Vec<FileRow>,
 }
 
@@ -189,6 +195,9 @@ impl Row {
             code_used_at: transfer.code_used_at().map(OffsetDateTime::unix_timestamp),
             code_locked: transfer.code_locked(),
             code_sent_at: transfer.code_sent_at().map(OffsetDateTime::unix_timestamp),
+            grants: transfer.grants().to_vec(),
+            profile: transfer.profile().map(str::to_string),
+            receipt: transfer.receipt().map(str::to_string),
             files: transfer
                 .files()
                 .iter()
@@ -267,6 +276,9 @@ impl Row {
                 .and_then(|stamp| OffsetDateTime::from_unix_timestamp(stamp).ok()),
         );
         transfer.set_encrypted(encrypted);
+        transfer.set_grants(self.grants);
+        transfer.set_profile(self.profile);
+        transfer.set_receipt(self.receipt);
         Ok(transfer)
     }
 }
@@ -512,6 +524,99 @@ mod tests {
 
     fn path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("sendwerk-db-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn audit_index_rebuilds_legacy_rows_and_filters_by_transfer() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let entry = |id: &str| AuditEntry {
+            at: 1,
+            transfer_id: id.into(),
+            kind: "test".into(),
+            actor: "actor".into(),
+            file_id: None,
+            file_name: None,
+            detail: None,
+        };
+        let write = store.database.begin_write().expect("write");
+        {
+            let mut table = write.open_table(AUDIT).expect("audit");
+            let raw = serde_json::to_string(&entry("old")).expect("json");
+            table.insert(1, raw.as_str()).expect("legacy row");
+        }
+        write.commit().expect("commit");
+        drop(store);
+        let store = Store::open(&path).expect("reopen");
+        store.record_audit(&entry("other")).expect("audit");
+        store.record_audit(&entry("old")).expect("audit");
+        assert_eq!(store.audit_for("old").expect("old").len(), 2);
+        assert_eq!(store.audit_for("other").expect("other").len(), 1);
+        assert!(store.audit_for("absent").expect("absent").is_empty());
+        drop(store);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn stale_api_key_touch_cannot_restore_revoked_credentials() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut key = ApiKey {
+            id: "key".into(),
+            owner: "owner".into(),
+            email: "owner@example.org".into(),
+            name: "test".into(),
+            key_hash: "hash".into(),
+            scopes: vec!["transfer:read".into()],
+            created_at: 1,
+            expires_at: None,
+            revoked_at: None,
+            last_used_at: None,
+        };
+        store.insert_api_key(&key).expect("key");
+        assert!(store.revoke_api_key("owner", "key", 2).expect("revoke"));
+        store.touch_api_key(&mut key);
+        let persisted = store.api_key_by_hash("hash").expect("read").expect("key");
+        assert_eq!(persisted.revoked_at, Some(2));
+        drop(store);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn saml_provisioning_never_replaces_an_existing_or_disabled_account() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let local = User::new("local@example.org", "local", Some("hash".into()));
+        store.upsert_user(&local).expect("local");
+        assert!(
+            store
+                .saml_user(&local.email, "idp", "subject", false)
+                .is_err()
+        );
+        let mut federated = store
+            .saml_user("saml@example.org", "idp", "subject", false)
+            .expect("new identity");
+        assert_eq!(
+            store
+                .saml_user(&federated.email, "idp", "subject", false)
+                .expect("same")
+                .id,
+            federated.id
+        );
+        assert!(
+            store
+                .saml_user(&federated.email, "idp", "other", false)
+                .is_err()
+        );
+        federated.disabled = true;
+        store.upsert_user(&federated).expect("disable");
+        assert!(
+            store
+                .saml_user(&federated.email, "idp", "subject", false)
+                .is_err()
+        );
+        drop(store);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -905,6 +1010,18 @@ impl Store {
             let _ = write.open_table(NEWS)?;
             let _ = write.open_table(VOUCHERS)?;
             let _ = write.open_table(VOUCHER_TOKENS)?;
+            let table = write.open_table(AUDIT)?;
+            let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
+            if index.len()? != table.len()? {
+                index.retain(|_, _| false)?;
+                for row in table.iter()? {
+                    let (stamp, value) = row?;
+                    let entry: AuditEntry = serde_json::from_str(value.value())?;
+                    index.insert((entry.transfer_id.as_str(), stamp.value()), ())?;
+                }
+            }
+            let _ = write.open_table(API_KEYS)?;
+            let _ = write.open_table(META)?;
         }
         write.commit()?;
         Ok(())
@@ -915,12 +1032,58 @@ impl Store {
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(USERS)?;
+            if let Some(value) = table.get(user.email.as_str())? {
+                let current: User = serde_json::from_str(value.value())?;
+                if current.id != user.id {
+                    return Err(DbError::Backend("email already registered".into()));
+                }
+            }
             table.insert(user.email.as_str(), json.as_str())?;
             let mut ids = write.open_table(USER_IDS)?;
             ids.insert(user.id.as_str(), user.email.as_str())?;
         }
         write.commit()?;
         Ok(())
+    }
+
+    /// Resolve and provision a federated identity in one durable transaction.
+    pub fn saml_user(
+        &self,
+        email: &str,
+        issuer: &str,
+        subject: &str,
+        admin: bool,
+    ) -> Result<User, DbError> {
+        let write = self.database.begin_write()?;
+        let user;
+        {
+            let mut table = write.open_table(USERS)?;
+            let existing = table
+                .get(email)?
+                .map(|value| serde_json::from_str::<User>(value.value()))
+                .transpose()?;
+            let mut found = match existing {
+                Some(user)
+                    if !user.disabled
+                        && user.issuer.as_deref() == Some(issuer)
+                        && user.subject.as_deref() == Some(subject) =>
+                {
+                    user
+                }
+                Some(_) => return Err(DbError::Backend("identity not linked or disabled".into())),
+                None => User::new(email, email, None),
+            };
+            found.issuer = Some(issuer.to_string());
+            found.subject = Some(subject.to_string());
+            found.admin = admin;
+            let raw = serde_json::to_string(&found)?;
+            table.insert(found.email.as_str(), raw.as_str())?;
+            let mut ids = write.open_table(USER_IDS)?;
+            ids.insert(found.id.as_str(), found.email.as_str())?;
+            user = found;
+        }
+        write.commit()?;
+        Ok(user)
     }
 
     pub fn list_users(&self) -> Result<Vec<User>, DbError> {
@@ -1551,5 +1714,260 @@ mod voucher_tests {
             Err(VoucherModifyError::NotFound)
         ));
         std::fs::remove_file(&path).ok();
+    }
+}
+
+// --- per-transfer audit trail -------------------------------------------------
+
+const AUDIT: TableDefinition<u64, &str> = TableDefinition::new("audit");
+const AUDIT_BY_TRANSFER: TableDefinition<(&str, u64), ()> =
+    TableDefinition::new("audit_by_transfer");
+/// The detailed per-transfer trail. Kept far longer than the admin event log
+/// because a handover proof may be asked for months later.
+const MAX_AUDIT: u64 = 200_000;
+
+/// One line of the per-transfer audit trail: who did what, to which file, at
+/// which second. Storing it as JSON keeps the schema open for new fields.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub transfer_id: String,
+    pub kind: String,
+    pub actor: String,
+    #[serde(default)]
+    pub file_id: Option<String>,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub detail: Option<serde_json::Value>,
+}
+
+impl Store {
+    /// Appends one audit line. A nanosecond stamp is usually unique; when two
+    /// writes land in the same nanosecond the key is advanced instead of
+    /// silently replacing the earlier line.
+    pub fn record_audit(&self, entry: &AuditEntry) -> Result<(), DbError> {
+        let raw = serde_json::to_string(entry)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(AUDIT)?;
+            let mut stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
+            while table.get(stamp)?.is_some() {
+                stamp = stamp.wrapping_add(1);
+            }
+            let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
+            table.insert(stamp, raw.as_str())?;
+            index.insert((entry.transfer_id.as_str(), stamp), ())?;
+            while table.len()? > MAX_AUDIT {
+                if let Some((stamp, value)) = table.pop_first()? {
+                    let removed: AuditEntry = serde_json::from_str(value.value())?;
+                    index.remove((removed.transfer_id.as_str(), stamp.value()))?;
+                }
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    /// All audit lines of one transfer, oldest first.
+    pub fn audit_for(&self, transfer_id: &str) -> Result<Vec<AuditEntry>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(AUDIT)?;
+        let mut out: Vec<AuditEntry> = Vec::new();
+        let index = read.open_table(AUDIT_BY_TRANSFER)?;
+        for entry in index.range((transfer_id, 0)..=(transfer_id, u64::MAX))? {
+            let (key, _) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            if let Some(value) = table.get(key.value().1)? {
+                out.push(serde_json::from_str(value.value())?);
+            }
+        }
+        out.sort_by_key(|entry| entry.at);
+        Ok(out)
+    }
+
+    /// Newest audit lines across all transfers, for the admin export.
+    pub fn recent_audit(&self, limit: usize) -> Result<Vec<AuditEntry>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = read.open_table(AUDIT)?;
+        let mut out: Vec<AuditEntry> = Vec::new();
+        for entry in table.iter()?.rev().take(limit) {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            out.push(serde_json::from_str(value.value())?);
+        }
+        Ok(out)
+    }
+}
+
+// --- long lived API keys ------------------------------------------------------
+
+const API_KEYS: TableDefinition<&str, &str> = TableDefinition::new("api_keys");
+
+/// A long lived credential for automated handovers. Only the SHA-256 of the
+/// key is stored under its own hash; the key itself is shown once at creation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiKey {
+    pub id: String,
+    pub owner: String,
+    pub email: String,
+    pub name: String,
+    pub key_hash: String,
+    pub scopes: Vec<String>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+    #[serde(default)]
+    pub last_used_at: Option<i64>,
+}
+
+impl ApiKey {
+    pub fn active_at(&self, now: i64) -> bool {
+        self.revoked_at.is_none() && self.expires_at.is_none_or(|end| end > now)
+    }
+}
+
+impl Store {
+    fn open_api_keys(&self) -> Result<(), DbError> {
+        let write = self.database.begin_write()?;
+        {
+            let _ = write.open_table(API_KEYS)?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn insert_api_key(&self, key: &ApiKey) -> Result<(), DbError> {
+        let _ = self.open_api_keys();
+        let raw = serde_json::to_string(key)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(API_KEYS)?;
+            table.insert(key.key_hash.as_str(), raw.as_str())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn api_key_by_hash(&self, hash: &str) -> Result<Option<ApiKey>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = match read.open_table(API_KEYS) {
+            Ok(table) => table,
+            Err(_) => return Ok(None),
+        };
+        let Some(value) = table.get(hash)? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(value.value())?))
+    }
+
+    pub fn api_keys_owned(&self, owner: &str) -> Result<Vec<ApiKey>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = match read.open_table(API_KEYS) {
+            Ok(table) => table,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut out: Vec<ApiKey> = Vec::new();
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let key: ApiKey = serde_json::from_str(value.value())?;
+            if key.owner == owner {
+                out.push(key);
+            }
+        }
+        out.sort_by_key(|key| std::cmp::Reverse(key.created_at));
+        Ok(out)
+    }
+
+    pub fn revoke_api_key(&self, owner: &str, id: &str, now: i64) -> Result<bool, DbError> {
+        let read = self.database.begin_read()?;
+        let table = match read.open_table(API_KEYS) {
+            Ok(table) => table,
+            Err(_) => return Ok(false),
+        };
+        let mut found: Option<ApiKey> = None;
+        for entry in table.iter()? {
+            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            let key: ApiKey = serde_json::from_str(value.value())?;
+            if key.id == id && key.owner == owner {
+                found = Some(key);
+                break;
+            }
+        }
+        drop(table);
+        drop(read);
+        let Some(mut key) = found else {
+            return Ok(false);
+        };
+        key.revoked_at = Some(now);
+        let raw = serde_json::to_string(&key)?;
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(API_KEYS)?;
+            table.insert(key.key_hash.as_str(), raw.as_str())?;
+        }
+        write.commit()?;
+        Ok(true)
+    }
+
+    pub fn touch_api_key(&self, key: &mut ApiKey) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if key.last_used_at.is_some_and(|last| now - last < 300) {
+            return;
+        }
+        let Ok(write) = self.database.begin_write() else {
+            return;
+        };
+        {
+            let Ok(mut table) = write.open_table(API_KEYS) else {
+                return;
+            };
+            let current = {
+                let Ok(Some(value)) = table.get(key.key_hash.as_str()) else {
+                    return;
+                };
+                serde_json::from_str::<ApiKey>(value.value())
+            };
+            let Ok(mut current) = current else {
+                return;
+            };
+            if !current.active_at(now) {
+                return;
+            }
+            current.last_used_at = Some(now);
+            let Ok(raw) = serde_json::to_string(&current) else {
+                return;
+            };
+            if table.insert(key.key_hash.as_str(), raw.as_str()).is_err() {
+                return;
+            }
+            *key = current;
+        }
+        let _ = write.commit();
+    }
+}
+
+// --- small key value settings (receipt signing key) ------------------------
+
+const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
+
+impl Store {
+    pub fn meta_get(&self, key: &str) -> Result<Option<String>, DbError> {
+        let read = self.database.begin_read()?;
+        let table = match read.open_table(META) {
+            Ok(table) => table,
+            Err(_) => return Ok(None),
+        };
+        Ok(table.get(key)?.map(|value| value.value().to_string()))
+    }
+
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<(), DbError> {
+        let write = self.database.begin_write()?;
+        {
+            let mut table = write.open_table(META)?;
+            table.insert(key, value)?;
+        }
+        write.commit()?;
+        Ok(())
     }
 }

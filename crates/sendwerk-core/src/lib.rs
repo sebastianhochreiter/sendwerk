@@ -19,8 +19,8 @@ pub use ids::{FileId, TransferId};
 pub use request::{FileRequest, MAX_REQUEST_DAYS, RequestError, RequestRules};
 pub use transfer::{
     CODE_LENGTH, CODE_MAX_ATTEMPTS, CODE_TTL_SECONDS, DEFAULT_DAYS_VALID, DownloadPolicy,
-    FileEntry, MAX_DAYS_VALID, MAX_REFERENCE_CHARS, Transfer, TransferError, TransferState,
-    Validity, ValidityError,
+    FileEntry, MAX_DAYS_VALID, MAX_REFERENCE_CHARS, RecipientGrant, Transfer, TransferError,
+    TransferState, Validity, ValidityError,
 };
 pub use voucher::{
     MAX_VOUCHER_DAYS, MAX_VOUCHER_LABEL_CHARS, MAX_VOUCHER_USES, Voucher, VoucherError,

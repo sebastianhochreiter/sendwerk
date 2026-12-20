@@ -200,6 +200,7 @@ const SHA256_K = new Uint32Array([
 "##;
 
 const UPLOAD_JS: &str = r##"
+const PARALLEL_UPLOADS = 3;
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" :
   n < 1073741824 ? (n/1048576).toFixed(1) + " MB" : (n/1073741824).toFixed(2) + " GB";
 const $ = (s) => document.querySelector(s);
@@ -337,21 +338,20 @@ async function send(transferId, entries, secret) {
 
     const missing = view.files.find((f) => f.id === entry.file_id).missing;
     const doneBefore = entry.chunks - missing.length;
-    let uploadHasher = null;
-    if (secret) {
-      // Only a complete fresh upload sees every ciphertext chunk in order.
-      // A resumed encrypted upload still gets a server-side digest for the
-      // download check, it just cannot be compared before it starts.
-      if (missing.length === entry.chunks) uploadHasher = new Sha256();
-    } else {
+    if (!secret) {
       hashes[entry.file_id] = await hashFile(item.file);
     }
     sent += doneBefore * entry.chunk_size;
     if (index === 0) sentAtStart = sent;
     item.label = Math.round((doneBefore / entry.chunks) * 100) + " %";
+    let finished = doneBefore;
 
-    for (const part of missing) {
-      await whilePaused();
+    // Plain uploads run in parallel; fresh encrypted uploads hash the exact
+    // ciphertext in order before finalisation.
+    const cipherHash = secret && doneBefore === 0 ? new Sha256() : null;
+    const controller = new AbortController();
+    const uploadOne = async (part) => {
+      await whilePaused(controller.signal);
       let blob;
       if (secret) {
         const plainSize = entry.chunk_size - OVERHEAD;
@@ -362,16 +362,28 @@ async function send(transferId, entries, secret) {
         const start = part * entry.chunk_size;
         blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
       }
-      if (uploadHasher) uploadHasher.update(new Uint8Array(await blob.arrayBuffer()));
-      await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item);
+      if (cipherHash) cipherHash.update(new Uint8Array(await blob.arrayBuffer()));
+      await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item, controller.signal);
       sent += blob.size;
+      finished += 1;
       $("#bar").style.width = Math.min(100, Math.round((sent / total) * 100)) + "%";
-      item.label = Math.round(((part + 1) / entry.chunks) * 100) + " %";
+      item.label = Math.round((finished / entry.chunks) * 100) + " %";
       showSpeed(sent - sentAtStart, total - sent);
       render();
-    }
+    };
+    const workers = cipherHash ? 1 : Math.min(PARALLEL_UPLOADS, Math.max(1, missing.length));
+    let next = 0, failure = null;
+    await Promise.all(Array.from({ length: workers }, async () => {
+      try {
+        while (!failure && next < missing.length) await uploadOne(missing[next++]);
+      } catch (error) {
+        failure ??= error;
+        controller.abort(failure);
+      }
+    }));
+    if (failure) throw failure;
+    if (cipherHash) hashes[entry.file_id] = cipherHash.hex();
 
-    if (uploadHasher) hashes[entry.file_id] = uploadHasher.hex();
     item.busy = false;
     item.label = tpl("label_done");
     render();
@@ -501,8 +513,8 @@ async function post(path, body) {
   if (!response.ok) throw new Error(await describe(response));
   return response.json();
 }
-async function put(path, blob) {
-  const response = await fetch(path, { method: "PUT", body: blob });
+async function put(path, blob, signal) {
+  const response = await fetch(path, { method: "PUT", body: blob, signal });
   if (!response.ok) {
     const error = new Error(await describe(response));
     error.status = response.status;
@@ -516,21 +528,26 @@ async function put(path, blob) {
 // Netz wird gewartet, bis der Browser wieder online ist. Eine Absage des
 // Servers (4xx) ist endgueltig, sie wird nicht wiederholt.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const waitOnline = () => navigator.onLine === false
-  ? new Promise((resolve) => window.addEventListener("online", resolve, { once: true }))
-  : Promise.resolve();
+const waitOnline = async (signal) => {
+  while (navigator.onLine === false) {
+    signal.throwIfAborted();
+    await sleep(200);
+  }
+  signal.throwIfAborted();
+};
 const retryable = (error) => error.status === undefined || error.status === 429 || error.status >= 500;
 
-async function putWithRetry(path, blob, item) {
+async function putWithRetry(path, blob, item, signal) {
   for (let attempt = 0; ; attempt++) {
-    await waitOnline();
+    await waitOnline(signal);
     try {
-      await put(path, blob);
+      await put(path, blob, signal);
       return;
     } catch (error) {
-      if (!retryable(error) || attempt >= 8) throw error;
+      if (signal.aborted || !retryable(error) || attempt >= 8) throw error;
       const wait = Math.max(error.retryAfter || 0, Math.min(30, 2 ** attempt));
       for (let left = wait; left > 0; left--) {
+        signal.throwIfAborted();
         item.label = tpl("retry_text").replace("{n}", String(left));
         render();
         await sleep(1000);
@@ -542,7 +559,13 @@ async function putWithRetry(path, blob, item) {
 // Pause: der laufende Chunk wird zu Ende geschickt, danach wartet der Upload.
 let paused = false;
 let startedAt = 0;
-async function whilePaused() { while (paused) await sleep(200); }
+async function whilePaused(signal) {
+  while (paused) {
+    signal.throwIfAborted();
+    await sleep(200);
+  }
+  signal.throwIfAborted();
+}
 $("#pause").addEventListener("click", () => {
   paused = !paused;
   $("#pause").textContent = tpl(paused ? "continue_label" : "pause_label");
@@ -626,7 +649,6 @@ pub struct Copy {
     pub err_account: &'static str,
     pub err_too_many: &'static str,
     pub provider_title: &'static str,
-    pub provider_text: &'static str,
     pub label_email: &'static str,
     pub label_password: &'static str,
     pub sign_in: &'static str,
@@ -700,7 +722,6 @@ pub fn copy_for(lang: &str) -> Copy {
             err_account: "The account could not be created.",
             err_too_many: "Too many attempts. Please try again in {n} minutes.",
             provider_title: "Identity provider not ready",
-            provider_text: "Signing in through SAML or OIDC is not finished yet. Please sign in with an address and a password, or ask the operator of this instance.",
             label_email: "Email",
             label_password: "Password",
             sign_in: "Sign in",
@@ -772,7 +793,6 @@ pub fn copy_for(lang: &str) -> Copy {
             err_account: "Das Konto konnte nicht angelegt werden.",
             err_too_many: "Zu viele Versuche. Bitte in {n} Minuten erneut.",
             provider_title: "Anmeldedienst noch nicht fertig",
-            provider_text: "Die Anmeldung über SAML oder OIDC ist noch nicht fertig. Bitte melden Sie sich mit Adresse und Passwort an, oder fragen Sie den Betreiber dieser Instanz.",
             label_email: "E-Mail",
             label_password: "Passwort",
             sign_in: "Anmelden",
@@ -959,7 +979,17 @@ fn e2ee_allowed() -> bool {
         std::env::var("SENDWERK_ALLOW_UNSCANNED_ENCRYPTED").as_deref(),
         Ok("1" | "true" | "yes")
     );
-    !scanner || allow
+    match std::env::var("SENDWERK_PROFILE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "scan-first" | "scan" => false,
+        "e2ee-first" | "e2ee" => true,
+        "standard" => !scanner || allow,
+        _ => !scanner || allow,
+    }
 }
 
 fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool) -> String {
@@ -1238,41 +1268,52 @@ const DECRYPT_JS: &str = r##"
     const expected = button.dataset.sha256 || "";
     const hasher = expected ? new Sha256() : null;
     button.disabled = true; status.className = "hint"; status.textContent = "";
+    let sink = null, parts = [];
     try {
-      const response = await fetch(button.dataset.href);
-      if (!response.ok) throw new Error(String(response.status));
-      const reader = response.body.getReader();
-
-      // Ab 1 GiB wird, wenn der Browser es kann, direkt in die Datei geschrieben,
-      // sonst wuerde der ganze Klartext im Speicher liegen.
-      let sink = null, parts = [];
       if (total > 1024 ** 3 && window.showSaveFilePicker) {
         const handle = await window.showSaveFilePicker({ suggestedName: name });
         sink = await handle.createWritable();
       }
-
-      let buffer = new Uint8Array(CIPHER_CHUNK), filled = 0, index = 0;
-      const flush = async () => {
-        const plain = await open(buffer.slice(0, filled), "chunk|" + transferId + "|" + fileId + "|" + index + "|" + count);
-        index++; filled = 0;
-        if (sink) await sink.write(plain); else parts.push(plain);
-      };
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (hasher) hasher.update(value);
-        let offset = 0;
-        while (offset < value.length) {
-          const take = Math.min(CIPHER_CHUNK - filled, value.length - offset);
-          buffer.set(value.subarray(offset, offset + take), filled);
-          filled += take; offset += take;
-          if (filled === CIPHER_CHUNK) await flush();
+      let pos = 0, index = 0, filled = 0, token = "new", attempt = 0;
+      let cipher = new Uint8Array(Math.min(CIPHER_CHUNK, total));
+      while (pos < total) {
+        const headers = { "x-sendwerk-resume": token };
+        if (pos > 0) headers.Range = "bytes=" + pos + "-";
+        const response = await fetch(button.dataset.href, { headers, cache: "no-store" });
+        if (pos === 0 ? response.status !== 200 :
+            response.status !== 206 || response.headers.get("content-range") !== "bytes " + pos + "-" + (total - 1) + "/" + total) {
+          throw new Error("invalid download response");
         }
+        if (Number(response.headers.get("content-length")) !== total - pos) throw new Error("length");
+        token = response.headers.get("x-sendwerk-resume");
+        const reader = response.body.getReader();
+        let interrupted = false;
+        for (;;) {
+          let result;
+          try { result = await reader.read(); } catch { interrupted = true; break; }
+          if (result.done) break;
+          const value = result.value;
+          if (pos + value.length > total) throw new Error("oversize");
+          let off = 0;
+          while (off < value.length) {
+            const take = Math.min(value.length - off, cipher.length - filled);
+            cipher.set(value.subarray(off, off + take), filled);
+            off += take; filled += take; pos += take;
+            if (filled === cipher.length) {
+              if (hasher) hasher.update(cipher);
+              const plain = await open(cipher, "chunk|" + transferId + "|" + fileId + "|" + index + "|" + count);
+              if (sink) await sink.write(plain); else parts.push(plain);
+              index++; filled = 0;
+              cipher = new Uint8Array(Math.min(CIPHER_CHUNK, total - pos));
+            }
+          }
+        }
+        if (!interrupted && pos === total) break;
+        if (!token || pos === 0 || ++attempt > 6) throw new Error("interrupted");
+        await new Promise((r) => setTimeout(r, Math.min(8000, 400 * 2 ** attempt)));
       }
-      if (filled > 0) await flush();
-      if (index !== count) throw new Error("incomplete");
+      if (pos !== total || index !== count || filled !== 0) throw new Error("short download");
       if (hasher && hasher.hex() !== expected) {
-        if (sink) await sink.abort();
         throw new Error("digest");
       }
 
@@ -1285,6 +1326,7 @@ const DECRYPT_JS: &str = r##"
         setTimeout(() => URL.revokeObjectURL(link.href), 60000);
       }
     } catch (error) {
+      if (sink) { try { await sink.abort(); } catch {} }
       fail(text("e2ee_failed"));
     } finally {
       button.disabled = false;
@@ -1884,6 +1926,26 @@ pub struct MyTransfer {
     pub downloads: u32,
     pub expires: String,
     pub link: String,
+    pub grants: Vec<MyGrant>,
+}
+
+/// One recipient link in the account list.
+pub struct MyGrant {
+    pub email: String,
+    pub link: String,
+    pub downloads: u32,
+    pub max_downloads: u32,
+    pub revoked: bool,
+}
+
+/// One API key in the account list (never the secret itself).
+pub struct MyKey {
+    pub id: String,
+    pub name: String,
+    pub scopes: String,
+    pub created: String,
+    pub last_used: String,
+    pub revoked: bool,
 }
 
 /// One guest voucher on the "my transfers" page.
@@ -1902,6 +1964,7 @@ pub fn my_page(
     copy: &Copy,
     rows: &[MyTransfer],
     vouchers: &[MyVoucher],
+    keys: &[MyKey],
     prefix: &str,
     flash: Option<&str>,
 ) -> String {
@@ -2000,6 +2063,48 @@ pub fn my_page(
                         "That transfer does not exist."
                     }
                 }
+                "recipient_revoked" => {
+                    if de {
+                        "Der Empfängerlink ist widerrufen."
+                    } else {
+                        "The recipient link is revoked."
+                    }
+                }
+                "recipient_limit" => {
+                    if de {
+                        "Das Downloadlimit des Empfängerlinks ist gespeichert."
+                    } else {
+                        "The download limit of the recipient link is saved."
+                    }
+                }
+                "recipient_unknown" => {
+                    if de {
+                        "Diesen Empfänger gibt es bei dem Transfer nicht."
+                    } else {
+                        "There is no such recipient on that transfer."
+                    }
+                }
+                "bad_key" => {
+                    if de {
+                        "Bitte einen Namen und mindestens einen Scope wählen."
+                    } else {
+                        "Please choose a name and at least one scope."
+                    }
+                }
+                "key_revoked" => {
+                    if de {
+                        "Der API-Schlüssel ist widerrufen."
+                    } else {
+                        "The API key is revoked."
+                    }
+                }
+                "key_denied" => {
+                    if de {
+                        "Diesen API-Schlüssel dürfen Sie nicht ändern."
+                    } else {
+                        "You cannot change that API key."
+                    }
+                }
                 other => other,
             };
             format!(r#"<p class="hint">{}</p>"#, escape(text))
@@ -2049,8 +2154,11 @@ pub fn my_page(
     <form method="post" action="{prefix}/my/{id}/extend" class="inline-form"><button class="ghost" type="submit">{extend}</button></form>
     <a class="button ghost" href="{prefix}/t/{id}/qr.svg" target="_blank" rel="noopener">{qr}</a>
     <form method="post" action="{prefix}/my/{id}/resend" class="inline-form"><button class="ghost" type="submit">{resend}</button></form>
+    <a class="button ghost" href="{prefix}/my/{id}/receipt.json" target="_blank" rel="noopener">{receipt}</a>
+    <a class="button ghost" href="{prefix}/my/{id}/audit.csv">{audit}</a>
     <form method="post" action="{prefix}/my/{id}/delete" data-confirm="{confirm}" class="inline-form"><button class="ghost danger" type="submit">{delete}</button></form>
   </div>
+  {grants}
 </li>"#,
                 state = escape(&row.state),
                 date = escape(&row.expires),
@@ -2080,6 +2188,9 @@ pub fn my_page(
                 },
                 id = row.id,
                 prefix = prefix,
+                receipt = if copy.lang == "de" { "Beleg" } else { "Receipt" },
+                audit = "Audit CSV",
+                grants = render_grants(copy, row, prefix),
             ));
         }
         format!(
@@ -2259,7 +2370,302 @@ document.querySelectorAll('.copy').forEach(function (button) {{
             "The link appears in the list below. Revoking blocks it immediately."
         },
     );
-    let body = format!("{body}{voucher_section}{note}");
+    let mut key_items = String::new();
+    for key in keys {
+        let status = if key.revoked {
+            if de { "widerrufen" } else { "revoked" }
+        } else {
+            if de { "aktiv" } else { "active" }
+        };
+        let revoke = if key.revoked {
+            String::new()
+        } else {
+            format!(
+                r##"<form method="post" action="{prefix}/apikeys/{id}/revoke" class="inline-form"><button class="ghost danger" type="submit">{revoke}</button></form>"##,
+                prefix = prefix,
+                id = escape(&key.id),
+                revoke = if de { "Widerrufen" } else { "Revoke" },
+            )
+        };
+        key_items.push_str(&format!(
+            r##"<li class="transfer">
+  <div class="tline"><strong>{name}</strong><span class="meta">{status}</span></div>
+  <div class="meta">{scopes}</div>
+  <div class="meta">{created} · {last}</div>
+  <div class="actions">{revoke}</div>
+</li>"##,
+            name = escape(&key.name),
+            status = status,
+            scopes = escape(&key.scopes),
+            created = escape(&key.created),
+            last = if key.last_used.is_empty() {
+                if de {
+                    "noch nicht verwendet".to_string()
+                } else {
+                    "not used yet".to_string()
+                }
+            } else if de {
+                format!("zuletzt {}", key.last_used)
+            } else {
+                format!("last used {}", key.last_used)
+            },
+        ));
+    }
+    let mut scope_boxes = String::new();
+    for scope in crate::apikeys::ALL_SCOPES {
+        let hint = match (scope, de) {
+            ("transfer:create", true) => "Transfer anlegen",
+            ("transfer:create", false) => "Create a transfer",
+            ("transfer:write", true) => "Dateien und Chunks hochladen, abschließen",
+            ("transfer:write", false) => "Upload files and chunks, complete",
+            ("transfer:read", true) => "Transfer, Empfänger und Beleg lesen",
+            ("transfer:read", false) => "Read transfer, recipients and receipt",
+            ("transfer:delete", true) => "Transfer löschen",
+            ("transfer:delete", false) => "Delete a transfer",
+            ("audit:read", true) => "Audit-Trail lesen und exportieren",
+            ("audit:read", false) => "Read and export the audit trail",
+            ("admin", true) => "Alles",
+            ("admin", false) => "Everything",
+            _ => scope,
+        };
+        let checked = if matches!(
+            scope,
+            "transfer:create" | "transfer:write" | "transfer:read"
+        ) {
+            " checked"
+        } else {
+            ""
+        };
+        scope_boxes.push_str(&format!(
+            r#"<label class="check-line"><input type="checkbox" name="scope" value="{scope}"{checked}> {hint}</label>"#,
+            scope = escape(scope),
+            checked = checked,
+            hint = escape(hint),
+        ));
+    }
+    let key_section = format!(
+        r##"<div class="card mt18" id="keys">
+<h2 class="panel-heading">{title}</h2>
+<p class="meta intro">{intro}</p>
+<ul class="transfers">{items}{empty}</ul>
+<form method="post" action="{prefix}/apikeys" class="form-stack">
+  <div><label class="field" for="key-name">{name_label}</label>
+    <input id="key-name" name="name" type="text" maxlength="80" placeholder="{name_ph}"></div>
+  <div class="opts mt0">
+    <div><label class="field" for="key-days">{days}</label><select id="key-days" name="days"><option value="90">90</option><option value="365" selected>365</option><option value="0">{never}</option></select></div>
+  </div>
+  <div class="opts mt0">{scopes}</div>
+  <button class="primary mt0" type="submit">{create}</button>
+</form>
+<p class="meta mb0">{hint}</p>
+</div>"##,
+        title = if de { "API-Schlüssel" } else { "API keys" },
+        intro = if de {
+            "Langlebige Schlüssel für Skripte, CLI und Mail-Clients. Sie werden einmal angezeigt und nur als Hash gespeichert."
+        } else {
+            "Long lived keys for scripts, the CLI and mail clients. They are shown once and stored as a hash only."
+        },
+        items = key_items,
+        empty = if key_items.is_empty() {
+            if de {
+                "<li class=\"transfer\"><p class=\"meta no-margin\">Noch keine API-Schlüssel.</p></li>"
+            } else {
+                "<li class=\"transfer\"><p class=\"meta no-margin\">No API keys yet.</p></li>"
+            }
+        } else {
+            ""
+        },
+        prefix = prefix,
+        name_label = if de { "Bezeichnung" } else { "Label" },
+        name_ph = if de {
+            "z. B. Nacht-Backup"
+        } else {
+            "e.g. nightly backup"
+        },
+        days = if de { "Gültig" } else { "Valid" },
+        never = if de { "unbegrenzt" } else { "no expiry" },
+        scopes = scope_boxes,
+        create = if de {
+            "API-Schlüssel anlegen"
+        } else {
+            "Create API key"
+        },
+        hint = if de {
+            "Der Schlüssel wird als Authorization: Bearer <schlüssel> gesendet."
+        } else {
+            "Send the key as Authorization: Bearer <key>."
+        },
+    );
+    let body = format!("{body}{voucher_section}{key_section}{note}");
+    shell(copy, &body, "")
+}
+
+fn render_grants(copy: &Copy, row: &MyTransfer, prefix: &str) -> String {
+    if row.grants.is_empty() {
+        return String::new();
+    }
+    let de = copy.lang != "en";
+    let mut items = String::new();
+    for grant in &row.grants {
+        let status = if grant.revoked {
+            if de { "widerrufen" } else { "revoked" }.to_string()
+        } else if grant.max_downloads == 0 {
+            if de {
+                "Limit: wie Transfer"
+            } else {
+                "limit: as transfer"
+            }
+            .to_string()
+        } else {
+            format!("{} / {}", grant.downloads, grant.max_downloads)
+        };
+        let actions = if grant.revoked {
+            String::new()
+        } else {
+            format!(
+                r##"<button class="ghost copy" type="button" data-link="{link}">{copy}</button>
+    <form method="post" action="{prefix}/my/{id}/recipients/{email}/limit" class="inline-form"><input name="max_downloads" type="number" min="0" max="10000" value="{max}" class="quota-input" title="{limit_hint}"><button class="ghost" type="submit">{set}</button></form>
+    <form method="post" action="{prefix}/my/{id}/recipients/{email}/revoke" class="inline-form"><button class="ghost danger" type="submit">{revoke}</button></form>"##,
+                link = escape(&grant.link),
+                copy = if de { "Link kopieren" } else { "Copy link" },
+                prefix = prefix,
+                id = escape(&row.id),
+                email = escape(&grant.email),
+                max = grant.max_downloads,
+                limit_hint = if de {
+                    "0 = Limit des Transfers"
+                } else {
+                    "0 = transfer limit"
+                },
+                set = if de { "Limit setzen" } else { "Set limit" },
+                revoke = if de { "Widerrufen" } else { "Revoke" },
+            )
+        };
+        items.push_str(&format!(
+            r##"<li class="recipient"><strong>{email}</strong> <span class="meta">{status}</span><div class="actions">{actions}</div></li>"##,
+            email = escape(&grant.email),
+            status = status,
+            actions = actions,
+        ));
+    }
+    format!(
+        r##"<ul class="recipients"><li class="meta">{label}</li>{items}</ul>"##,
+        label = if de {
+            "Empfängerlinks (eigener Token, einzeln widerrufbar)"
+        } else {
+            "Recipient links (own token, revocable separately)"
+        },
+        items = items,
+    )
+}
+
+/// Page shown once after an API key is created: the secret is never stored or
+/// shown again.
+pub fn api_key_created_page(
+    copy: &Copy,
+    prefix: &str,
+    secret: &str,
+    name: &str,
+    scopes: &[String],
+) -> String {
+    let de = copy.lang != "en";
+    let body = format!(
+        r##"<h1>{title}</h1>
+<p class="lead">{lead}</p>
+<div class="card">
+<p class="meta">{name}</p>
+<p><code style="display:block;overflow-wrap:anywhere;padding:12px;background:#f4f6f9;border-radius:8px">{secret}</code></p>
+<p class="meta">{scopes}</p>
+<p class="hint">{warn}</p>
+<p class="mt16"><a class="button" href="{prefix}/my#keys">{back}</a></p>
+</div>"##,
+        title = if de {
+            "API-Schlüssel angelegt"
+        } else {
+            "API key created"
+        },
+        lead = if de {
+            "Kopieren Sie den Schlüssel jetzt: er wird nur dieses eine Mal angezeigt und ist nur als Hash gespeichert."
+        } else {
+            "Copy the key now: it is shown only this once and stored as a hash."
+        },
+        name = escape(name),
+        secret = escape(secret),
+        scopes = escape(&scopes.join(", ")),
+        warn = if de {
+            "Weitergeben wie ein Passwort; bei Verdacht unter „Meine Transfers“ widerrufen."
+        } else {
+            "Handle it like a password; revoke it on the My transfers page if it leaks."
+        },
+        prefix = prefix,
+        back = if de {
+            "Zurück zu Meine Transfers"
+        } else {
+            "Back to My transfers"
+        },
+    );
+    shell(copy, &body, "")
+}
+
+/// Public verification page for a handover receipt.
+pub fn receipt_page(
+    copy: &Copy,
+    prefix: &str,
+    id: &str,
+    valid: bool,
+    key_id: &str,
+    receipt_pretty: &str,
+    note: &str,
+) -> String {
+    let de = copy.lang != "en";
+    let verdict = if valid {
+        if de {
+            "Signatur gültig"
+        } else {
+            "Signature valid"
+        }
+    } else if de {
+        "Signatur ungültig"
+    } else {
+        "Signature invalid"
+    };
+    let note = if note.is_empty() {
+        String::new()
+    } else {
+        format!(r##"<p class="hint">{}</p>"##, escape(note))
+    };
+    let body = format!(
+        r##"<h1>{title}</h1>
+<p class="lead">{lead}</p>
+<div class="card">
+<p><strong>{verdict}</strong> · key {key_id}</p>
+{note}
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px">{receipt}</pre>
+<p class="meta">{hint}</p>
+<p class="mt16"><a class="button ghost" href="{prefix}/t/{id}/receipt.json">receipt.json</a> <a class="button ghost" href="{prefix}/verify/{id}">verify</a></p>
+</div>"##,
+        title = if de {
+            "Übergabebeleg"
+        } else {
+            "Handover receipt"
+        },
+        lead = if de {
+            "Ed25519-signiertes JSON mit Transfer-ID, Dateinamen, SHA-256, Größe, Zeitpunkt, Empfängern und Scan-Ergebnis."
+        } else {
+            "Ed25519-signed JSON with transfer id, file names, SHA-256, size, time, recipients and scan result."
+        },
+        verdict = verdict,
+        key_id = escape(key_id),
+        note = note,
+        receipt = escape(receipt_pretty),
+        hint = if de {
+            "Offline prüfbar mit dem unabhängig bezogenen öffentlichen Schlüssel des Betreibers (sendwerk-cli verify-receipt --public-key HEX)."
+        } else {
+            "Verify offline using the operator’s independently trusted public key (sendwerk-cli verify-receipt --public-key HEX)."
+        },
+        prefix = prefix,
+        id = escape(id),
+    );
     shell(copy, &body, "")
 }
 
