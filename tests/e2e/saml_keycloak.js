@@ -60,7 +60,14 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal((await acs).status(), 303);
   await page.waitForURL(sp + "/my**");
   assert((await context.cookies(sp)).some(cookie => cookie.name === "sendwerk_session" && cookie.secure && cookie.httpOnly));
-  assert((await page.locator("body").innerText()).includes("alice@example.test"));
+  // /my does not render the account email. Assert a protected REST endpoint
+  // works with the actual browser session and is denied without it.
+  const signedIn = await page.request.get(sp + "/rest/transfers");
+  assert.equal(signedIn.status(), 200);
+  const anonymous = await browser.newContext({ ignoreHTTPSErrors: true });
+  const denied = await anonymous.request.get(sp + "/rest/transfers", { maxRedirects: 0 });
+  assert.equal(denied.status(), 401);
+  await anonymous.close();
   console.log("Independent Keycloak SAML login and cross-site browser POST passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
