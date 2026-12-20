@@ -1,6 +1,8 @@
 //! End to end SAML 2.0 SSO test: a real signed response from a test IdP built
 //! with the same library, posted to Sendwerk's ACS endpoint.
 
+#![cfg(feature = "saml")]
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use saml_rs::{
@@ -157,10 +159,10 @@ async fn a_signed_saml_response_signs_the_user_in() {
         .filter_map(|value| value.to_str().ok())
         .find(|value| value.starts_with("sendwerk_saml="))
         .expect("saml cookie")
-        .split(';')
-        .next()
-        .expect("pair")
         .to_string();
+    assert!(cookie.contains("SameSite=None"));
+    assert!(cookie.contains("; Secure"));
+    let cookie = cookie.split(';').next().expect("pair").to_string();
     let query = location
         .split_once('?')
         .map(|(_, query)| query.to_string())

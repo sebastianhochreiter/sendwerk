@@ -3,7 +3,7 @@
 ## Unreleased
 
 Verifiable handover: receipts, audit export, recipient links, API keys, SAML,
-profiles, CLI and clients.
+profiles and CLI.
 
 ### Added
 
@@ -24,7 +24,7 @@ profiles, CLI and clients.
   in `/status`.
 - `sendwerk-cli`: upload with bounded parallel workers and resume, download with
   Range resume and SHA-256 check, JSON output, offline receipt verification.
-- Thunderbird FileLink add-on, Outlook add-in, benchmark harness.
+- Benchmark harness.
 - Browser uploads use three parallel workers; encrypted downloads fetch chunks
   with Range and retry from the last received byte.
 

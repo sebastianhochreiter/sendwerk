@@ -49,6 +49,9 @@ fn hash_key(token: &str) -> String {
 pub fn active_key(db: &Store, headers: &axum::http::HeaderMap) -> Option<ApiKey> {
     let token = bearer(headers)?;
     let mut key = db.api_key_by_hash(&hash_key(&token)).ok().flatten()?;
+    if db.user_by_id(&key.owner).ok().flatten()?.disabled {
+        return None;
+    }
     let now = OffsetDateTime::now_utc().unix_timestamp();
     if !key.active_at(now) {
         return None;
@@ -93,7 +96,7 @@ pub fn create_key(
         created_at: now,
         expires_at: days
             .filter(|days| *days > 0)
-            .map(|days| now + days * 86_400),
+            .map(|days| now.saturating_add(days.min(3650) * 86_400)),
         revoked_at: None,
         last_used_at: None,
     };
@@ -117,7 +120,11 @@ impl FromRequestParts<AppState> for ApiScopes {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         Ok(ApiScopes(
-            active_key(&state.db, &parts.headers).map(|key| key.scopes),
+            bearer(&parts.headers).map(|_| {
+                active_key(&state.db, &parts.headers)
+                    .map(|key| key.scopes)
+                    .unwrap_or_default()
+            }),
         ))
     }
 }
@@ -141,6 +148,49 @@ pub fn require(scopes: &ApiScopes, wanted: &str, signed_in: bool) -> Result<(), 
     } else {
         Err(ApiError::Forbidden)
     }
+}
+
+/// Bearer credentials may access only scoped API routes and owned transfers.
+pub(crate) async fn guard(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+
+    if bearer(request.headers()).is_none() {
+        return next.run(request).await;
+    }
+    let Some(key) = active_key(&state.db, request.headers()) else {
+        return ApiError::Unauthorized.into_response();
+    };
+    let path = request.uri().path();
+    if path == "/rest/transfer" || path == "/rest/transfers" {
+        return next.run(request).await;
+    }
+    let id = path
+        .strip_prefix("/rest/transfer/")
+        .or_else(|| path.strip_prefix("/download/"))
+        .and_then(|tail| tail.split('/').next())
+        .and_then(|raw| raw.parse::<sendwerk_core::TransferId>().ok());
+    let Some(id) = id else {
+        return ApiError::Forbidden.into_response();
+    };
+    let Ok(Some(transfer)) = state.transfers.get(id) else {
+        return ApiError::TransferNotFound.into_response();
+    };
+    if transfer.owner() != Some(key.owner.as_str()) {
+        return ApiError::Forbidden.into_response();
+    }
+    if path.starts_with("/download/")
+        && !key
+            .scopes
+            .iter()
+            .any(|scope| scope == SCOPE_READ || scope == SCOPE_ADMIN)
+    {
+        return ApiError::Forbidden.into_response();
+    }
+    next.run(request).await
 }
 
 #[cfg(test)]

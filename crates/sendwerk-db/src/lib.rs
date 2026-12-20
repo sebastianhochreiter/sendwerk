@@ -1760,15 +1760,33 @@ impl Store {
         if key.last_used_at.is_some_and(|last| now - last < 300) {
             return;
         }
-        key.last_used_at = Some(now);
-        let Ok(raw) = serde_json::to_string(key) else {
-            return;
-        };
         let Ok(write) = self.database.begin_write() else {
             return;
         };
-        if let Ok(mut table) = write.open_table(API_KEYS) {
-            let _ = table.insert(key.key_hash.as_str(), raw.as_str());
+        {
+            let Ok(mut table) = write.open_table(API_KEYS) else {
+                return;
+            };
+            let current = {
+                let Ok(Some(value)) = table.get(key.key_hash.as_str()) else {
+                    return;
+                };
+                serde_json::from_str::<ApiKey>(value.value())
+            };
+            let Ok(mut current) = current else {
+                return;
+            };
+            if !current.active_at(now) {
+                return;
+            }
+            current.last_used_at = Some(now);
+            let Ok(raw) = serde_json::to_string(&current) else {
+                return;
+            };
+            if table.insert(key.key_hash.as_str(), raw.as_str()).is_err() {
+                return;
+            }
+            *key = current;
         }
         let _ = write.commit();
     }

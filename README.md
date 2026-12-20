@@ -199,7 +199,7 @@ Single sign on:
 - `/abuse` with `SENDWERK_ABUSE_EMAIL`, and `install.sh --check-mail` which reads
   the zone of your sending domain and names what is missing.
 
-Verifiable handover and clients:
+Verifiable handover and CLI:
 
 - **Signed handover receipt (Ed25519).** On completion the instance signs a JSON
   receipt with transfer id, every file with size and SHA-256, sender, recipients,
@@ -220,13 +220,15 @@ Verifiable handover and clients:
 - **SAML 2.0 SSO** as a Service Provider (`SENDWERK_SAML_IDP_METADATA`, SP
   metadata under `/auth/saml/metadata`, ACS `/auth/saml/acs`). LDAP/AD is covered
   through an OIDC broker (for example Keycloak), not by a native LDAP client.
+  The standard server includes SAML. For a smaller source build use
+  `cargo build --release --locked -p sendwerk-api --no-default-features`.
+  SAML requires HTTPS and does not auto-link existing accounts by email.
 - **Operating profiles** `scan-first`, `e2ee-first`, `standard` via
   `SENDWERK_PROFILE` (also reported by `/status`), so the scan/encryption trade
   is a named decision instead of env side effects.
-- **CLI and mail clients.** `sendwerk-cli` (upload with `--parallel`, resume via
+- **CLI.** `sendwerk-cli` (upload with `--parallel`, resume via
   `--resume`, download with Range resume and SHA-256 check, JSON output,
-  `verify-receipt`), a Thunderbird FileLink add-on under `clients/thunderbird/`,
-  an Outlook add-in under `clients/outlook/`.
+  `verify-receipt`).
 - **Parallel upload and resumable encrypted download.** The browser uploads with
   three bounded workers; encrypted downloads fetch chunks with Range and retry
   from the last received byte. A benchmark harness lives under

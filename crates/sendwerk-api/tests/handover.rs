@@ -462,6 +462,19 @@ async fn api_keys_carry_scopes_and_stop_working_after_revocation() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    // A read-only key cannot mint another credential through a browser route.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/apikeys")
+                .header("authorization", format!("Bearer {read_secret}"))
+                .body(Body::from("name=escalated&scope=admin"))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
     // Revoke the first key through the account page and prove it stops working.
     let (_, my, _) = send_text(&app, get("/my", Some(&owner))).await;
     let mut ids: Vec<String> = Vec::new();

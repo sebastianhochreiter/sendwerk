@@ -43,6 +43,10 @@ mod news;
 mod oidc;
 mod receipt;
 mod requests;
+#[cfg(feature = "saml")]
+mod saml;
+#[cfg(not(feature = "saml"))]
+#[path = "saml_disabled.rs"]
 mod saml;
 mod scan;
 mod sweep;
@@ -2271,6 +2275,10 @@ pub fn router(state: AppState) -> Router {
         // plus a megabyte of slack for the small forms.
         .layer(DefaultBodyLimit::max(
             state.chunk_size.saturating_add(1024 * 1024) as usize,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            apikeys::guard,
         ))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)

@@ -8,7 +8,7 @@
 //! Configuration:
 //! - `SENDWERK_SAML_IDP_METADATA`: path to the IdP metadata XML (or the XML itself)
 //! - `SENDWERK_SAML_IDP_ENTITY_ID`: optional, otherwise read from the metadata
-//! - `SENDWERK_OIDC_ALLOWED_DOMAINS` / `SENDWERK_OIDC_ADMIN_DOMAINS` also apply
+//! - `SENDWERK_SAML_ALLOWED_DOMAINS` / `SENDWERK_SAML_ADMIN_DOMAINS`
 
 use super::*;
 use axum::extract::State;
@@ -22,11 +22,13 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub const COOKIE: &str = "sendwerk_saml";
+const MAX_PENDING: usize = 1024;
 
 pub struct SamlState {
     sp: ServiceProvider,
     idp: IdpDescriptor,
     entity_id: String,
+    issuer: String,
     allowed_domains: Vec<String>,
     admin_domains: Vec<String>,
     pending: Mutex<HashMap<String, (PendingAuthnRequestSnapshot, i64)>>,
@@ -81,10 +83,19 @@ impl SamlState {
             .or_else(|| entity_id_from_metadata(&xml))
             .unwrap_or_default();
         let base = base_url.trim_end_matches('/');
+        if !base.starts_with("https://") {
+            tracing::warn!("SAML requires an HTTPS public base URL");
+            return None;
+        }
         let entity_id =
             env("SENDWERK_SAML_ENTITY_ID").unwrap_or_else(|| format!("{base}/auth/saml/metadata"));
         let acs_url =
             env("SENDWERK_SAML_ACS_URL").unwrap_or_else(|| format!("{base}/auth/saml/acs"));
+
+        if !acs_url.starts_with("https://") {
+            tracing::warn!("SAML ACS must use HTTPS");
+            return None;
+        }
 
         let sp = match ServiceProvider::builder(entity_id.clone())
             .acs_post(acs_url.clone())
@@ -117,6 +128,7 @@ impl SamlState {
             sp,
             idp,
             entity_id,
+            issuer: format!("saml:{idp_entity}"),
             allowed_domains: list("SENDWERK_SAML_ALLOWED_DOMAINS"),
             admin_domains: list("SENDWERK_SAML_ADMIN_DOMAINS"),
             pending: Mutex::new(HashMap::new()),
@@ -179,19 +191,18 @@ impl SamlState {
         let subject = session
             .name_id()
             .map(|name| name.value().to_string())
-            .unwrap_or_else(|| email.clone());
-        let issuer = self.entity_id.clone();
+            .ok_or("the identity provider sent no stable NameID")?;
+        let issuer = self.issuer.clone();
         let existing = state.db.user_by_email(&email).map_err(|e| e.to_string())?;
         let mut user = match existing {
-            Some(mut user) => {
+            Some(user) => {
                 if user.disabled {
                     return Err("this account is disabled".into());
                 }
                 let known = user.issuer.as_deref() == Some(issuer.as_str())
                     && user.subject.as_deref() == Some(subject.as_str());
-                if !known && user.password_hash.is_some() {
-                    user.password_hash = None;
-                    let _ = state.db.delete_sessions_for(&user.id);
+                if !known {
+                    return Err("existing account is not linked to this SAML identity".into());
                 }
                 user
             }
@@ -203,9 +214,7 @@ impl SamlState {
         };
         user.issuer = Some(issuer);
         user.subject = Some(subject);
-        if admin && !user.admin {
-            user.admin = true;
-        }
+        user.admin = admin;
         state.db.upsert_user(&user).map_err(|e| e.to_string())?;
         Ok(user)
     }
@@ -226,7 +235,7 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
 
 fn saml_cookie(headers: &HeaderMap, nonce: &str) -> String {
     let _ = headers;
-    format!("{COOKIE}={nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600")
+    format!("{COOKIE}={nonce}; Path=/; HttpOnly; SameSite=None; Secure; Max-Age=600")
 }
 
 fn nonce_from(headers: &HeaderMap) -> Option<String> {
@@ -264,7 +273,13 @@ pub(crate) async fn start(State(state): State<AppState>, headers: HeaderMap) -> 
         }
     };
     let nonce = auth::new_token();
-    if let Ok(mut map) = saml.pending.lock() {
+    {
+        let Ok(mut map) = saml.pending.lock() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        if map.len() >= MAX_PENDING {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
         map.insert(nonce.clone(), (snapshot, now + 600));
     }
     let mut response = Redirect::to(&redirect).into_response();
@@ -380,7 +395,7 @@ pub(crate) async fn acs(
                 let mut response = Redirect::to(&crate::prefixed(&headers, "/my")).into_response();
                 for value in [
                     auth::session_cookie(&token, auth::is_https(&headers)),
-                    format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
+                    format!("{COOKIE}=; Path=/; HttpOnly; SameSite=None; Secure; Max-Age=0"),
                 ] {
                     if let Ok(parsed) = value.parse() {
                         response.headers_mut().append(header::SET_COOKIE, parsed);
