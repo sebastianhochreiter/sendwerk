@@ -23,7 +23,7 @@ case "$1 $2 ${3:-}" in
   'auth setup-git '|'pr list -R') ;;
   'pr create -R') echo https://github.com/example/example/pull/42 ;;
   'api '*'/releases/latest --jq') echo "$STABLE_TAG" ;;
-  'api '*'/actions/runs?*event=pull_request_target'*) printf '%s\n' "${VERDICT:-completed success}" ;;
+  'api '*'event=pull_request_target'*) printf '%s\n' "${VERDICT:-completed success}" ;;
   'api '*'/actions/runs?'*)
     jq -n --arg status "$RESULT" '["checks","quality","codeql"] | map({status:"completed",path:(".github/workflows/"+. + ".yml"),conclusion:$status})' ;;
   'api '*'/branches/main --jq') git rev-parse main ;;
