@@ -43,7 +43,10 @@ such as fuzz or security.yml universally; otherwise unaffected PRs can hang.
 Use GitHub's code-scanning merge protection where available to gate high or
 critical findings after initial triage, not merely completion of analysis.
 The `CodeRabbit verdict` check (workflow `coderabbit-gate.yml`) is required:
-for every non-draft PR it requests `@coderabbitai review` once per head commit,
+for every non-draft PR it requests `@coderabbitai review` once per head commit
+using the repository secret `CODERABBIT_TRIGGER_TOKEN` (a human account's
+fine-grained token with Issues and Pull requests write; CodeRabbit ignores bot
+comments),
 waits up to 25 minutes for a review of that exact commit, passes on a clean
 review or only minor/nitpick findings and fails for major/critical, unclassified
 findings or a missing review. It is a finding gate, not an AI approval; do not
