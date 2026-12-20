@@ -21,6 +21,8 @@ jobs:
       - run: |
           bash scripts/ci/install-tools.sh actionlint "$RUNNER_TEMP/ci-tools"
           "$RUNNER_TEMP/ci-tools/actionlint" -color
+      - name: test the CodeRabbit verdict parser
+        run: node --test scripts/ci/test_coderabbit_gate.mjs
 
   gitleaks:
     runs-on: ubuntu-latest
