@@ -1,0 +1,37 @@
+name: coderabbit-gate
+# Every pull request waits for CodeRabbit's review of its current head commit.
+# The check passes for a clean review or only minor/nitpick findings and fails
+# for major/critical/unknown findings or when no review arrives in time.
+# pull_request_target is used only to get a write token for the comment; no PR
+# code is checked out or executed (the script comes from the base commit).
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: coderabbit-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verdict:
+    name: CodeRabbit verdict
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: request review and wait for the verdict
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/coderabbit_gate.mjs "$REPO" "$PR_NUMBER" "$HEAD_SHA" 1500
