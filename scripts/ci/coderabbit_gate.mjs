@@ -84,14 +84,22 @@ async function main() {
     console.error("usage: coderabbit_gate.mjs <owner/repo> <pr> <head-sha> [timeout-seconds]");
     process.exit(2);
   }
-  const timeoutSeconds = Number(timeoutArg || 1500);
+  const timeoutSeconds = Number(timeoutArg || 5400);
   const base = `https://api.github.com/repos/${repo}`;
+  const pull = await api(`${base}/pulls/${pr}`);
+  // CodeRabbit refuses to review bot-authored pull requests (Dependabot and
+  // similar) and answers the trigger with "Review skipped." even when a human
+  // posts it. For those PRs an explicit skip counts as an answered review; the
+  // normal CI checks still gate the change.
+  const authorIsBot = String(pull.user?.login || "").endsWith("[bot]");
 
   // Ask for a review once per head commit. A marker prevents duplicate comments
   // when the workflow is re-run.
   const marker = `<!-- sendwerk-coderabbit-gate:${headSha} -->`;
   const issueComments = await all(`${base}/issues/${pr}/comments`);
-  if (!issueComments.some((comment) => String(comment.body || "").includes(marker))) {
+  const existing = issueComments.find((comment) => String(comment.body || "").includes(marker));
+  let requestAt = existing ? existing.created_at : null;
+  if (!existing) {
     // CodeRabbit ignores trigger comments written by bot accounts, so the
     // comment must be posted as a human account (CODERABBIT_TRIGGER_TOKEN).
     const trigger = process.env.CODERABBIT_TRIGGER_TOKEN;
@@ -99,11 +107,12 @@ async function main() {
       console.error("CODERABBIT_TRIGGER_TOKEN is not set; CodeRabbit ignores bot comments.");
       process.exit(1);
     }
-    await api(`${base}/issues/${pr}/comments`, {
+    const created = await api(`${base}/issues/${pr}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${trigger}` },
       body: JSON.stringify({ body: `@coderabbitai review\n\n${marker}` }),
     });
+    requestAt = created.created_at;
     console.log(`requested CodeRabbit review for ${headSha}`);
   } else {
     console.log(`CodeRabbit review already requested for ${headSha}`);
@@ -117,10 +126,22 @@ async function main() {
     const completed = reviews.some(
       (review) => review.user?.login === BOT && review.commit_id === headSha,
     );
+    const current = await all(`${base}/issues/${pr}/comments`);
+    if (!completed && authorIsBot && requestAt) {
+      const skipped = current.some(
+        (comment) =>
+          comment.user?.login === BOT &&
+          String(comment.body || "").includes("Review skipped.") &&
+          Date.parse(comment.created_at) >= Date.parse(requestAt),
+      );
+      if (skipped) {
+        console.log(`CodeRabbit explicitly skipped bot-authored PR #${pr}; CI checks still gate it.`);
+        process.exit(0);
+      }
+    }
     let summary = null;
     if (completed) {
       const comments = await all(`${base}/pulls/${pr}/comments`);
-      const current = await all(`${base}/issues/${pr}/comments`);
       summary =
         (current.find(
           (comment) =>
