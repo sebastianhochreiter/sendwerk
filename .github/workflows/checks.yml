@@ -472,7 +472,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for asset in sendwerk-{x86_64,aarch64}-unknown-linux-musl; do
+          for asset in sendwerk-{x86_64,aarch64}-unknown-linux-musl sendwerk-minimal-{x86_64,aarch64}-unknown-linux-musl; do
             sha256sum -c "$asset.sha256"
             cosign sign-blob --yes --bundle "$asset.sigstore.json" "$asset"
           done

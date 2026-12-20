@@ -917,7 +917,16 @@ impl Store {
             let _ = write.open_table(NEWS)?;
             let _ = write.open_table(VOUCHERS)?;
             let _ = write.open_table(VOUCHER_TOKENS)?;
-            let _ = write.open_table(AUDIT)?;
+            let table = write.open_table(AUDIT)?;
+            let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
+            if index.len()? != table.len()? {
+                index.retain(|_, _| false)?;
+                for row in table.iter()? {
+                    let (stamp, value) = row?;
+                    let entry: AuditEntry = serde_json::from_str(value.value())?;
+                    index.insert((entry.transfer_id.as_str(), stamp.value()), ())?;
+                }
+            }
             let _ = write.open_table(API_KEYS)?;
             let _ = write.open_table(META)?;
         }
@@ -1572,6 +1581,7 @@ mod voucher_tests {
 // --- per-transfer audit trail -------------------------------------------------
 
 const AUDIT: TableDefinition<u64, &str> = TableDefinition::new("audit");
+const AUDIT_BY_TRANSFER: TableDefinition<(&str, u64), ()> = TableDefinition::new("audit_by_transfer");
 /// The detailed per-transfer trail. Kept far longer than the admin event log
 /// because a handover proof may be asked for months later.
 const MAX_AUDIT: u64 = 200_000;
@@ -1605,9 +1615,14 @@ impl Store {
             while table.get(stamp)?.is_some() {
                 stamp = stamp.wrapping_add(1);
             }
+            let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
             table.insert(stamp, raw.as_str())?;
+            index.insert((entry.transfer_id.as_str(), stamp), ())?;
             while table.len()? > MAX_AUDIT {
-                table.pop_first()?;
+                if let Some((stamp, value)) = table.pop_first()? {
+                    let removed: AuditEntry = serde_json::from_str(value.value())?;
+                    index.remove((removed.transfer_id.as_str(), stamp.value()))?;
+                }
             }
         }
         write.commit()?;
@@ -1619,11 +1634,11 @@ impl Store {
         let read = self.database.begin_read()?;
         let table = read.open_table(AUDIT)?;
         let mut out: Vec<AuditEntry> = Vec::new();
-        for entry in table.iter()? {
-            let (_, value) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
-            let line: AuditEntry = serde_json::from_str(value.value())?;
-            if line.transfer_id == transfer_id {
-                out.push(line);
+        let index = read.open_table(AUDIT_BY_TRANSFER)?;
+        for entry in index.range((transfer_id, 0)..=(transfer_id, u64::MAX))? {
+            let (key, _) = entry.map_err(|e| DbError::Backend(e.to_string()))?;
+            if let Some(value) = table.get(key.value().1)? {
+                out.push(serde_json::from_str(value.value())?);
             }
         }
         out.sort_by_key(|entry| entry.at);

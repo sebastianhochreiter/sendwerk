@@ -26,10 +26,11 @@ impl ReceiptKey {
         if let Some(stored) = db
             .meta_get("receipt_key_pkcs8")
             .map_err(|e| e.to_string())?
-            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(stored)
-            && let Some(key) = Self::from_pkcs8(&bytes)
         {
-            return Ok(key);
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(stored)
+                .map_err(|e| e.to_string())?;
+            return Self::from_pkcs8(&bytes).ok_or_else(|| "invalid receipt key".to_string());
         }
         let rng = SystemRandom::new();
         let document = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|e| e.to_string())?;
@@ -72,7 +73,7 @@ impl ReceiptKey {
 pub fn receipt_object(
     transfer: &Transfer,
     completed_at: i64,
-    sender: &str,
+    _sender: &str,
     profile: &str,
     scan: &str,
 ) -> Value {
@@ -88,18 +89,6 @@ pub fn receipt_object(
                 .ok()
         })
         .unwrap_or_default();
-    let recipients: Vec<Value> = transfer
-        .grants()
-        .iter()
-        .map(|grant| {
-            json!({
-                "email": grant.email,
-                "downloads": grant.downloads,
-                "max_downloads": grant.max_downloads,
-                "revoked": grant.revoked_at.is_some(),
-            })
-        })
-        .collect();
     let files: Vec<Value> = transfer
         .files()
         .iter()
@@ -113,13 +102,12 @@ pub fn receipt_object(
         })
         .collect();
     json!({
-        "version": 1,
+        "version": 2,
         "transfer_id": transfer.id().to_string(),
         "created_at": created,
         "completed_at": completed,
         "sent_at": completed_at,
-        "sender": sender,
-        "recipients": recipients,
+        "recipient_count": transfer.grants().len(),
         "profile": profile,
         "scan": scan,
         "encrypted": transfer.is_encrypted(),
@@ -174,6 +162,16 @@ pub fn verify_envelope(envelope: &Value) -> Result<Value, String> {
     Ok(parsed)
 }
 
+/// Verify against the independently trusted public key of this instance.
+pub fn verify_envelope_with_key(envelope: &Value, expected: &[u8]) -> Result<Value, String> {
+    if envelope.get("public_key").and_then(Value::as_str).and_then(unhex).as_deref()
+        != Some(expected)
+    {
+        return Err("untrusted receipt key".into());
+    }
+    verify_envelope(envelope)
+}
+
 pub fn recipient_rows(grants: &[RecipientGrant]) -> Vec<Value> {
     grants
         .iter()
@@ -199,7 +197,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..text.len())
@@ -250,6 +248,15 @@ pub fn vienna_time(unix: i64) -> String {
 }
 
 fn csv_field(text: &str) -> String {
+    let safe;
+    let text = if text.starts_with(['\t', '\r', '\n'])
+        || text.trim_start().starts_with(['=', '+', '-', '@'])
+    {
+        safe = format!("'{text}");
+        safe.as_str()
+    } else {
+        text
+    };
     if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
@@ -329,6 +336,20 @@ mod tests {
         );
         tampered["receipt"]["profile"] = Value::String("standard".into());
         assert!(verify_envelope(&tampered).is_err());
+    }
+
+    #[test]
+    fn rejects_untrusted_keys_and_malformed_hex() {
+        let signer = key();
+        let other = key();
+        let envelope: Value = serde_json::from_str(
+            &signed_envelope(&signer, &json!({"test": true})).expect("sign"),
+        )
+        .expect("json");
+        assert!(verify_envelope_with_key(&envelope, &signer.public_key()).is_ok());
+        assert!(verify_envelope_with_key(&envelope, &other.public_key()).is_err());
+        assert!(unhex("aéa").is_none());
+        assert_eq!(csv_field(" =1+1"), "' =1+1");
     }
 
     #[test]

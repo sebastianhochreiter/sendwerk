@@ -346,9 +346,9 @@ async function send(transferId, entries, secret) {
     item.label = Math.round((doneBefore / entry.chunks) * 100) + " %";
     let finished = doneBefore;
 
-    // Bounded parallel workers: three chunks in flight at a time. For encrypted
-    // uploads the client digest is left to the server (it hashes the ciphertext
-    // at complete), because a parallel upload does not see the chunks in order.
+    // Plain uploads run in parallel; fresh encrypted uploads hash the exact
+    // ciphertext in order before finalisation.
+    const cipherHash = secret && doneBefore === 0 ? new Sha256() : null;
     const uploadOne = async (part) => {
       await whilePaused();
       let blob;
@@ -361,6 +361,7 @@ async function send(transferId, entries, secret) {
         const start = part * entry.chunk_size;
         blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
       }
+      if (cipherHash) cipherHash.update(new Uint8Array(await blob.arrayBuffer()));
       await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item);
       sent += blob.size;
       finished += 1;
@@ -369,11 +370,17 @@ async function send(transferId, entries, secret) {
       showSpeed(sent - sentAtStart, total - sent);
       render();
     };
-    const workers = Math.min(PARALLEL_UPLOADS, Math.max(1, missing.length));
-    let next = 0;
+    const workers = cipherHash ? 1 : Math.min(PARALLEL_UPLOADS, Math.max(1, missing.length));
+    let next = 0, failure = null;
     await Promise.all(Array.from({ length: workers }, async () => {
-      while (next < missing.length) await uploadOne(missing[next++]);
+      try {
+        while (!failure && next < missing.length) await uploadOne(missing[next++]);
+      } catch (error) {
+        failure = error;
+      }
     }));
+    if (failure) throw failure;
+    if (cipherHash) hashes[entry.file_id] = cipherHash.hex();
 
     item.busy = false;
     item.label = tpl("label_done");
@@ -1248,62 +1255,52 @@ const DECRYPT_JS: &str = r##"
     const expected = button.dataset.sha256 || "";
     const hasher = expected ? new Sha256() : null;
     button.disabled = true; status.className = "hint"; status.textContent = "";
+    let sink = null, parts = [];
     try {
-      // Ab 1 GiB wird, wenn der Browser es kann, direkt in die Datei geschrieben,
-      // sonst wuerde der ganze Klartext im Speicher liegen.
-      let sink = null, parts = [];
       if (total > 1024 ** 3 && window.showSaveFilePicker) {
         const handle = await window.showSaveFilePicker({ suggestedName: name });
         sink = await handle.createWritable();
       }
-
-      // Each cipher chunk is fetched with a Range header and retried from the
-      // exact byte where the connection dropped: an interrupted download picks
-      // up where it stopped instead of starting the file over.
-      const fetchChunk = async (start, end) => {
-        const buffer = new Uint8Array(end - start + 1), last = end;
-        let pos = 0, attempt = 0;
-        while (pos < buffer.length) {
-          try {
-            const response = await fetch(button.dataset.href, {
-              headers: { Range: "bytes=" + (start + pos) + "-" + last },
-              cache: "no-store",
-            });
-            if (!response.ok && response.status !== 206) throw new Error(String(response.status));
-            const reader = response.body.getReader();
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              const take = Math.min(value.length, buffer.length - pos);
-              buffer.set(value.subarray(0, take), pos);
-              pos += take;
-              status.className = "hint";
-              status.textContent = Math.min(99, Math.floor((pos / buffer.length) * 100)) + " %";
+      let pos = 0, index = 0, filled = 0, token = "new", attempt = 0;
+      let cipher = new Uint8Array(Math.min(CIPHER_CHUNK, total));
+      while (pos < total) {
+        const headers = { "x-sendwerk-resume": token };
+        if (pos > 0) headers.Range = "bytes=" + pos + "-";
+        const response = await fetch(button.dataset.href, { headers, cache: "no-store" });
+        if (pos === 0 ? response.status !== 200 :
+            response.status !== 206 || response.headers.get("content-range") !== "bytes " + pos + "-" + (total - 1) + "/" + total) {
+          throw new Error("invalid download response");
+        }
+        if (Number(response.headers.get("content-length")) !== total - pos) throw new Error("length");
+        token = response.headers.get("x-sendwerk-resume");
+        const reader = response.body.getReader();
+        let interrupted = false;
+        for (;;) {
+          let result;
+          try { result = await reader.read(); } catch { interrupted = true; break; }
+          if (result.done) break;
+          const value = result.value;
+          if (pos + value.length > total) throw new Error("oversize");
+          let off = 0;
+          while (off < value.length) {
+            const take = Math.min(value.length - off, cipher.length - filled);
+            cipher.set(value.subarray(off, off + take), filled);
+            off += take; filled += take; pos += take;
+            if (filled === cipher.length) {
+              if (hasher) hasher.update(cipher);
+              const plain = await open(cipher, "chunk|" + transferId + "|" + fileId + "|" + index + "|" + count);
+              if (sink) await sink.write(plain); else parts.push(plain);
+              index++; filled = 0;
+              cipher = new Uint8Array(Math.min(CIPHER_CHUNK, total - pos));
             }
-            if (pos < buffer.length) throw new Error("short");
-            attempt = 0;
-          } catch (e) {
-            attempt += 1;
-            if (attempt > 6) throw e;
-            await new Promise((r) => setTimeout(r, Math.min(8000, 400 * 2 ** attempt)));
           }
         }
-        return buffer;
-      };
-
-      for (let index = 0; index < count; index++) {
-        const start = index * CIPHER_CHUNK;
-        const end = Math.min(total, start + CIPHER_CHUNK) - 1;
-        if (end < start) break;
-        const cipher = await fetchChunk(start, end);
-        if (hasher) hasher.update(cipher);
-        const plain = await open(cipher, "chunk|" + transferId + "|" + fileId + "|" + index + "|" + count);
-        if (sink) await sink.write(plain); else parts.push(plain);
-        status.className = "hint";
-        status.textContent = Math.round(((index + 1) / count) * 100) + " %";
+        if (!interrupted && pos === total) break;
+        if (!token || pos === 0 || ++attempt > 6) throw new Error("interrupted");
+        await new Promise((r) => setTimeout(r, Math.min(8000, 400 * 2 ** attempt)));
       }
+      if (pos !== total || index !== count || filled !== 0) throw new Error("short download");
       if (hasher && hasher.hex() !== expected) {
-        if (sink) await sink.abort();
         throw new Error("digest");
       }
 
@@ -1316,6 +1313,7 @@ const DECRYPT_JS: &str = r##"
         setTimeout(() => URL.revokeObjectURL(link.href), 60000);
       }
     } catch (error) {
+      if (sink) { try { await sink.abort(); } catch {} }
       fail(text("e2ee_failed"));
     } finally {
       button.disabled = false;

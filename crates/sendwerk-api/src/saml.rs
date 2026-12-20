@@ -330,6 +330,12 @@ pub(crate) async fn acs(
     let Some(saml) = state.saml_state.as_ref() else {
         return (StatusCode::NOT_IMPLEMENTED, "SAML is not configured").into_response();
     };
+    if body.len() > 256 * 1024
+        || !headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(';').next() == Some("application/x-www-form-urlencoded"))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let now = OffsetDateTime::now_utc().unix_timestamp();
     saml.prune(now);
     let Some(nonce) = nonce_from(&headers) else {
@@ -353,15 +359,25 @@ pub(crate) async fn acs(
             return (StatusCode::BAD_REQUEST, "SAML state invalid").into_response();
         }
     };
-    let text = String::from_utf8_lossy(&body);
-    let fields: Vec<FormField> = text
-        .split('&')
-        .filter_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            Some(FormField::new(percent_decode(key), percent_decode(value)))
-        })
-        .collect();
-    if fields.is_empty() {
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let mut fields = Vec::new();
+    let mut response_seen = false;
+    let mut relay_seen = false;
+    for pair in text.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let key = percent_decode(key);
+        match key.as_str() {
+            "SAMLResponse" if !response_seen => response_seen = true,
+            "RelayState" if !relay_seen => relay_seen = true,
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        }
+        fields.push(FormField::new(key, percent_decode(value)));
+    }
+    if !response_seen {
         return (StatusCode::BAD_REQUEST, "SAML response missing").into_response();
     }
     let session = {
@@ -380,7 +396,7 @@ pub(crate) async fn acs(
                 tracing::warn!(%error, "SAML response refused");
                 return (
                     StatusCode::UNAUTHORIZED,
-                    format!("SAML response refused: {error}"),
+                    "SAML response refused",
                 )
                     .into_response();
             }
@@ -410,7 +426,7 @@ pub(crate) async fn acs(
         },
         Err(error) => {
             tracing::warn!(%error, "SAML sign in refused");
-            (StatusCode::UNAUTHORIZED, error).into_response()
+            (StatusCode::UNAUTHORIZED, "SAML sign in refused").into_response()
         }
     }
 }

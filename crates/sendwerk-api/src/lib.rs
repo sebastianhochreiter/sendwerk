@@ -119,6 +119,7 @@ pub struct AppState {
     profile: Profile,
     /// Ed25519 key that signs handover receipts.
     receipt_key: Arc<receipt::ReceiptKey>,
+    resume_tickets: Arc<std::sync::Mutex<HashMap<String, ResumeTicket>>>,
     /// How many chunks may be read from storage at the same time. Without
     /// this, one download per connection would each hold a chunk and a burst
     /// of downloads would multiply straight into memory use.
@@ -207,6 +208,7 @@ impl AppState {
             scanner,
             profile,
             receipt_key,
+            resume_tickets: Arc::new(std::sync::Mutex::new(HashMap::new())),
             allow_unscanned_encrypted: matches!(
                 std::env::var("SENDWERK_ALLOW_UNSCANNED_ENCRYPTED").as_deref(),
                 Ok("1" | "true" | "yes")
@@ -610,20 +612,25 @@ async fn transfer_page(
 
     // A recipient link carries its token as ?g=... once; the page turns it
     // into a cookie so download and archive links work without the parameter.
-    let mut grant_cookie: Option<String> = None;
-    if let Some(token) = query.get("g")
-        && let Some(grant) = transfer.grant_by_token(token)
-        && grant.revoked_at.is_none()
-    {
+    if let Some(token) = query.get("g") {
+        let Some(grant) = transfer.grant_by_token(token) else {
+            return ApiError::Locked.into_response();
+        };
         let max_age = (transfer.expires_at() - OffsetDateTime::now_utc()).whole_seconds();
-        grant_cookie = Some(grant_cookie_header(
-            id,
-            token,
-            max_age,
-            auth::is_https(&headers),
-        ));
+        if grant.revoked_at.is_some() || max_age <= 0 {
+            return StatusCode::GONE.into_response();
+        }
+        let cookie = grant_cookie_header(id, token, max_age, auth::is_https(&headers));
+        return redirect_with_cookie(&format!("{}/t/{id}/", prefix_of(&headers)), &cookie);
     }
 
+    if !transfer.grants().is_empty() && grant_from_headers(&headers, &transfer).is_none() {
+        return ApiError::Locked.into_response();
+    }
+
+    if grant_from_headers(&headers, &transfer).is_some_and(|grant| grant.revoked_at.is_some()) {
+        return StatusCode::GONE.into_response();
+    }
     if !link_unlocked(&headers, &transfer) {
         let page = if transfer.has_code() {
             ui::code_entry_page(&copy, &prefix_of(&headers), None, false)
@@ -658,7 +665,10 @@ async fn transfer_page(
             // A link with a download limit shows nothing inline: a look at the
             // whole file is the download, and it would not be counted.
             let showable =
-                kind != "application/octet-stream" && transfer.policy().max_downloads() == 0;
+                kind != "application/octet-stream"
+                    && transfer.policy().max_downloads() == 0
+                    && grant_from_headers(&headers, &transfer)
+                        .is_none_or(|grant| grant.effective_max(transfer.policy()) == 0);
             ui::DownloadFile {
                 name: file.name().to_string(),
                 size_label: human_size(file.size()),
@@ -713,15 +723,7 @@ async fn transfer_page(
         None
     };
 
-    let finish = |page: String| {
-        let mut response = with_lang_cookie(html(page), &lang, &headers);
-        if let Some(cookie) = &grant_cookie
-            && let Ok(value) = cookie.parse()
-        {
-            response.headers_mut().append(header::SET_COOKIE, value);
-        }
-        response
-    };
+    let finish = |page: String| with_lang_cookie(html(page), &lang, &headers);
     if transfer.is_encrypted() {
         let id_text = id.to_string();
         let page = ui::encrypted_download_page(
@@ -888,7 +890,9 @@ pub(crate) fn grant_from_headers(
 /// A link is open when the password/code side is satisfied or when the request
 /// carries a known recipient grant.
 fn link_unlocked(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
-    share_unlocked(headers, transfer) || grant_from_headers(headers, transfer).is_some()
+    share_unlocked(headers, transfer)
+        && (transfer.grants().is_empty()
+            || grant_from_headers(headers, transfer).is_some())
 }
 
 /// A transfer with a mailed one-time code never opens from the link alone:
@@ -1278,9 +1282,13 @@ async fn transfer_redirect(State(_state): State<AppState>, request: Request) -> 
         prefix_of(request.headers()),
         request.uri().path().trim_end_matches('/')
     );
+    let path = match request.uri().query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
     match axum::http::HeaderValue::from_str(&path) {
         Ok(location) => (
-            StatusCode::MOVED_PERMANENTLY,
+            StatusCode::TEMPORARY_REDIRECT,
             [(header::LOCATION, location)],
         )
             .into_response(),
@@ -2826,7 +2834,11 @@ async fn get_transfer(
     // The uploader needs the chunk list to resume while the transfer is still
     // loading. Once it is finished, the file names of a protected link are for
     // whoever knows the password, not for whoever knows the address.
-    if !matches!(transfer.state(), TransferState::Uploading) && !share_unlocked(&headers, &transfer)
+    if !matches!(transfer.state(), TransferState::Uploading) && !user.0.as_ref().is_some_and(|u| {
+            transfer.owner() == Some(u.id.as_str()) || is_admin(&state, u)
+        })
+        && (!link_unlocked(&headers, &transfer)
+            || grant_from_headers(&headers, &transfer).is_some_and(|g| g.revoked_at.is_some()))
     {
         for file in &mut shown.files {
             file.name = String::new();
@@ -3158,25 +3170,27 @@ async fn complete(
                     }
                 }
             }
-            let transfer = state.transfers.modify(id, &mut |t| {
-                for (file_id, hash) in &actual_hashes {
-                    if let Some(file) = t.file_mut(*file_id) {
-                        file.set_sha256(Some(hash.clone()));
-                    }
+            // Sign the checked snapshot before making it available; publish both atomically.
+            for (file_id, hash) in &actual_hashes {
+                if let Some(file) = checked.file_mut(*file_id) {
+                    file.set_sha256(Some(hash.clone()));
                 }
-                t.complete()
-            })?;
-            // The handover receipt is signed once, at completion, over the
-            // final file list and digests. It never changes afterwards.
-            let scan_state = if transfer.is_encrypted() {
+            }
+            let scan_state = if checked.is_encrypted() {
                 "not_applicable_encrypted"
             } else if state.scanner.is_some() {
                 "clean"
             } else {
                 "not_configured"
             };
-            let envelope = state.sign_receipt_for(&transfer, scan_state)?;
+            let envelope = state.sign_receipt_for(&checked, scan_state)?;
             let transfer = state.transfers.modify(id, &mut |t| {
+                for (file_id, hash) in &actual_hashes {
+                    if let Some(file) = t.file_mut(*file_id) {
+                        file.set_sha256(Some(hash.clone()));
+                    }
+                }
+                t.complete()?;
                 t.set_receipt(Some(envelope.clone()));
                 Ok(())
             })?;
@@ -3431,6 +3445,15 @@ async fn view_file(
     }
 }
 
+// A bounded, single-use continuation of one counted encrypted download.
+struct ResumeTicket {
+    transfer: TransferId,
+    file: FileId,
+    expires: i64,
+    offset: u64,
+    retries: u8,
+}
+
 async fn serve_file(
     state: AppState,
     id: TransferId,
@@ -3439,7 +3462,7 @@ async fn serve_file(
     count: bool,
 ) -> Result<Response, ApiError> {
     let mut grant_actor: Option<String> = None;
-    let (size, name, chunk_size, sha256) = {
+    let (size, name, chunk_size, sha256, encrypted) = {
         let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
         if !link_unlocked(&headers, &transfer) {
             return Err(ApiError::Locked);
@@ -3450,7 +3473,7 @@ async fn serve_file(
             }
             if !count {
                 let max = grant.effective_max(transfer.policy());
-                if max > 0 && grant.downloads >= max {
+                if max > 0 {
                     return Err(ApiError::Transfer(TransferError::GrantLimitReached));
                 }
             }
@@ -3476,6 +3499,7 @@ async fn serve_file(
             file.name().to_string(),
             file.grid().chunk_size(),
             file.sha256().map(str::to_string),
+            transfer.is_encrypted(),
         )
     };
 
@@ -3490,6 +3514,27 @@ async fn serve_file(
         }
     };
     let (start, end) = range.map_or((0, size.saturating_sub(1)), |r| (r.start, r.end));
+    let resume_header = headers.get("x-sendwerk-resume").and_then(|v| v.to_str().ok());
+    let mut continuation = None;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    if let Some(token) = resume_header.filter(|token| *token != "new") {
+        if !count || !encrypted || range.is_none() || start == 0 || end != size - 1 {
+            return Err(ApiError::Forbidden);
+        }
+        let mut tickets = state.resume_tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let valid = tickets.get(token).is_some_and(|ticket| {
+            ticket.transfer == id && ticket.file == file_id && ticket.expires > now
+                && ticket.retries > 0 && start >= ticket.offset
+        });
+        if !valid {
+            return Err(ApiError::Forbidden);
+        }
+        let mut ticket = tickets.remove(token).ok_or(ApiError::Forbidden)?;
+        ticket.offset = start;
+        ticket.retries -= 1;
+        continuation = Some(ticket);
+    }
+    let resumed = continuation.is_some();
     let first_index = start / chunk_size;
     let last_index = end / chunk_size;
 
@@ -3514,7 +3559,7 @@ async fn serve_file(
     };
 
     let mut counted: Option<Transfer> = None;
-    if count {
+    if count && !resumed {
         // Check and count in one transaction: two downloads at the same moment
         // cannot both take the last one.
         let now = OffsetDateTime::now_utc();
@@ -3526,6 +3571,9 @@ async fn serve_file(
         .map(|grant| grant.token);
         let after = state.transfers.modify(id, &mut |transfer| {
             transfer.expire_if_due(now);
+            if !transfer.grants().is_empty() && grant_token.is_none() {
+                return Err(TransferError::GrantUnknown);
+            }
             if let Some(token) = &grant_token {
                 let registered = transfer.register_grant_download(token, now)?;
                 grant_actor = Some(registered.email);
@@ -3642,17 +3690,37 @@ async fn serve_file(
         let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
             at: OffsetDateTime::now_utc().unix_timestamp(),
             transfer_id: id.to_string(),
-            kind: "file.downloaded".to_string(),
+            kind: "file.download_started".to_string(),
             actor,
             file_id: Some(file_id.to_string()),
             file_name: Some(name.clone()),
             detail: Some(json!({
                 "downloads": transfer.downloads(),
-                "bytes": size,
+                "bytes": range.map_or(size, ByteRange::len),
             })),
         });
     }
 
+    let resume_token = if count && encrypted && (resumed || (resume_header == Some("new") && range.is_none())) {
+        let ticket = continuation.unwrap_or(ResumeTicket {
+            transfer: id,
+            file: file_id,
+            expires: now + 1800,
+            offset: 0,
+            retries: 6,
+        });
+        let mut tickets = state.resume_tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        tickets.retain(|_, ticket| ticket.expires > now);
+        if tickets.len() < 4096 && ticket.retries > 0 {
+            let token = auth::new_token();
+            tickets.insert(token.clone(), ticket);
+            Some(token)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let length = range.map_or(size, ByteRange::len);
     let stream = axum::body::Body::from_stream(body);
     let mut response = if count {
@@ -3667,6 +3735,9 @@ async fn serve_file(
     } else {
         inline_with_range(stream, &name, content_type_for(&name), length, range, size)
     };
+    if let Some(token) = resume_token.and_then(|token| token.parse().ok()) {
+        response.headers_mut().insert("x-sendwerk-resume", token);
+    }
     if let Some(sha256) = sha256
         && let Ok(value) = sha256.parse()
     {
@@ -3897,6 +3968,9 @@ async fn zip_inner(
         .map(|grant| grant.token);
         let mut zip_actor: Option<String> = None;
         state.transfers.modify(id, &mut |t| {
+            if !t.grants().is_empty() && grant_token.is_none() {
+                return Err(TransferError::GrantUnknown);
+            }
             if let Some(token) = &grant_token {
                 zip_actor = Some(t.register_grant_download(token, now)?.email);
             }
@@ -3905,7 +3979,7 @@ async fn zip_inner(
         let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
             at: now.unix_timestamp(),
             transfer_id: id.to_string(),
-            kind: "archive.downloaded".to_string(),
+            kind: "archive.download_started".to_string(),
             actor: zip_actor.unwrap_or_else(|| "link".to_string()),
             file_id: None,
             file_name: None,

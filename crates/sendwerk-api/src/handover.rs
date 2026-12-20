@@ -33,41 +33,16 @@ fn json_attachment(body: String, filename: &str, content_type: &str) -> Response
     response
 }
 
-/// Ensures a completed transfer has a receipt. Older transfers (or one that
-/// completed before the receipt key existed) get one signed now, once.
-fn ensure_receipt(state: &AppState, transfer: &sendwerk_core::Transfer) -> Option<String> {
-    if let Some(existing) = transfer.receipt() {
-        return Some(existing.to_string());
-    }
-    if !matches!(transfer.state(), sendwerk_core::TransferState::Available) {
-        return None;
-    }
-    let scan = if transfer.is_encrypted() {
-        "not_applicable_encrypted"
-    } else if state.scanner.is_some() {
-        "clean"
-    } else {
-        "not_configured"
-    };
-    let envelope = state.sign_receipt_for(transfer, scan).ok()?;
-    let id = transfer.id();
-    let signed = envelope.clone();
-    let stored = state.transfers.modify(id, &mut |t| {
-        t.set_receipt(Some(signed.clone()));
-        Ok(())
-    });
-    // Either we stored our envelope or a concurrent request stored one.
-    stored
-        .ok()
-        .and_then(|updated| updated.receipt().map(ToString::to_string))
-        .or_else(|| {
-            state
-                .transfers
-                .get(id)
-                .ok()
-                .flatten()
-                .and_then(|latest| latest.receipt().map(ToString::to_string))
-        })
+/// Only receipts recorded at completion are evidence of the scan at that time.
+fn ensure_receipt(_state: &AppState, transfer: &sendwerk_core::Transfer) -> Option<String> {
+    transfer.receipt().map(ToString::to_string)
+}
+
+fn receipt_access(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
+    link_unlocked(headers, transfer)
+        && matches!(transfer.state(), TransferState::Available)
+        && OffsetDateTime::now_utc() < transfer.expires_at()
+        && grant_from_headers(headers, transfer).is_none_or(|grant| grant.revoked_at.is_none())
 }
 
 /// GET /t/{id}/receipt.json: the signed handover receipt of a link. Open to
@@ -82,7 +57,7 @@ pub(crate) async fn receipt_json(
         Ok(None) => return (StatusCode::NOT_FOUND, "transfer not found").into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    if !link_unlocked(&headers, &transfer) {
+    if !receipt_access(&headers, &transfer) {
         return ApiError::Locked.into_response();
     }
     let Some(envelope) = ensure_receipt(&state, &transfer) else {
@@ -126,7 +101,7 @@ pub(crate) async fn verify_page(
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    if !link_unlocked(&headers, &transfer) {
+    if !receipt_access(&headers, &transfer) {
         return ApiError::Locked.into_response();
     }
     let Some(envelope) = ensure_receipt(&state, &transfer) else {
@@ -142,7 +117,7 @@ pub(crate) async fn verify_page(
     };
     let parsed: serde_json::Value =
         serde_json::from_str(&envelope).unwrap_or(serde_json::Value::Null);
-    let (valid, note) = match receipt::verify_envelope(&parsed) {
+    let (valid, note) = match receipt::verify_envelope_with_key(&parsed, &state.receipt_key.public_key()) {
         Ok(_) => (true, String::new()),
         Err(error) => (false, error),
     };

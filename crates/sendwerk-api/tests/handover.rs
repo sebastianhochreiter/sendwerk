@@ -173,7 +173,7 @@ async fn the_receipt_is_signed_and_names_files_hashes_recipients_and_scan() {
     let (app, root) = app().await;
     let owner = register(&app, "owner@example.at").await;
     let content = b"exact bytes of the contract";
-    let (id, _) = create_complete(&app, &owner, &["a@example.at", "b@example.at"], content).await;
+    let (id, _) = create_complete(&app, &owner, &[], content).await;
 
     let response = app
         .clone()
@@ -196,8 +196,8 @@ async fn the_receipt_is_signed_and_names_files_hashes_recipients_and_scan() {
         verified["files"][0]["sha256"],
         sendwerk_core::sha256_hex(content)
     );
-    assert_eq!(verified["recipients"][0]["email"], "a@example.at");
-    assert_eq!(verified["recipients"][1]["email"], "b@example.at");
+    assert_eq!(verified["recipient_count"], 0);
+    assert!(verified.get("sender").is_none());
     assert_eq!(verified["scan"], "not_configured");
     assert_eq!(verified["profile"], "standard");
 
@@ -236,15 +236,36 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
     let token_b = list[1]["token"].as_str().expect("token b").to_string();
     assert_ne!(token_a, token_b, "each recipient has an own token");
 
-    // Recipient opens the individual link; the page sets the grant cookie.
+    // A bare UUID is not a recipient capability.
+    for path in [
+        format!("/t/{id}/"),
+        format!("/t/{id}/receipt.json"),
+        format!("/verify/{id}"),
+        format!("/download/{id}/{file_id}"),
+        format!("/t/{id}/view/{file_id}"),
+    ] {
+        let response = app.clone().oneshot(get(&path, None)).await.expect("response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let redirect = app
+        .clone()
+        .oneshot(get(&format!("/t/{id}?g={token_a}"), None))
+        .await
+        .expect("redirect");
+    assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(redirect.headers()["location"], format!("/t/{id}/?g={token_a}"));
+
+    // Recipient opens the individual link; the page exchanges the token for a cookie.
     let (status, _, cookie) = send_text(&app, get(&format!("/t/{id}/?g={token_a}"), None)).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     let cookie = cookie.expect("grant cookie");
     let at = cookie
         .find("sendwerk_grant=")
         .expect("grant cookie in headers");
     let grant_cookie = cookie[at..].split(';').next().expect("pair").to_string();
 
+    let (status, _, _) = send_text(&app, get(&format!("/t/{id}/receipt.json"), Some(&grant_cookie))).await;
+    assert_eq!(status, StatusCode::OK);
     // First download from a counts against a.
     let (status, _, _) = send_text(
         &app,
@@ -280,6 +301,8 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::GONE);
+    let (status, _, _) = send_text(&app, get(&format!("/t/{id}/receipt.json"), Some(&grant_cookie))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // b gets its own budget of one download.
     let (status, body) = send(
@@ -293,10 +316,16 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _, cookie_b) = send_text(&app, get(&format!("/t/{id}/?g={token_b}"), None)).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     let cookie_b = cookie_b.expect("cookie b");
     let at = cookie_b.find("sendwerk_grant=").expect("grant cookie b");
     let grant_b = cookie_b[at..].split(';').next().expect("pair").to_string();
+    let (status, _, _) = send_text(
+        &app,
+        get(&format!("/t/{id}/view/{file_id}"), Some(&grant_b)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = send_text(
         &app,
         get(&format!("/download/{id}/{file_id}"), Some(&grant_b)),
@@ -318,7 +347,7 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
         csv.starts_with("time_vienna,time_utc,transfer_id,kind,actor"),
         "{csv}"
     );
-    assert!(csv.contains("file.downloaded"), "{csv}");
+    assert!(csv.contains("file.download_started"), "{csv}");
     assert!(csv.contains("a@example.at"), "{csv}");
     assert!(csv.contains("b@example.at"), "{csv}");
     assert!(csv.contains("vertrag.pdf"), "{csv}");
@@ -344,12 +373,9 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
     .await;
     assert_eq!(status, StatusCode::OK, "{receipt}");
     let verified = verify_receipt_envelope(&receipt.to_string()).expect("signature");
-    let rows = verified["recipients"].as_array().expect("recipients");
-    assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .any(|row| row["email"] == "a@example.at" && row["revoked"] == false)
-    );
+    assert_eq!(verified["recipient_count"], 2);
+    assert!(verified.get("recipients").is_none());
+    assert!(verified.get("sender").is_none());
     assert_eq!(verified["downloads_total"], 0);
 
     tokio::fs::remove_dir_all(&root).await.ok();
