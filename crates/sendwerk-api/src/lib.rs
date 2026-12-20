@@ -3207,7 +3207,7 @@ async fn complete(
                 "not_configured"
             };
             let envelope = state.sign_receipt_for(&checked, scan_state)?;
-            let transfer = state.transfers.modify(id, &mut |t| {
+            let transfer = state.transfers.modify_audited(id, &mut |t| {
                 for (file_id, hash) in &actual_hashes {
                     if let Some(file) = t.file_mut(*file_id) {
                         file.set_sha256(Some(hash.clone()));
@@ -3215,27 +3215,26 @@ async fn complete(
                 }
                 t.complete()?;
                 t.set_receipt(Some(envelope.clone()));
-                Ok(())
+                Ok(Some(sendwerk_db::AuditEntry {
+                    at: OffsetDateTime::now_utc().unix_timestamp(),
+                    transfer_id: id.to_string(),
+                    kind: "transfer.completed".to_string(),
+                    actor: t
+                        .owner()
+                        .map_or_else(|| "anonymous".to_string(), str::to_string),
+                    file_id: None,
+                    file_name: None,
+                    detail: Some(json!({
+                        "files": t.files().iter().map(|file| json!({
+                            "name": file.name(),
+                            "size": file.size(),
+                            "sha256": file.sha256(),
+                        })).collect::<Vec<_>>(),
+                        "scan": scan_state,
+                        "profile": state.profile.as_str(),
+                    })),
+                }))
             })?;
-            let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
-                at: OffsetDateTime::now_utc().unix_timestamp(),
-                transfer_id: id.to_string(),
-                kind: "transfer.completed".to_string(),
-                actor: transfer
-                    .owner()
-                    .map_or_else(|| "anonymous".to_string(), str::to_string),
-                file_id: None,
-                file_name: None,
-                detail: Some(json!({
-                    "files": transfer.files().iter().map(|file| json!({
-                        "name": file.name(),
-                        "size": file.size(),
-                        "sha256": file.sha256(),
-                    })).collect::<Vec<_>>(),
-                    "scan": scan_state,
-                    "profile": state.profile.as_str(),
-                })),
-            });
 
             hook::send(
                 "transfer.completed",
@@ -3600,7 +3599,7 @@ async fn serve_file(
             &state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?,
         )
         .map(|grant| grant.token);
-        let after = state.transfers.modify(id, &mut |transfer| {
+        let after = state.transfers.modify_audited(id, &mut |transfer| {
             transfer.expire_if_due(now);
             if !transfer.grants().is_empty() && grant_token.is_none() {
                 return Err(TransferError::GrantUnknown);
@@ -3620,7 +3619,22 @@ async fn serve_file(
             if notify {
                 transfer.mark_download_notified();
             }
-            Ok(())
+            let actor = grant_actor
+                .clone()
+                .or_else(|| transfer.code_recipient().map(str::to_string))
+                .unwrap_or_else(|| "link".to_string());
+            Ok(Some(sendwerk_db::AuditEntry {
+                at: now.unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "file.download_started".to_string(),
+                actor,
+                file_id: Some(file_id.to_string()),
+                file_name: Some(name.clone()),
+                detail: Some(json!({
+                    "downloads": transfer.downloads(),
+                    "bytes": range.map_or(size, ByteRange::len),
+                })),
+            }))
         })?;
         if after.downloads() == 1 {
             hook::send(
@@ -3718,18 +3732,6 @@ async fn serve_file(
         } else if let Some(owner) = transfer.owner().map(str::to_string) {
             let _ = state.db.record_event("transfer.downloaded", &actor, &owner);
         }
-        let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
-            at: OffsetDateTime::now_utc().unix_timestamp(),
-            transfer_id: id.to_string(),
-            kind: "file.download_started".to_string(),
-            actor,
-            file_id: Some(file_id.to_string()),
-            file_name: Some(name.clone()),
-            detail: Some(json!({
-                "downloads": transfer.downloads(),
-                "bytes": range.map_or(size, ByteRange::len),
-            })),
-        });
     }
 
     let resume_token =
@@ -4002,26 +4004,26 @@ async fn zip_inner(
         )
         .map(|grant| grant.token);
         let mut zip_actor: Option<String> = None;
-        state.transfers.modify(id, &mut |t| {
+        state.transfers.modify_audited(id, &mut |t| {
             if !t.grants().is_empty() && grant_token.is_none() {
                 return Err(TransferError::GrantUnknown);
             }
             if let Some(token) = &grant_token {
                 zip_actor = Some(t.register_grant_download(token, now)?.email);
             }
-            t.register_download(now)
+            t.register_download(now)?;
+            Ok(Some(sendwerk_db::AuditEntry {
+                at: now.unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "archive.download_started".to_string(),
+                actor: zip_actor.clone().unwrap_or_else(|| "link".to_string()),
+                file_id: None,
+                file_name: None,
+                detail: Some(json!({
+                    "files": files.iter().map(|(_, name, _, _)| name.clone()).collect::<Vec<_>>(),
+                })),
+            }))
         })?;
-        let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
-            at: now.unix_timestamp(),
-            transfer_id: id.to_string(),
-            kind: "archive.download_started".to_string(),
-            actor: zip_actor.unwrap_or_else(|| "link".to_string()),
-            file_id: None,
-            file_name: None,
-            detail: Some(json!({
-                "files": files.iter().map(|(_, name, _, _)| name.clone()).collect::<Vec<_>>(),
-            })),
-        });
         (
             files,
             format!("sendwerk-{}.zip", &id.to_string()[..8]),

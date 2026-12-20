@@ -90,6 +90,14 @@ pub trait TransferRepository: Send + Sync {
         id: TransferId,
         change: &mut dyn FnMut(&mut Transfer) -> Result<(), TransferError>,
     ) -> Result<Transfer, ModifyError>;
+    /// Like [`TransferRepository::modify`], but commits a returned audit entry
+    /// in the same write transaction, so the evidence survives or the change
+    /// rolls back with it.
+    fn modify_audited(
+        &self,
+        id: TransferId,
+        change: &mut dyn FnMut(&mut Transfer) -> Result<Option<AuditEntry>, TransferError>,
+    ) -> Result<Transfer, ModifyError>;
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
     fn list(&self) -> Result<Vec<Transfer>, DbError>;
     fn list_owned(&self, owner: &str) -> Result<Vec<Transfer>, DbError>;
@@ -309,6 +317,25 @@ pub struct Store {
     index: std::sync::RwLock<BTreeSet<String>>,
 }
 
+fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(), DbError> {
+    let raw = serde_json::to_string(entry)?;
+    let mut table = write.open_table(AUDIT)?;
+    let mut stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
+    while table.get(stamp)?.is_some() {
+        stamp = stamp.wrapping_add(1);
+    }
+    let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
+    table.insert(stamp, raw.as_str())?;
+    index.insert((entry.transfer_id.as_str(), stamp), ())?;
+    while table.len()? > MAX_AUDIT {
+        if let Some((stamp, value)) = table.pop_first()? {
+            let removed: AuditEntry = serde_json::from_str(value.value())?;
+            index.remove((removed.transfer_id.as_str(), stamp.value()))?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
         let database = Database::create(path)?;
@@ -452,6 +479,45 @@ impl TransferRepository for Store {
             };
             (transfer, old, new)
         };
+        self.commit_indexed(write, &key, Some(old), Some(new))?;
+        Ok(changed)
+    }
+
+    fn modify_audited(
+        &self,
+        id: TransferId,
+        change: &mut dyn FnMut(&mut Transfer) -> Result<Option<AuditEntry>, TransferError>,
+    ) -> Result<Transfer, ModifyError> {
+        let key = id.to_string();
+        let write = self.database.begin_write().map_err(DbError::from)?;
+        let (changed, old, new, audit) = {
+            let mut table = write.open_table(TRANSFERS).map_err(DbError::from)?;
+            let current = table
+                .get(key.as_str())
+                .map_err(DbError::from)?
+                .map(|value| value.value().to_string())
+                .ok_or(ModifyError::NotFound)?;
+            let row: Row = serde_json::from_str(&current).map_err(DbError::from)?;
+            let old = Lookup {
+                owner: row.owner.clone(),
+                code_recipient: row.code_recipient.clone(),
+            };
+            let mut transfer = row.into_transfer()?;
+            let audit = change(&mut transfer).map_err(ModifyError::Rule)?;
+            let json =
+                serde_json::to_string(&Row::from_transfer(&transfer)).map_err(DbError::from)?;
+            table
+                .insert(key.as_str(), json.as_str())
+                .map_err(DbError::from)?;
+            let new = Lookup {
+                owner: transfer.owner().map(str::to_owned),
+                code_recipient: transfer.code_recipient().map(str::to_owned),
+            };
+            (transfer, old, new, audit)
+        };
+        if let Some(entry) = audit {
+            write_audit(&write, &entry)?;
+        }
         self.commit_indexed(write, &key, Some(old), Some(new))?;
         Ok(changed)
     }
@@ -1747,24 +1813,8 @@ impl Store {
     /// writes land in the same nanosecond the key is advanced instead of
     /// silently replacing the earlier line.
     pub fn record_audit(&self, entry: &AuditEntry) -> Result<(), DbError> {
-        let raw = serde_json::to_string(entry)?;
         let write = self.database.begin_write()?;
-        {
-            let mut table = write.open_table(AUDIT)?;
-            let mut stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
-            while table.get(stamp)?.is_some() {
-                stamp = stamp.wrapping_add(1);
-            }
-            let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
-            table.insert(stamp, raw.as_str())?;
-            index.insert((entry.transfer_id.as_str(), stamp), ())?;
-            while table.len()? > MAX_AUDIT {
-                if let Some((stamp, value)) = table.pop_first()? {
-                    let removed: AuditEntry = serde_json::from_str(value.value())?;
-                    index.remove((removed.transfer_id.as_str(), stamp.value()))?;
-                }
-            }
-        }
+        write_audit(&write, entry)?;
         write.commit()?;
         Ok(())
     }

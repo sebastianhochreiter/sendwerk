@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1 (2026-12-20)
+
+Audit entries commit with the action they describe, and audit exports report read errors instead of returning an empty history.
+
 ## 0.10.0 (2026-12-20)
 
 Verifiable handover with signed receipts, audit export, recipient links, API keys, SAML SSO, profiles and the CLI.

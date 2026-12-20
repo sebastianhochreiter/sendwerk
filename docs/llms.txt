@@ -55,9 +55,10 @@ Release: Sendwerk 0.9.4 — Browser download verification on plain links actuall
 - Reporting: GitHub private vulnerability reporting or info@sendwerk.eu. Receipt
   is confirmed within three working days; critical issues get a fix within seven
   days; other accepted issues get a fix or an explanation within 60 days.
-- Not there yet: SAML, Debian packages, an
-  independent security audit, version 1.0.
-- Comparison, in one line: FileSender is the closer peer and still has SAML but
+- Not there yet: Debian packages, an independent security audit, version 1.0.
+- SAML 2.0 SSO is included in the standard Linux binaries and container image;
+  the minimal static binaries omit SAML to stay small.
+- Comparison, in one line: FileSender is the closer peer and also has SAML but
   needs a PHP stack; Nextcloud is a platform; WeTransfer, SwissTransfer and
   Filemail are cloud services where the files are not yours to place.
 
