@@ -227,6 +227,9 @@ Verifiable handover and CLI:
   For Keycloak enable signed documents, signed assertions, Include AuthnStatement,
   POST binding, and an email NameID or email attribute; configure the explicit
   IdP entity ID when importing namespaced or multi-entity metadata.
+  Interoperability is checked in CI against Keycloak 26.8.2; a manual harness
+  (`tests/e2e/saml_authentik.js`) checks Authentik: sign-in, replay, wrong
+  audience, expired assertion and tampered signature.
 - **Operating profiles** `scan-first`, `e2ee-first`, `standard` via
   `SENDWERK_PROFILE` (also reported by `/status`), so the scan/encryption trade
   is a named decision instead of env side effects.
