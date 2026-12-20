@@ -132,7 +132,8 @@ async fn create_complete_with_password(
             .header("content-type", "application/json")
             .header("cookie", cookie)
             .body(Body::from(
-                json!({ "validity_days": 1, "recipients": recipients, "password": password }).to_string(),
+                json!({ "validity_days": 1, "recipients": recipients, "password": password })
+                    .to_string(),
             ))
             .expect("request"),
     )
@@ -424,13 +425,15 @@ async fn password_and_recipient_grant_are_both_required() {
     )
     .await;
     let token = info["recipients"][0]["token"].as_str().expect("token");
-    let (status, _, cookie) =
-        send_text(&app, get(&format!("/t/{id}/?g={token}"), None)).await;
+    let (status, _, cookie) = send_text(&app, get(&format!("/t/{id}/?g={token}"), None)).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let cookie = cookie.expect("cookie");
     let grant = cookie.split(';').next().expect("pair");
     let file = format!("/download/{id}/{file_id}");
-    assert_eq!(send_text(&app, get(&file, Some(grant))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send_text(&app, get(&file, Some(grant))).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     let (status, _, password) = send_text(
         &app,
         Request::post(format!("/t/{id}/unlock"))
@@ -443,9 +446,15 @@ async fn password_and_recipient_grant_are_both_required() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let password = password.expect("password cookie");
     let password = password.split(';').next().expect("pair");
-    assert_eq!(send_text(&app, get(&file, Some(password))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send_text(&app, get(&file, Some(password))).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     let both = format!("{grant}; {password}");
-    assert_eq!(send_text(&app, get(&file, Some(&both))).await.0, StatusCode::OK);
+    assert_eq!(
+        send_text(&app, get(&file, Some(&both))).await.0,
+        StatusCode::OK
+    );
     tokio::fs::remove_dir_all(&root).await.ok();
 }
 

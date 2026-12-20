@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 pub struct ReceiptKey {
-    pkcs8: Vec<u8>,
+    pair: Ed25519KeyPair,
+    key_id: String,
 }
 
 impl ReceiptKey {
@@ -38,33 +39,28 @@ impl ReceiptKey {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         db.meta_set("receipt_key_pkcs8", &encoded)
             .map_err(|e| e.to_string())?;
-        Ok(Self { pkcs8: bytes })
+        Self::from_pkcs8(&bytes).ok_or_else(|| "invalid generated receipt key".to_string())
     }
 
     fn from_pkcs8(bytes: &[u8]) -> Option<Self> {
-        Ed25519KeyPair::from_pkcs8(bytes).ok()?;
+        let pair = Ed25519KeyPair::from_pkcs8(bytes).ok()?;
+        let digest = sendwerk_core::sha256_hex(pair.public_key().as_ref());
         Some(Self {
-            pkcs8: bytes.to_vec(),
+            pair,
+            key_id: digest[..16].to_string(),
         })
     }
 
-    fn pair(&self) -> Result<Ed25519KeyPair, String> {
-        Ed25519KeyPair::from_pkcs8(&self.pkcs8).map_err(|e| e.to_string())
-    }
-
     pub fn public_key(&self) -> Vec<u8> {
-        self.pair()
-            .map(|pair| pair.public_key().as_ref().to_vec())
-            .unwrap_or_default()
+        self.pair.public_key().as_ref().to_vec()
     }
 
     pub fn key_id(&self) -> String {
-        let digest = sendwerk_core::sha256_hex(&self.public_key());
-        digest[..16].to_string()
+        self.key_id.clone()
     }
 
-    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
-        Ok(self.pair()?.sign(message).as_ref().to_vec())
+    pub fn sign(&self, message: &[u8]) -> Vec<u8> {
+        self.pair.sign(message).as_ref().to_vec()
     }
 }
 
@@ -73,7 +69,6 @@ impl ReceiptKey {
 pub fn receipt_object(
     transfer: &Transfer,
     completed_at: i64,
-    _sender: &str,
     profile: &str,
     scan: &str,
 ) -> Value {
@@ -120,7 +115,7 @@ pub fn receipt_object(
 /// the exact signed bytes and the public key for verifiers.
 pub fn signed_envelope(key: &ReceiptKey, receipt: &Value) -> Result<String, String> {
     let canonical = serde_json::to_string(receipt).map_err(|e| e.to_string())?;
-    let signature = key.sign(canonical.as_bytes())?;
+    let signature = key.sign(canonical.as_bytes());
     let envelope = json!({
         "algorithm": "ed25519",
         "key_id": key.key_id(),
@@ -135,6 +130,9 @@ pub fn signed_envelope(key: &ReceiptKey, receipt: &Value) -> Result<String, Stri
 /// Verifies an envelope without touching the database. Returns the parsed
 /// receipt when the signature matches the signed bytes.
 pub fn verify_envelope(envelope: &Value) -> Result<Value, String> {
+    if envelope.get("algorithm").and_then(Value::as_str) != Some("ed25519") {
+        return Err("unsupported receipt signature algorithm".into());
+    }
     let canonical = envelope
         .get("receipt_json")
         .and_then(Value::as_str)
@@ -148,6 +146,12 @@ pub fn verify_envelope(envelope: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("envelope has no signature")?;
     let public = unhex(public_hex).ok_or("public_key is not hex")?;
+    if public.len() != 32
+        || envelope.get("key_id").and_then(Value::as_str)
+            != Some(&sendwerk_core::sha256_hex(&public)[..16])
+    {
+        return Err("invalid receipt key or fingerprint".into());
+    }
     let signature = base64::engine::general_purpose::STANDARD
         .decode(signature)
         .map_err(|e| e.to_string())?;
@@ -308,9 +312,7 @@ mod tests {
     fn key() -> ReceiptKey {
         let rng = SystemRandom::new();
         let document = Ed25519KeyPair::generate_pkcs8(&rng).expect("key");
-        ReceiptKey {
-            pkcs8: document.as_ref().to_vec(),
-        }
+        ReceiptKey::from_pkcs8(document.as_ref()).expect("key")
     }
 
     #[test]
@@ -323,7 +325,6 @@ mod tests {
         let receipt = receipt_object(
             &transfer,
             1_700_000_000,
-            "sender@example.at",
             "scan-first",
             "clean",
         );

@@ -334,19 +334,8 @@ impl AppState {
         transfer: &sendwerk_core::Transfer,
         scan: &str,
     ) -> Result<String, ApiError> {
-        let sender = match transfer.owner() {
-            Some(id) => self
-                .db
-                .user_by_id(id)
-                .ok()
-                .flatten()
-                .map(|user| user.email)
-                .unwrap_or_else(|| id.to_string()),
-            None => "anonymous".to_string(),
-        };
         let completed_at = OffsetDateTime::now_utc().unix_timestamp();
-        let receipt =
-            receipt::receipt_object(transfer, completed_at, &sender, self.profile.as_str(), scan);
+        let receipt = receipt::receipt_object(transfer, completed_at, self.profile.as_str(), scan);
         receipt::signed_envelope(&self.receipt_key, &receipt)
             .map_err(|_| ApiError::BadRequest("the receipt could not be signed"))
     }
@@ -905,8 +894,7 @@ pub(crate) fn grant_from_headers(
         .cloned()
 }
 
-/// A link is open when the password/code side is satisfied or when the request
-/// carries a known recipient grant.
+/// Password or code and, when configured, an individual recipient grant are required.
 fn link_unlocked(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
     share_unlocked(headers, transfer)
         && (transfer.grants().is_empty() || grant_from_headers(headers, transfer).is_some())
@@ -2861,7 +2849,8 @@ async fn get_transfer(
             .as_ref()
             .is_some_and(|u| transfer.owner() == Some(u.id.as_str()) || is_admin(&state, u))
         && (!link_unlocked(&headers, &transfer)
-            || grant_from_headers(&headers, &transfer).is_some_and(|g| g.revoked_at.is_some()))
+            || grant_from_headers(&headers, &transfer).is_some_and(|g| g.revoked_at.is_some())
+            || OffsetDateTime::now_utc() >= transfer.expires_at())
     {
         for file in &mut shown.files {
             file.name = String::new();
@@ -3519,7 +3508,7 @@ async fn serve_file(
         }
         // A look at a file is no download, but it is not a way around the limit
         // either: once the downloads are used up, the preview is closed as well.
-        if !count && !transfer.policy().allows(transfer.downloads()) {
+        if !count && transfer.policy().max_downloads() > 0 {
             return Err(ApiError::Transfer(TransferError::DownloadLimitReached));
         }
         let file = transfer.file(file_id).ok_or(ApiError::FileNotFound)?;

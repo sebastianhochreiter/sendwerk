@@ -212,6 +212,17 @@ jobs:
           NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
         run: bash tests/e2e/run.sh target/x86_64-unknown-linux-musl/release/sendwerk
 
+      - name: independent Keycloak SAML browser sign-in
+        env:
+          NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
+        run: |
+          set -euo pipefail
+          docker run --detach --name sendwerk-keycloak --publish 127.0.0.1:8988:8080 \
+            -v "$GITHUB_WORKSPACE/tests/e2e/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro" \
+            quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm --hostname http://localhost:8988
+          trap 'docker logs sendwerk-keycloak; docker rm -f sendwerk-keycloak' EXIT
+          node tests/e2e/saml_keycloak.js target/x86_64-unknown-linux-musl/release/sendwerk
+
       - name: compare concurrent transfer performance against main
         if: github.event_name == 'pull_request'
         env:

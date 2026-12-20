@@ -252,7 +252,11 @@ async fn a_signed_saml_response_signs_the_user_in() {
     for case in ["tampered", "wrong-cookie", "duplicate"] {
         let start = app
             .clone()
-            .oneshot(Request::get("/auth/saml/login").body(Body::empty()).expect("request"))
+            .oneshot(
+                Request::get("/auth/saml/login")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
             .await
             .expect("start");
         assert_eq!(start.status(), StatusCode::SEE_OTHER);
@@ -268,14 +272,19 @@ async fn a_signed_saml_response_signs_the_user_in() {
             NameId::new("alice@uni.example.at").with_format(NameIdFormat::EmailAddress),
             SystemTime::now(),
         );
-        let built = peer.respond_login(&received, assertion).post().expect("response");
+        let built = peer
+            .respond_login(&received, assertion)
+            .post()
+            .expect("response");
         let form = built.post_form().expect("post");
         let mut fields = Vec::new();
         for field in form.fields() {
             let mut value = field.value().to_string();
             if case == "tampered" && field.name() == "SAMLResponse" {
                 use base64::Engine as _;
-                let bytes = base64::engine::general_purpose::STANDARD.decode(&value).expect("base64");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&value)
+                    .expect("base64");
                 let xml = String::from_utf8(bytes).expect("xml");
                 let modified = xml.replace("alice@uni.example.at", "admin@uni.example.at");
                 assert_ne!(modified, xml);
@@ -291,14 +300,34 @@ async fn a_signed_saml_response_signs_the_user_in() {
             .oneshot(
                 Request::post("/auth/saml/acs")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .header("cookie", if case == "wrong-cookie" { "sendwerk_saml=invalid" } else { &cookie })
+                    .header(
+                        "cookie",
+                        if case == "wrong-cookie" {
+                            "sendwerk_saml=invalid"
+                        } else {
+                            &cookie
+                        },
+                    )
                     .body(Body::from(fields.join("&")))
                     .expect("request"),
             )
             .await
             .expect("response");
-        assert_eq!(response.status(), if case == "duplicate" { StatusCode::BAD_REQUEST } else { StatusCode::UNAUTHORIZED });
-        assert!(!response.headers().get_all("set-cookie").iter().any(|v| v.to_str().unwrap_or("").starts_with("sendwerk_session=")));
+        assert_eq!(
+            response.status(),
+            if case == "duplicate" {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        );
+        assert!(
+            !response
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .any(|v| v.to_str().unwrap_or("").starts_with("sendwerk_session="))
+        );
     }
 
     // A garbage response without a pending request is refused.
