@@ -47,9 +47,13 @@ for every non-draft PR it requests `@coderabbitai review` once per head commit
 using the repository secret `CODERABBIT_TRIGGER_TOKEN` (a human account's
 fine-grained token with Issues and Pull requests write; CodeRabbit ignores bot
 comments),
-waits up to 25 minutes for a review of that exact commit, passes on a clean
+waits up to 90 minutes for a review of that exact commit (the free OSS plan
+allows roughly one review per hour per repository), passes on a clean
 review or only minor/nitpick findings and fails for major/critical, unclassified
-findings or a missing review. It is a finding gate, not an AI approval; do not
+findings or a missing review. For bot-authored PRs (Dependabot and similar)
+CodeRabbit answers "Review skipped."; the gate accepts that explicit answer as
+complete while the normal CI checks still gate the change. It is a finding gate,
+not an AI approval; do not
 require CodeRabbit's own status check (it reports success even with findings).
 
 In Settings → Security and quality, verify that Secret Scanning alerts and push
