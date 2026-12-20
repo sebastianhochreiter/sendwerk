@@ -8,8 +8,8 @@
   "exposable": true,
   "dynamic_config": false,
   "id": "sendwerk",
-  "tipi_version": 9,
-  "version": "0.9.4",
+  "tipi_version": 10,
+  "version": "0.10.1",
   "categories": [
     "data",
     "utilities"
@@ -34,6 +34,6 @@
     "arm64"
   ],
   "created_at": 1797117881249,
-  "updated_at": 1797681600004,
+  "updated_at": 1797724800000,
   "min_tipi_version": "4.8.0"
 }
