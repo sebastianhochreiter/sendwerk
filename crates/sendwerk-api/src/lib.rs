@@ -316,9 +316,6 @@ impl AppState {
                 }
             }
         }
-        if apikeys::active_key(&self.db, headers).is_some() {
-            return true;
-        }
         query.is_some_and(|value| auth::ct_eq(value, expected))
     }
 
@@ -355,7 +352,10 @@ impl AppState {
     }
 
     fn upload_lock(&self, id: TransferId) -> Arc<tokio::sync::RwLock<()>> {
-        let mut locks = self.upload_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = self
+            .upload_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(lock) = locks.get(&id).and_then(std::sync::Weak::upgrade) {
             return lock;
         }
@@ -431,7 +431,11 @@ async fn require_access(State(state): State<AppState>, request: Request, next: N
         .uri()
         .query()
         .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("code=")));
-    if state.is_authorized(request.headers(), from_query)
+    if request
+        .extensions()
+        .get::<apikeys::AuthenticatedKey>()
+        .is_some()
+        || state.is_authorized(request.headers(), from_query)
         || vouchers::access_allowed(&state, request.headers())
     {
         return next.run(request).await;
@@ -2233,7 +2237,10 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/saml/login", get(saml::start))
         .route("/auth/saml/metadata", get(saml::metadata))
         .route("/auth/oidc/callback", get(oidc::callback))
-        .route("/auth/saml/acs", post(saml::acs).layer(DefaultBodyLimit::max(256 * 1024)))
+        .route(
+            "/auth/saml/acs",
+            post(saml::acs).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))
         .route(

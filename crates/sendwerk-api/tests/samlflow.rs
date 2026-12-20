@@ -221,13 +221,17 @@ async fn a_signed_saml_response_signs_the_user_in() {
         .to_string();
 
     // The signed response cannot be replayed, even with its original cookie.
-    let replay = app.clone().oneshot(
-        Request::post("/auth/saml/acs")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("cookie", &cookie)
-            .body(Body::from(body))
-            .expect("request"),
-    ).await.expect("response");
+    let replay = app
+        .clone()
+        .oneshot(
+            Request::post("/auth/saml/acs")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("cookie", &cookie)
+                .body(Body::from(body))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
     assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
 
     // 4. The session works and the account carries the SAML identity.
@@ -243,6 +247,59 @@ async fn a_signed_saml_response_signs_the_user_in() {
         .expect("my page");
     assert_eq!(my.status(), StatusCode::OK);
     assert!(my.headers().get("content-type").is_some());
+
+    // Each negative case starts a fresh request, avoiding a replay-only test.
+    for case in ["tampered", "wrong-cookie", "duplicate"] {
+        let start = app
+            .clone()
+            .oneshot(Request::get("/auth/saml/login").body(Body::empty()).expect("request"))
+            .await
+            .expect("start");
+        assert_eq!(start.status(), StatusCode::SEE_OTHER);
+        let location = start.headers()["location"].to_str().expect("location");
+        let query = location.split_once('?').expect("query").1.to_string();
+        let cookie = start.headers()["set-cookie"].to_str().expect("cookie");
+        let cookie = cookie.split(';').next().expect("pair").to_string();
+        let received = peer
+            .receive_login(Duration::from_secs(300))
+            .redirect(query, &mut idp_cache)
+            .expect("valid authn request");
+        let assertion = SsoAssertion::new(
+            NameId::new("alice@uni.example.at").with_format(NameIdFormat::EmailAddress),
+            SystemTime::now(),
+        );
+        let built = peer.respond_login(&received, assertion).post().expect("response");
+        let form = built.post_form().expect("post");
+        let mut fields = Vec::new();
+        for field in form.fields() {
+            let mut value = field.value().to_string();
+            if case == "tampered" && field.name() == "SAMLResponse" {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD.decode(&value).expect("base64");
+                let xml = String::from_utf8(bytes).expect("xml");
+                let modified = xml.replace("alice@uni.example.at", "admin@uni.example.at");
+                assert_ne!(modified, xml);
+                value = base64::engine::general_purpose::STANDARD.encode(modified);
+            }
+            fields.push(format!("{}={}", urlencode(field.name()), urlencode(&value)));
+        }
+        if case == "duplicate" {
+            fields.push("SAMLResponse=invalid".to_string());
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/auth/saml/acs")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", if case == "wrong-cookie" { "sendwerk_saml=invalid" } else { &cookie })
+                    .body(Body::from(fields.join("&")))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), if case == "duplicate" { StatusCode::BAD_REQUEST } else { StatusCode::UNAUTHORIZED });
+        assert!(!response.headers().get_all("set-cookie").iter().any(|v| v.to_str().unwrap_or("").starts_with("sendwerk_session=")));
+    }
 
     // A garbage response without a pending request is refused.
     let response = app

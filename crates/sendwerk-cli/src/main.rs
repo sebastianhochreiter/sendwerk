@@ -707,7 +707,10 @@ fn main() {
                 .positional
                 .first()
                 .ok_or("verify-receipt needs a JSON file")?;
-            let key = options.public_key.as_deref().ok_or("verify-receipt requires --public-key from a trusted source")?;
+            let key = options
+                .public_key
+                .as_deref()
+                .ok_or("verify-receipt requires --public-key from a trusted source")?;
             let receipt = verify_receipt(Path::new(path), Some(key))?;
             Ok(json!({ "valid": true, "receipt": receipt }))
         }

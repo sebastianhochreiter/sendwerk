@@ -558,18 +558,63 @@ mod tests {
     }
 
     #[test]
+    fn stale_api_key_touch_cannot_restore_revoked_credentials() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let mut key = ApiKey {
+            id: "key".into(),
+            owner: "owner".into(),
+            email: "owner@example.org".into(),
+            name: "test".into(),
+            key_hash: "hash".into(),
+            scopes: vec!["transfer:read".into()],
+            created_at: 1,
+            expires_at: None,
+            revoked_at: None,
+            last_used_at: None,
+        };
+        store.insert_api_key(&key).expect("key");
+        assert!(store.revoke_api_key("owner", "key", 2).expect("revoke"));
+        store.touch_api_key(&mut key);
+        let persisted = store.api_key_by_hash("hash").expect("read").expect("key");
+        assert_eq!(persisted.revoked_at, Some(2));
+        drop(store);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn saml_provisioning_never_replaces_an_existing_or_disabled_account() {
         let path = path();
         let store = Store::open(&path).expect("open");
         let local = User::new("local@example.org", "local", Some("hash".into()));
         store.upsert_user(&local).expect("local");
-        assert!(store.saml_user(&local.email, "idp", "subject", false).is_err());
-        let mut federated = store.saml_user("saml@example.org", "idp", "subject", false).expect("new identity");
-        assert_eq!(store.saml_user(&federated.email, "idp", "subject", false).expect("same").id, federated.id);
-        assert!(store.saml_user(&federated.email, "idp", "other", false).is_err());
+        assert!(
+            store
+                .saml_user(&local.email, "idp", "subject", false)
+                .is_err()
+        );
+        let mut federated = store
+            .saml_user("saml@example.org", "idp", "subject", false)
+            .expect("new identity");
+        assert_eq!(
+            store
+                .saml_user(&federated.email, "idp", "subject", false)
+                .expect("same")
+                .id,
+            federated.id
+        );
+        assert!(
+            store
+                .saml_user(&federated.email, "idp", "other", false)
+                .is_err()
+        );
         federated.disabled = true;
         store.upsert_user(&federated).expect("disable");
-        assert!(store.saml_user(&federated.email, "idp", "subject", false).is_err());
+        assert!(
+            store
+                .saml_user(&federated.email, "idp", "subject", false)
+                .is_err()
+        );
         drop(store);
         std::fs::remove_file(path).ok();
     }
@@ -1002,18 +1047,29 @@ impl Store {
     }
 
     /// Resolve and provision a federated identity in one durable transaction.
-    pub fn saml_user(&self, email: &str, issuer: &str, subject: &str, admin: bool) -> Result<User, DbError> {
+    pub fn saml_user(
+        &self,
+        email: &str,
+        issuer: &str,
+        subject: &str,
+        admin: bool,
+    ) -> Result<User, DbError> {
         let write = self.database.begin_write()?;
         let user;
         {
             let mut table = write.open_table(USERS)?;
-            let existing = table.get(email)?
+            let existing = table
+                .get(email)?
                 .map(|value| serde_json::from_str::<User>(value.value()))
                 .transpose()?;
             let mut found = match existing {
-                Some(user) if !user.disabled
-                    && user.issuer.as_deref() == Some(issuer)
-                    && user.subject.as_deref() == Some(subject) => user,
+                Some(user)
+                    if !user.disabled
+                        && user.issuer.as_deref() == Some(issuer)
+                        && user.subject.as_deref() == Some(subject) =>
+                {
+                    user
+                }
                 Some(_) => return Err(DbError::Backend("identity not linked or disabled".into())),
                 None => User::new(email, email, None),
             };

@@ -37,16 +37,24 @@ def benchmark(server):
     else:
         raise RuntimeError("server not ready")
 
+    size = int(os.environ.get("SENDWERK_BENCH_MIB", "24"))
+    chunk = 2 if size >= 2 else 1
+    assert size % chunk == 0
     tid = call("/rest/transfer", {})["id"]
     root = "/rest/transfer/" + tid
-    item = call(root + "/file", {"name": "bench.bin", "size": 24*mib, "chunk_size": 2*mib})
+    item = call(root + "/file", {"name": "bench.bin", "size": size*mib, "chunk_size": chunk*mib})
     fid = item["file_id"]
     digest = hashlib.sha256()
-    for i in range(12):
-        data = bytes([i]) * (2*mib)
-        digest.update(data)
-        call(f"{root}/file/{fid}/chunk/{i}", data, "PUT")
-    call(root + "/complete", {})
+    data = [bytes([i % 256]) * (chunk*mib) for i in range(size // chunk)]
+    for block in data:
+        digest.update(block)
+    def upload(i):
+        call(f"{root}/file/{fid}/chunk/{i}", data[i], "PUT")
+    started = time.perf_counter()
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        list(pool.map(upload, range(len(data))))
+    print(f"parallel-upload 3 workers {size / (time.perf_counter() - started):.1f} MiB/s")
+    call(root + "/complete", {"sha256": {fid: digest.hexdigest()}})
 
     def download(_):
         actual = hashlib.sha256()
@@ -56,14 +64,14 @@ def benchmark(server):
         if actual.digest() != digest.digest():
             raise ValueError("download mismatch")
 
-    for clients in (1, 8):
+    for clients in map(int, os.environ.get("SENDWERK_BENCH_CLIENTS", "1,8").split(",")):
         rates = []
         for _ in range(3):
             start = time.perf_counter()
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 list(pool.map(download, range(clients)))
             elapsed = time.perf_counter() - start
-            rates.append(round(24 * clients / elapsed, 1))
+            rates.append(round(size * clients / elapsed, 1))
         status = Path(f"/proc/{server.pid}/status").read_text().splitlines()
         peak = next(line for line in status if line.startswith("VmHWM:"))
         print(f"download-bench clients={clients} {statistics.median(rates)} MiB/s "

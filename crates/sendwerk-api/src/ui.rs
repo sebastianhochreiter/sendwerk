@@ -2646,9 +2646,9 @@ pub fn receipt_page(
         note = note,
         receipt = escape(receipt_pretty),
         hint = if de {
-            "Ohne diesen Server prüfbar: receipt_json mit public_key und Ed25519-Signatur (z. B. per sendwerk-cli verify-receipt)."
+            "Offline prüfbar mit dem unabhängig bezogenen öffentlichen Schlüssel des Betreibers (sendwerk-cli verify-receipt --public-key HEX)."
         } else {
-            "Verifiable without this server: receipt_json with public_key and Ed25519 signature (e.g. sendwerk-cli verify-receipt)."
+            "Verify offline using the operator’s independently trusted public key (sendwerk-cli verify-receipt --public-key HEX)."
         },
         prefix = prefix,
         id = escape(id),

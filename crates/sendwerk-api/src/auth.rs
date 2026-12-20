@@ -338,9 +338,7 @@ pub fn start_session(db: &Store, user: &User) -> Result<String, String> {
 pub async fn current_user(db: &Arc<Store>, headers: &HeaderMap) -> Option<User> {
     // Long lived API key first: an automated client usually sends no cookie.
     if crate::apikeys::bearer(headers).is_some() {
-        let key = crate::apikeys::active_key(db, headers)?;
-        let user = db.user_by_id(&key.owner).ok()??;
-        return (!user.disabled).then_some(user);
+        return None;
     }
     let key = token_key(&token_from(headers)?);
     let (user_id, expires_at) = db.session_user(&key).ok()??;
@@ -365,6 +363,9 @@ impl FromRequestParts<super::AppState> for CurrentUser {
         parts: &mut Parts,
         state: &super::AppState,
     ) -> Result<Self, Self::Rejection> {
+        if let Some(auth) = parts.extensions.get::<crate::apikeys::AuthenticatedKey>() {
+            return Ok(CurrentUser(Some(auth.user.clone())));
+        }
         Ok(CurrentUser(current_user(&state.db, &parts.headers).await))
     }
 }

@@ -2075,14 +2075,24 @@ async fn an_encrypted_transfer_is_opaque_to_the_server() {
     let uri = format!("/download/{id}/{file_id}");
     let (status, headers, _) = raw(
         &app,
-        Request::get(&uri).header("x-sendwerk-resume", "new").body(Body::empty()).expect("request"),
-    ).await;
+        Request::get(&uri)
+            .header("x-sendwerk-resume", "new")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    let ticket = headers["x-sendwerk-resume"].to_str().expect("ticket").to_string();
-    let resume = || Request::get(&uri)
-        .header("x-sendwerk-resume", &ticket)
-        .header("range", "bytes=10-")
-        .body(Body::empty()).expect("request");
+    let ticket = headers["x-sendwerk-resume"]
+        .to_str()
+        .expect("ticket")
+        .to_string();
+    let resume = || {
+        Request::get(&uri)
+            .header("x-sendwerk-resume", &ticket)
+            .header("range", "bytes=10-")
+            .body(Body::empty())
+            .expect("request")
+    };
     let (status, headers, bytes) = raw(&app, resume()).await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(headers["content-range"], "bytes 10-37/38");

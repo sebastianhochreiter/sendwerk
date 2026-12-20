@@ -212,6 +212,25 @@ jobs:
           NODE_PATH: ${{ github.workspace }}/tests/e2e/node_modules
         run: bash tests/e2e/run.sh target/x86_64-unknown-linux-musl/release/sendwerk
 
+      - name: compare concurrent transfer performance against main
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SENDWERK_BENCH_MIB: "8"
+          SENDWERK_BENCH_CLIENTS: "10,50,100"
+        run: |
+          set -euo pipefail
+          cp target/x86_64-unknown-linux-musl/release/sendwerk "$RUNNER_TEMP/sendwerk-candidate"
+          git fetch --no-tags origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/sendwerk-base" "$BASE_SHA"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --manifest-path "$RUNNER_TEMP/sendwerk-base/Cargo.toml" --release --locked --target x86_64-unknown-linux-musl
+          {
+            echo '### Baseline performance'
+            python3 tests/e2e/download_bench.py target/x86_64-unknown-linux-musl/release/sendwerk
+            echo '### Candidate performance'
+            python3 tests/e2e/download_bench.py "$RUNNER_TEMP/sendwerk-candidate"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Zwei Grenzen, die still verrutschen, wenn niemand sie bewacht: die Größe der
   # Binary und ihre Abhängigkeiten. 5 MiB ist die Zusage an die Pods, auf denen
   # das läuft; wird sie gerissen, scheitert der Merge und nicht der Kunde.

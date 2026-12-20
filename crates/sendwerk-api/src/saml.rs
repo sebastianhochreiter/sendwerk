@@ -192,14 +192,20 @@ impl SamlState {
             .name_id()
             .map(|name| name.value().to_string())
             .ok_or("the identity provider sent no stable NameID")?;
-        if email.len() > 254 || email.matches('@').count() != 1
-            || email.starts_with('@') || email.ends_with('@')
+        if email.len() > 254
+            || email.matches('@').count() != 1
+            || email.starts_with('@')
+            || email.ends_with('@')
             || email.chars().any(|c| c.is_whitespace() || c.is_control())
-            || subject.is_empty() || subject.len() > 1024
+            || subject.is_empty()
+            || subject.len() > 1024
         {
             return Err("invalid SAML identity".into());
         }
-        state.db.saml_user(&email, &self.issuer, &subject, admin).map_err(|e| e.to_string())
+        state
+            .db
+            .saml_user(&email, &self.issuer, &subject, admin)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -245,7 +251,11 @@ pub(crate) async fn start(
     let now = OffsetDateTime::now_utc().unix_timestamp();
     saml.prune(now);
     let block = state.block_of(&headers, peer);
-    if state.login_limit.check_with(&format!("saml:{block}"), now, 30, 600).is_err() {
+    if state
+        .login_limit
+        .check_with(&format!("saml:{block}"), now, 30, 600)
+        .is_err()
+    {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let started = match saml.sp.identity_provider(&saml.idp).login().redirect() {
@@ -382,9 +392,17 @@ pub(crate) async fn acs(
     let verifier = Arc::clone(saml);
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mut replay = verifier.replay.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        verifier.sp.identity_provider(&verifier.idp).finish_login(&pending).post(fields, &mut *replay)
-    }).await;
+        let mut replay = verifier
+            .replay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        verifier
+            .sp
+            .identity_provider(&verifier.idp)
+            .finish_login(&pending)
+            .post(fields, &mut *replay)
+    })
+    .await;
     let session = match result {
         Ok(Ok(session)) => session,
         Ok(Err(error)) => {

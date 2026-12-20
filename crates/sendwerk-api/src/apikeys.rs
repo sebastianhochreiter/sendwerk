@@ -46,10 +46,17 @@ fn hash_key(token: &str) -> String {
 /// The active key behind the Authorization header, if any. Also records the
 /// last use (at most every five minutes, so a busy key is not a write per
 /// request).
-pub fn active_key(db: &Store, headers: &axum::http::HeaderMap) -> Option<ApiKey> {
+#[derive(Clone)]
+pub struct AuthenticatedKey {
+    pub key: ApiKey,
+    pub user: sendwerk_db::User,
+}
+
+pub fn active_key(db: &Store, headers: &axum::http::HeaderMap) -> Option<AuthenticatedKey> {
     let token = bearer(headers)?;
     let mut key = db.api_key_by_hash(&hash_key(&token)).ok().flatten()?;
-    if db.user_by_id(&key.owner).ok().flatten()?.disabled {
+    let user = db.user_by_id(&key.owner).ok().flatten()?;
+    if user.disabled {
         return None;
     }
     let now = OffsetDateTime::now_utc().unix_timestamp();
@@ -57,7 +64,7 @@ pub fn active_key(db: &Store, headers: &axum::http::HeaderMap) -> Option<ApiKey>
         return None;
     }
     db.touch_api_key(&mut key);
-    Some(key)
+    Some(AuthenticatedKey { key, user })
 }
 
 /// Creates a new key. Returns the stored row and the one time plain secret.
@@ -117,11 +124,13 @@ impl FromRequestParts<AppState> for ApiScopes {
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &AppState,
+        _state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         Ok(ApiScopes(bearer(&parts.headers).map(|_| {
-            active_key(&state.db, &parts.headers)
-                .map(|key| key.scopes)
+            parts
+                .extensions
+                .get::<AuthenticatedKey>()
+                .map(|auth| auth.key.scopes.clone())
                 .unwrap_or_default()
         })))
     }
@@ -151,7 +160,7 @@ pub fn require(scopes: &ApiScopes, wanted: &str, signed_in: bool) -> Result<(), 
 /// Bearer credentials may access only scoped API routes and owned transfers.
 pub(crate) async fn guard(
     axum::extract::State(state): axum::extract::State<AppState>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
@@ -159,11 +168,12 @@ pub(crate) async fn guard(
     if bearer(request.headers()).is_none() {
         return next.run(request).await;
     }
-    let Some(key) = active_key(&state.db, request.headers()) else {
+    let Some(auth) = active_key(&state.db, request.headers()) else {
         return ApiError::Unauthorized.into_response();
     };
     let path = request.uri().path();
     if path == "/rest/transfer" || path == "/rest/transfers" {
+        request.extensions_mut().insert(auth);
         return next.run(request).await;
     }
     let id = path
@@ -177,17 +187,19 @@ pub(crate) async fn guard(
     let Ok(Some(transfer)) = state.transfers.get(id) else {
         return ApiError::TransferNotFound.into_response();
     };
-    if transfer.owner() != Some(key.owner.as_str()) {
+    if transfer.owner() != Some(auth.key.owner.as_str()) {
         return ApiError::Forbidden.into_response();
     }
     if path.starts_with("/download/")
-        && !key
+        && !auth
+            .key
             .scopes
             .iter()
             .any(|scope| scope == SCOPE_READ || scope == SCOPE_ADMIN)
     {
         return ApiError::Forbidden.into_response();
     }
+    request.extensions_mut().insert(auth);
     next.run(request).await
 }
 
