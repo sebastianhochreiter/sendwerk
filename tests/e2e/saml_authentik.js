@@ -7,6 +7,7 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const https = require("https");
+const { inflateRawSync } = require("node:zlib");
 const assert = require("assert/strict");
 
 const { IDP, SP: sp, ACS, AUDIENCE, config, childEnv, verifyProvider, withOverride } = require("./saml_authentik_helpers");
@@ -46,9 +47,21 @@ function rawPost(body, cookie) {
 }
 // Check the actual fresh response, not merely the resulting HTTP status. XML
 // inspection here does not replace Sendwerk's cryptographic validation.
-async function inspectResponse(postData, { audience = AUDIENCE, expired = false } = {}) {
+async function inspectResponse(postData, { audience = AUDIENCE, expired = false } = {}, outbound) {
   const params = new URLSearchParams(postData);
-  assert(params.get("SAMLResponse") && params.get("RelayState"), "SAML response/relay state missing");
+  assert(params.get("SAMLResponse") && outbound?.get("SAMLRequest"), "SAML request/response missing");
+  // RelayState is optional in SAML; if sent by the SP it must come back unchanged.
+  if (outbound.has("RelayState")) {
+    assert(params.get("RelayState") === outbound.get("RelayState"), "RelayState did not match");
+  }
+  const requestXml = inflateRawSync(Buffer.from(outbound.get("SAMLRequest"), "base64"),
+    { maxOutputLength: 1024 * 1024 }).toString("utf8");
+  const requestId = await parser.evaluate(xml => {
+    const root = new DOMParser().parseFromString(xml, "text/xml").documentElement;
+    if (root.localName !== "AuthnRequest" || root.namespaceURI !== "urn:oasis:names:tc:SAML:2.0:protocol") return null;
+    return root.getAttribute("ID");
+  }, requestXml);
+  assert(requestId, "No outbound AuthnRequest ID");
   const xml = Buffer.from(params.get("SAMLResponse"), "base64").toString("utf8");
   const result = await parser.evaluate(xml => {
     const doc = new DOMParser().parseFromString(xml, "text/xml");
@@ -71,7 +84,8 @@ async function inspectResponse(postData, { audience = AUDIENCE, expired = false 
       expiry: Date.parse(conditions?.getAttribute("NotOnOrAfter")),
     };
   }, xml);
-  assert(result?.success && result.signed && result.inResponseTo, "Expected successful, signed SP-initiated assertion");
+  assert(result?.success && result.signed && result.inResponseTo === requestId,
+    "Expected signed assertion correlated to the fresh SP request");
   assert.equal(result.destination, ACS);
   assert.deepEqual(result.audiences, [audience]);
   assert(Number.isFinite(result.expiry) && (expired ? result.expiry < Date.now() : result.expiry > Date.now()),
@@ -90,7 +104,11 @@ async function loginFlow(options = {}) {
     return [IDP, sp].includes(url.origin) ? route.continue() : route.abort();
   });
   const page = await context.newPage();
-  let acsRequest = null;
+  let acsRequest = null, outbound = null;
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.origin === IDP && url.searchParams.has("SAMLRequest")) outbound = url.searchParams;
+  });
   if (options.tamper) {
     await page.route(ACS, async route => {
       const request = route.request();
@@ -111,14 +129,14 @@ async function loginFlow(options = {}) {
     const response = await acs;
     const request = response.request();
     assert(stateCookie?.value, "Fresh SAML state cookie missing");
-    await inspectResponse(request.postData(), options);
+    await inspectResponse(request.postData(), options, outbound);
     return { context, page, response, request, stateCookie };
   } else {
     await page.locator("#ak-stage-password-input").press("Enter");
     for (let i = 0; i < 100 && !acsRequest; i++) await sleep(100);
     assert(acsRequest, "ACS request was not intercepted");
     const params = new URLSearchParams(acsRequest.postData);
-    const xml = await inspectResponse(acsRequest.postData);
+    const xml = await inspectResponse(acsRequest.postData, {}, outbound);
     assert(acsRequest.cookie.includes("sendwerk_saml="), "Fresh SAML state cookie missing");
     // Flip characters inside the first SignatureValue element.
     const tampered = xml.replace(/<([^:>]*:)?SignatureValue>([^<]+)<\/([^:>]*:)?SignatureValue>/, (m, p1, value, p2) => {
@@ -192,7 +210,7 @@ async function loginFlow(options = {}) {
   const replayCookie = `sendwerk_saml=${ok.stateCookie.value}`;
   const replay = await rawPost(ok.request.postData(), replayCookie);
   assert.equal(replay.status, 401);
-  assert.equal(replay.body, "unknown or expired SAML request");
+  assert(replay.body === "unknown or expired SAML request", "Replay was not rejected by pending-state validation");
   await ok.context.close();
   console.log("2. Replayed SAML response refused: 401");
 
@@ -202,7 +220,7 @@ async function loginFlow(options = {}) {
     const wrong = await loginFlow({ audience: foreign });
     try {
       assert.equal(wrong.response.status(), 401);
-      assert.equal(await wrong.response.text(), "SAML response refused");
+      assert(await wrong.response.text() === "SAML response refused", "Wrong audience did not reach SAML validation");
       assert(!(await wrong.context.cookies(sp)).some(c => c.name === "sendwerk_session"));
       console.log("3. Signed assertion with wrong audience refused: 401");
     } finally { await wrong.context.close(); }
@@ -213,7 +231,7 @@ async function loginFlow(options = {}) {
     const expired = await loginFlow({ expired: true });
     try {
       assert.equal(expired.response.status(), 401);
-      assert.equal(await expired.response.text(), "SAML response refused");
+      assert(await expired.response.text() === "SAML response refused", "Expired assertion did not reach SAML validation");
       assert(!(await expired.context.cookies(sp)).some(c => c.name === "sendwerk_session"));
       console.log("4. Signed assertion with expired condition refused: 401");
     } finally { await expired.context.close(); }
@@ -222,7 +240,7 @@ async function loginFlow(options = {}) {
   // 5. Tampered signature in a freshly signed assertion.
   const tampered = await loginFlow({ tamper: true });
   assert.equal(tampered.status, 401);
-  assert.equal(tampered.body, "SAML response refused");
+  assert(tampered.body === "SAML response refused", "Tampered signature did not reach SAML validation");
   console.log("5. Tampered XML signature refused: 401");
 
   // A fresh successful sign-in proves the fixture settings were restored.

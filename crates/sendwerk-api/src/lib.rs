@@ -997,17 +997,22 @@ async fn unlock_transfer(
 /// sampling over 0..250 keeps every digit equally likely; a fixed modulo would
 /// make six digits a bit more common than the other four.
 fn random_digits(count: usize) -> String {
-    use rand::RngCore;
+    use rand::TryRng;
     let mut out = String::with_capacity(count);
-    for _ in 0..count {
-        let digit = loop {
-            let mut byte = [0u8; 1];
-            rand::rngs::OsRng.fill_bytes(&mut byte);
-            if byte[0] < 250 {
-                break byte[0] % 10;
+    // Batch the reads: normally one OS call is enough for the eight-digit code.
+    while out.len() < count {
+        let mut bytes = [0u8; 16];
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut bytes)
+            .expect("OS randomness unavailable");
+        for byte in bytes {
+            if byte < 250 {
+                out.push(char::from(b'0' + byte % 10));
+                if out.len() == count {
+                    break;
+                }
             }
-        };
-        out.push(char::from(b'0' + digit));
+        }
     }
     out
 }
@@ -4275,10 +4280,12 @@ pub(crate) fn random_code() -> String {
     // 96 bits from the operating system, hex, which is what an operator can copy
     // without mistyping it. If the system has no randomness there is no honest
     // code to hand out, so this stops instead of printing a guessable one.
-    use rand::RngCore;
+    use rand::TryRng;
     use std::fmt::Write as _;
     let mut bytes = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("OS randomness unavailable");
     let mut out = String::with_capacity(24);
     for byte in bytes {
         let _ = write!(out, "{byte:02x}");
@@ -4331,6 +4338,15 @@ fn chunk_ranges_reuse_whole_buffers_and_clip_the_edges() {
 #[cfg(test)]
 mod first_run_tests {
     use super::*;
+
+    #[test]
+    fn random_decimal_codes_have_the_requested_format() {
+        for count in [0, 1, 8, 16, 33] {
+            let digits = random_digits(count);
+            assert_eq!(digits.len(), count);
+            assert!(digits.bytes().all(|b| b.is_ascii_digit()));
+        }
+    }
 
     // A pod nobody configured by hand needs a way in that survives a restart.
     #[test]
