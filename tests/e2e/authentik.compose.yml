@@ -1,0 +1,50 @@
+# Disposable CI fixture only. No Docker socket, host mounts or production credentials.
+services:
+  postgresql:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${FIXTURE_DB_PASSWORD:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d authentik -U authentik"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    volumes:
+      - database:/var/lib/postgresql/data
+  server:
+    image: ghcr.io/goauthentik/server:2026.11.1
+    command: server
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    environment: &common
+      AUTHENTIK_POSTGRESQL__HOST: postgresql
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${FIXTURE_DB_PASSWORD:?}
+      AUTHENTIK_SECRET_KEY: ${FIXTURE_SECRET_KEY:?}
+      AUTHENTIK_WEB__BASE_URL: http://localhost:8988
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    ports:
+      - "127.0.0.1:8988:9000"
+    shm_size: 512mb
+    volumes:
+      - data:/data
+  worker:
+    image: ghcr.io/goauthentik/server:2026.11.1
+    command: worker
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    environment:
+      <<: *common
+      AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_TOKEN:?}
+      AUTHENTIK_BOOTSTRAP_EMAIL: admin@example.test
+    shm_size: 512mb
+    volumes:
+      - data:/data
+volumes:
+  database:
+  data:

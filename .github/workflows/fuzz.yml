@@ -1,0 +1,42 @@
+name: fuzz
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/sendwerk-core/**"
+      - "crates/sendwerk-api/src/saml.rs"
+      - "fuzz/**"
+      - "Cargo.lock"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    - cron: "23 4 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: install pinned fuzz toolchain
+        run: |
+          rustup toolchain install nightly-2026-12-01 --profile minimal
+          cargo +nightly-2026-12-01 install cargo-fuzz --version 0.13.2 --locked
+      - name: bounded fuzzing
+        run: |
+          set -euo pipefail
+          for target in chunk_grid ids saml_metadata; do
+            cargo +nightly-2026-12-01 fuzz run "$target" -- -max_total_time=60 -max_len=4096 -timeout=5
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: fuzz-crash-inputs
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -11,6 +11,9 @@ on:
     branches: [main]
     paths:
       - Cargo.lock
+      - Cargo.toml
+      - "crates/**/Cargo.toml"
+      - scripts/ci/install-tools.sh
       - Dockerfile
       - .github/workflows/security.yml
   workflow_dispatch:
@@ -40,8 +43,8 @@ jobs:
         run: docker build -t sendwerk:scan .
       - name: no fixable high or critical vulnerabilities
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            ghcr.io/aquasecurity/trivy:0.58.1 image \
+          bash scripts/ci/install-tools.sh trivy "$RUNNER_TEMP/ci-tools"
+          "$RUNNER_TEMP/ci-tools/trivy" image --image-src docker \
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 sendwerk:scan
 
   # Ändert absichtlich den Code und prüft, ob ein Test es merkt. Überlebende

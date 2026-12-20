@@ -90,17 +90,19 @@ sync_pr() (
   fi
   # Fine-grained personal tokens support the Actions API. The Checks API
   # would require a GitHub App. Match the exact PR head and workflow file.
-  workflow=.github/workflows/checks.yml
-  if [[ $remote != "$repo" ]]; then workflow=.github/workflows/test.yml; fi
+  workflows='[".github/workflows/checks.yml",".github/workflows/quality.yml",".github/workflows/codeql.yml"]'
+  if [[ $remote != "$repo" ]]; then workflows='[".github/workflows/test.yml"]'; fi
   for attempt in {1..100}; do
     runs=$(gh api "repos/$remote/actions/runs?head_sha=$sha&event=pull_request" --jq '.workflow_runs')
     if jq -e 'any(.[]; .status=="completed" and .conclusion!="success" and .conclusion!="skipped")' \
         <<<"$runs" >/dev/null; then
       echo "::error::Failed checks on $pr"; exit 1
     fi
-    if jq -e --arg workflow "$workflow" '
-        any(.[]; .path==$workflow and .conclusion=="success") and
-        all(.[]; .status=="completed")' <<<"$runs" >/dev/null; then
+    if jq -e --argjson workflows "$workflows" '
+        . as $runs |
+        all($workflows[]; . as $workflow |
+          any($runs[]; .path==$workflow and .conclusion=="success")) and
+        all($runs[]; .status=="completed")' <<<"$runs" >/dev/null; then
       test "$(latest)" = "$tag"
       test "$(gh api "repos/$remote/branches/main" --jq .commit.sha)" = "$(git rev-parse HEAD^)"
       gh api -X PUT "repos/$remote/pulls/${pr##*/}/merge" -f sha="$sha" -f merge_method=squash |

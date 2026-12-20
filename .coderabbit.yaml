@@ -1,0 +1,24 @@
+# Free OSS reviews; advisory only. No merge or change-request automation.
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "crates/sendwerk-api/**"
+      instructions: |
+        Prioritize authentication and authorization boundaries, SAML/OIDC
+        validation, replay protection, rate limits, file handling, and safe
+        resource consumption. Cite concrete evidence; avoid speculative findings.
+    - path: "crates/sendwerk-core/**"
+      instructions: Check invariants, overflow, error paths, and allocation costs.
+    - path: "crates/sendwerk-db/**"
+      instructions: Preserve on-disk compatibility and transactional consistency.
+    - path: ".github/workflows/**"
+      instructions: |
+        Review least privilege, untrusted PR inputs, immutable dependencies,
+        artifact integrity, and release ordering. Never suggest leaking secrets.
+    - path: "tests/**"
+      instructions: Check meaningful assertions, negative paths, and test isolation.
