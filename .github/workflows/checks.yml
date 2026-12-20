@@ -202,6 +202,11 @@ jobs:
 
       # Der Upload laeuft im echten Browser, weil er JavaScript ist, das kein
       # Rust-Test sieht. Die Version ist festgelegt, nichts wird ungeprueft geholt.
+      - name: manual Authentik harness guardrails
+        run: |
+          node --check tests/e2e/saml_authentik.js
+          node --test tests/e2e/saml_authentik_helpers.test.js
+
       - name: a browser for the upload flow
         run: |
           npm ci --prefix tests/e2e
