@@ -92,9 +92,16 @@ async function main() {
   const marker = `<!-- sendwerk-coderabbit-gate:${headSha} -->`;
   const issueComments = await all(`${base}/issues/${pr}/comments`);
   if (!issueComments.some((comment) => String(comment.body || "").includes(marker))) {
+    // CodeRabbit ignores trigger comments written by bot accounts, so the
+    // comment must be posted as a human account (CODERABBIT_TRIGGER_TOKEN).
+    const trigger = process.env.CODERABBIT_TRIGGER_TOKEN;
+    if (!trigger) {
+      console.error("CODERABBIT_TRIGGER_TOKEN is not set; CodeRabbit ignores bot comments.");
+      process.exit(1);
+    }
     await api(`${base}/issues/${pr}/comments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${trigger}` },
       body: JSON.stringify({ body: `@coderabbitai review\n\n${marker}` }),
     });
     console.log(`requested CodeRabbit review for ${headSha}`);
