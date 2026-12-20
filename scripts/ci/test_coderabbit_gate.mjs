@@ -17,6 +17,10 @@ test("severity badge is read from the CodeRabbit comment", () => {
   assert.equal(inlineSeverity("**Minor** · **Functional Correctness** · **Quick win**"), "minor");
   assert.equal(inlineSeverity("**⚠️ Critical** something"), null);
   assert.equal(inlineSeverity("**Major** · Security"), "major");
+  assert.equal(
+    inlineSeverity("**<picture><img src=\"x\" alt=\"\"></picture> Minor** · **Stability**"),
+    "minor",
+  );
 });
 
 test("summary blocking lines are detected", () => {

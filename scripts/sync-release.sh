@@ -119,6 +119,10 @@ sync_pr() (
           jq -e '.merged == true'
         exit 0
       fi
+      if [[ $verdict == completed\ * && $verdict != "completed success" ]]; then
+        echo "::error::CodeRabbit verdict failed on $pr ($verdict)"
+        exit 1
+      fi
       echo "Waiting for CodeRabbit verdict on $pr ($verdict)"
     fi
     sleep 12

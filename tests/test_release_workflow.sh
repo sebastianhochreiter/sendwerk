@@ -47,6 +47,13 @@ test ! -f "$tmp/store"
 git switch main
 echo update >> README.md
 git branch -D "$(git branch --list 'release-sync/*' | xargs)"
+if RESULT=success VERDICT="completed failure" bash scripts/sync-release.sh publish >"$tmp/verdict.log"; then exit 1; fi
+grep -q "CodeRabbit verdict failed" "$tmp/verdict.log"
+test ! -f "$tmp/merged"
+test ! -f "$tmp/store"
+git switch main
+echo update >> README.md
+git branch -D "$(git branch --list 'release-sync/*' | xargs)"
 code=0
 RESULT=success bash scripts/sync-release.sh publish || code=$?
 test "$code" = 23
