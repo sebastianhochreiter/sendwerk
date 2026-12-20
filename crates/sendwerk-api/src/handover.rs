@@ -117,10 +117,11 @@ pub(crate) async fn verify_page(
     };
     let parsed: serde_json::Value =
         serde_json::from_str(&envelope).unwrap_or(serde_json::Value::Null);
-    let (valid, note) = match receipt::verify_envelope_with_key(&parsed, &state.receipt_key.public_key()) {
-        Ok(_) => (true, String::new()),
-        Err(error) => (false, error),
-    };
+    let (valid, note) =
+        match receipt::verify_envelope_with_key(&parsed, &state.receipt_key.public_key()) {
+            Ok(_) => (true, String::new()),
+            Err(error) => (false, error),
+        };
     let key_id = parsed
         .get("key_id")
         .and_then(serde_json::Value::as_str)

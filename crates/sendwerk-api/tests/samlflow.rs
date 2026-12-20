@@ -197,8 +197,8 @@ async fn a_signed_saml_response_signs_the_user_in() {
         .oneshot(
             Request::post("/auth/saml/acs")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .header("cookie", cookie)
-                .body(Body::from(body))
+                .header("cookie", &cookie)
+                .body(Body::from(body.clone()))
                 .expect("request"),
         )
         .await
@@ -219,6 +219,16 @@ async fn a_signed_saml_response_signs_the_user_in() {
         .next()
         .expect("pair")
         .to_string();
+
+    // The signed response cannot be replayed, even with its original cookie.
+    let replay = app.clone().oneshot(
+        Request::post("/auth/saml/acs")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("cookie", &cookie)
+            .body(Body::from(body))
+            .expect("request"),
+    ).await.expect("response");
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
 
     // 4. The session works and the account carries the SAML identity.
     let my = app

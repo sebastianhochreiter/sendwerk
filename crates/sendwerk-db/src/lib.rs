@@ -527,6 +527,54 @@ mod tests {
     }
 
     #[test]
+    fn audit_index_rebuilds_legacy_rows_and_filters_by_transfer() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let entry = |id: &str| AuditEntry {
+            at: 1,
+            transfer_id: id.into(),
+            kind: "test".into(),
+            actor: "actor".into(),
+            file_id: None,
+            file_name: None,
+            detail: None,
+        };
+        let write = store.database.begin_write().expect("write");
+        {
+            let mut table = write.open_table(AUDIT).expect("audit");
+            let raw = serde_json::to_string(&entry("old")).expect("json");
+            table.insert(1, raw.as_str()).expect("legacy row");
+        }
+        write.commit().expect("commit");
+        drop(store);
+        let store = Store::open(&path).expect("reopen");
+        store.record_audit(&entry("other")).expect("audit");
+        store.record_audit(&entry("old")).expect("audit");
+        assert_eq!(store.audit_for("old").expect("old").len(), 2);
+        assert_eq!(store.audit_for("other").expect("other").len(), 1);
+        assert!(store.audit_for("absent").expect("absent").is_empty());
+        drop(store);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn saml_provisioning_never_replaces_an_existing_or_disabled_account() {
+        let path = path();
+        let store = Store::open(&path).expect("open");
+        let local = User::new("local@example.org", "local", Some("hash".into()));
+        store.upsert_user(&local).expect("local");
+        assert!(store.saml_user(&local.email, "idp", "subject", false).is_err());
+        let mut federated = store.saml_user("saml@example.org", "idp", "subject", false).expect("new identity");
+        assert_eq!(store.saml_user(&federated.email, "idp", "subject", false).expect("same").id, federated.id);
+        assert!(store.saml_user(&federated.email, "idp", "other", false).is_err());
+        federated.disabled = true;
+        store.upsert_user(&federated).expect("disable");
+        assert!(store.saml_user(&federated.email, "idp", "subject", false).is_err());
+        drop(store);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn owned_lists_exclude_other_accounts_and_unowned_transfers() {
         let path = path();
         let store = Store::open(&path).expect("open");
@@ -939,12 +987,47 @@ impl Store {
         let write = self.database.begin_write()?;
         {
             let mut table = write.open_table(USERS)?;
+            if let Some(value) = table.get(user.email.as_str())? {
+                let current: User = serde_json::from_str(value.value())?;
+                if current.id != user.id {
+                    return Err(DbError::Backend("email already registered".into()));
+                }
+            }
             table.insert(user.email.as_str(), json.as_str())?;
             let mut ids = write.open_table(USER_IDS)?;
             ids.insert(user.id.as_str(), user.email.as_str())?;
         }
         write.commit()?;
         Ok(())
+    }
+
+    /// Resolve and provision a federated identity in one durable transaction.
+    pub fn saml_user(&self, email: &str, issuer: &str, subject: &str, admin: bool) -> Result<User, DbError> {
+        let write = self.database.begin_write()?;
+        let user;
+        {
+            let mut table = write.open_table(USERS)?;
+            let existing = table.get(email)?
+                .map(|value| serde_json::from_str::<User>(value.value()))
+                .transpose()?;
+            let mut found = match existing {
+                Some(user) if !user.disabled
+                    && user.issuer.as_deref() == Some(issuer)
+                    && user.subject.as_deref() == Some(subject) => user,
+                Some(_) => return Err(DbError::Backend("identity not linked or disabled".into())),
+                None => User::new(email, email, None),
+            };
+            found.issuer = Some(issuer.to_string());
+            found.subject = Some(subject.to_string());
+            found.admin = admin;
+            let raw = serde_json::to_string(&found)?;
+            table.insert(found.email.as_str(), raw.as_str())?;
+            let mut ids = write.open_table(USER_IDS)?;
+            ids.insert(found.id.as_str(), found.email.as_str())?;
+            user = found;
+        }
+        write.commit()?;
+        Ok(user)
     }
 
     pub fn list_users(&self) -> Result<Vec<User>, DbError> {
@@ -1581,7 +1664,8 @@ mod voucher_tests {
 // --- per-transfer audit trail -------------------------------------------------
 
 const AUDIT: TableDefinition<u64, &str> = TableDefinition::new("audit");
-const AUDIT_BY_TRANSFER: TableDefinition<(&str, u64), ()> = TableDefinition::new("audit_by_transfer");
+const AUDIT_BY_TRANSFER: TableDefinition<(&str, u64), ()> =
+    TableDefinition::new("audit_by_transfer");
 /// The detailed per-transfer trail. Kept far longer than the admin event log
 /// because a handover proof may be asked for months later.
 const MAX_AUDIT: u64 = 200_000;

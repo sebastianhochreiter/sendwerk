@@ -164,7 +164,11 @@ pub fn verify_envelope(envelope: &Value) -> Result<Value, String> {
 
 /// Verify against the independently trusted public key of this instance.
 pub fn verify_envelope_with_key(envelope: &Value, expected: &[u8]) -> Result<Value, String> {
-    if envelope.get("public_key").and_then(Value::as_str).and_then(unhex).as_deref()
+    if envelope
+        .get("public_key")
+        .and_then(Value::as_str)
+        .and_then(unhex)
+        .as_deref()
         != Some(expected)
     {
         return Err("untrusted receipt key".into());
@@ -187,7 +191,7 @@ pub fn recipient_rows(grants: &[RecipientGrant]) -> Vec<Value> {
         .collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         use std::fmt::Write;
@@ -342,10 +346,9 @@ mod tests {
     fn rejects_untrusted_keys_and_malformed_hex() {
         let signer = key();
         let other = key();
-        let envelope: Value = serde_json::from_str(
-            &signed_envelope(&signer, &json!({"test": true})).expect("sign"),
-        )
-        .expect("json");
+        let envelope: Value =
+            serde_json::from_str(&signed_envelope(&signer, &json!({"test": true})).expect("sign"))
+                .expect("json");
         assert!(verify_envelope_with_key(&envelope, &signer.public_key()).is_ok());
         assert!(verify_envelope_with_key(&envelope, &other.public_key()).is_err());
         assert!(unhex("aéa").is_none());

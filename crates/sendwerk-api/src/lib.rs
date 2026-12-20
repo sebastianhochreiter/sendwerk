@@ -98,6 +98,8 @@ impl Profile {
     }
 }
 
+type UploadLocks = HashMap<TransferId, std::sync::Weak<tokio::sync::RwLock<()>>>;
+
 #[derive(Clone)]
 pub struct AppState {
     db: Arc<Store>,
@@ -167,6 +169,7 @@ pub struct AppState {
     /// Transfers that are being completed right now (the scan can take a while).
     /// They take no more chunks in that time.
     completing: Arc<std::sync::Mutex<std::collections::HashSet<TransferId>>>,
+    upload_locks: Arc<std::sync::Mutex<UploadLocks>>,
 }
 
 impl AppState {
@@ -263,6 +266,7 @@ impl AppState {
             code_limit: Arc::new(auth::LoginLimiter::new()),
             news_block_limit: Arc::new(auth::LoginLimiter::new()),
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            upload_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             prefetch_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_PREFETCH)),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
@@ -348,6 +352,17 @@ impl AppState {
             receipt::receipt_object(transfer, completed_at, &sender, self.profile.as_str(), scan);
         receipt::signed_envelope(&self.receipt_key, &receipt)
             .map_err(|_| ApiError::BadRequest("the receipt could not be signed"))
+    }
+
+    fn upload_lock(&self, id: TransferId) -> Arc<tokio::sync::RwLock<()>> {
+        let mut locks = self.upload_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(lock) = locks.get(&id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(id, Arc::downgrade(&lock));
+        lock
     }
 
     fn is_completing(&self, id: TransferId) -> bool {
@@ -664,11 +679,10 @@ async fn transfer_page(
             let kind = content_type_for(file.name());
             // A link with a download limit shows nothing inline: a look at the
             // whole file is the download, and it would not be counted.
-            let showable =
-                kind != "application/octet-stream"
-                    && transfer.policy().max_downloads() == 0
-                    && grant_from_headers(&headers, &transfer)
-                        .is_none_or(|grant| grant.effective_max(transfer.policy()) == 0);
+            let showable = kind != "application/octet-stream"
+                && transfer.policy().max_downloads() == 0
+                && grant_from_headers(&headers, &transfer)
+                    .is_none_or(|grant| grant.effective_max(transfer.policy()) == 0);
             ui::DownloadFile {
                 name: file.name().to_string(),
                 size_label: human_size(file.size()),
@@ -891,8 +905,7 @@ pub(crate) fn grant_from_headers(
 /// carries a known recipient grant.
 fn link_unlocked(headers: &HeaderMap, transfer: &sendwerk_core::Transfer) -> bool {
     share_unlocked(headers, transfer)
-        && (transfer.grants().is_empty()
-            || grant_from_headers(headers, transfer).is_some())
+        && (transfer.grants().is_empty() || grant_from_headers(headers, transfer).is_some())
 }
 
 /// A transfer with a mailed one-time code never opens from the link alone:
@@ -2220,7 +2233,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/saml/login", get(saml::start))
         .route("/auth/saml/metadata", get(saml::metadata))
         .route("/auth/oidc/callback", get(oidc::callback))
-        .route("/auth/saml/acs", post(saml::acs))
+        .route("/auth/saml/acs", post(saml::acs).layer(DefaultBodyLimit::max(256 * 1024)))
         .route("/auth/register", post(register_submit))
         .route("/auth/logout", post(logout_submit))
         .route(
@@ -2649,6 +2662,7 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
         "scanner": state.scanner.is_some(),
         "encryption": state.encryption_allowed(),
         "receipt_key_id": state.receipt_key.key_id(),
+        "receipt_public_key": receipt::hex(&state.receipt_key.public_key()),
         "transfers": transfers,
         "time": OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
@@ -2834,9 +2848,11 @@ async fn get_transfer(
     // The uploader needs the chunk list to resume while the transfer is still
     // loading. Once it is finished, the file names of a protected link are for
     // whoever knows the password, not for whoever knows the address.
-    if !matches!(transfer.state(), TransferState::Uploading) && !user.0.as_ref().is_some_and(|u| {
-            transfer.owner() == Some(u.id.as_str()) || is_admin(&state, u)
-        })
+    if !matches!(transfer.state(), TransferState::Uploading)
+        && !user
+            .0
+            .as_ref()
+            .is_some_and(|u| transfer.owner() == Some(u.id.as_str()) || is_admin(&state, u))
         && (!link_unlocked(&headers, &transfer)
             || grant_from_headers(&headers, &transfer).is_some_and(|g| g.revoked_at.is_some()))
     {
@@ -2880,6 +2896,8 @@ async fn add_file(
     Json(body): Json<AddFile>,
 ) -> Result<Json<AddFileResponse>, ApiError> {
     apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.write().await;
     let chunk_size = body.chunk_size.unwrap_or(state.chunk_size);
     // The client may pick the chunk size, but not so small that one file turns
     // into billions of chunks: the list of missing chunks is built from it on
@@ -3017,6 +3035,8 @@ async fn put_chunk(
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.read().await;
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     if transfer.expire_if_due(OffsetDateTime::now_utc()) {
         return Err(ApiError::Transfer(TransferError::Expired));
@@ -3058,6 +3078,8 @@ async fn complete(
     body: Bytes,
 ) -> Result<Json<TransferView>, ApiError> {
     apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.write().await;
     let expected: CompleteBody = if body.is_empty() {
         CompleteBody::default()
     } else {
@@ -3514,17 +3536,25 @@ async fn serve_file(
         }
     };
     let (start, end) = range.map_or((0, size.saturating_sub(1)), |r| (r.start, r.end));
-    let resume_header = headers.get("x-sendwerk-resume").and_then(|v| v.to_str().ok());
+    let resume_header = headers
+        .get("x-sendwerk-resume")
+        .and_then(|v| v.to_str().ok());
     let mut continuation = None;
     let now = OffsetDateTime::now_utc().unix_timestamp();
     if let Some(token) = resume_header.filter(|token| *token != "new") {
         if !count || !encrypted || range.is_none() || start == 0 || end != size - 1 {
             return Err(ApiError::Forbidden);
         }
-        let mut tickets = state.resume_tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tickets = state
+            .resume_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let valid = tickets.get(token).is_some_and(|ticket| {
-            ticket.transfer == id && ticket.file == file_id && ticket.expires > now
-                && ticket.retries > 0 && start >= ticket.offset
+            ticket.transfer == id
+                && ticket.file == file_id
+                && ticket.expires > now
+                && ticket.retries > 0
+                && start >= ticket.offset
         });
         if !valid {
             return Err(ApiError::Forbidden);
@@ -3701,26 +3731,30 @@ async fn serve_file(
         });
     }
 
-    let resume_token = if count && encrypted && (resumed || (resume_header == Some("new") && range.is_none())) {
-        let ticket = continuation.unwrap_or(ResumeTicket {
-            transfer: id,
-            file: file_id,
-            expires: now + 1800,
-            offset: 0,
-            retries: 6,
-        });
-        let mut tickets = state.resume_tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        tickets.retain(|_, ticket| ticket.expires > now);
-        if tickets.len() < 4096 && ticket.retries > 0 {
-            let token = auth::new_token();
-            tickets.insert(token.clone(), ticket);
-            Some(token)
+    let resume_token =
+        if count && encrypted && (resumed || (resume_header == Some("new") && range.is_none())) {
+            let ticket = continuation.unwrap_or(ResumeTicket {
+                transfer: id,
+                file: file_id,
+                expires: now + 1800,
+                offset: 0,
+                retries: 6,
+            });
+            let mut tickets = state
+                .resume_tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tickets.retain(|_, ticket| ticket.expires > now);
+            if tickets.len() < 4096 && ticket.retries > 0 {
+                let token = auth::new_token();
+                tickets.insert(token.clone(), ticket);
+                Some(token)
+            } else {
+                None
+            }
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
     let length = range.map_or(size, ByteRange::len);
     let stream = axum::body::Body::from_stream(body);
     let mut response = if count {

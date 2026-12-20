@@ -26,6 +26,7 @@ const DEFAULT_SERVER: &str = "https://files.sendwerk.eu";
 struct Options {
     server: Option<String>,
     api_key: Option<String>,
+    public_key: Option<String>,
     access_code: Option<String>,
     parallel: Option<usize>,
     recipients: Vec<String>,
@@ -51,6 +52,7 @@ Commands:\n\
 \n\
 Options:\n\
   --server URL            Sendwerk base URL (default $SENDWERK_SERVER or https://files.sendwerk.eu)\n\
+  --public-key HEX        Trusted receipt public key (from your operator)\n\
   --api-key KEY           API key (or $SENDWERK_API_KEY), sent as Bearer\n\
   --access-code CODE      Instance access code (or $SENDWERK_ACCESS_CODE)\n\
   --parallel N            Parallel chunk workers for upload (default 3)\n\
@@ -84,6 +86,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             o.json = true;
         } else if arg == "--server" || arg.starts_with("--server=") {
             o.server = Some(take_value(args, &mut i, arg, "--server")?);
+        } else if arg == "--public-key" || arg.starts_with("--public-key=") {
+            o.public_key = Some(take_value(args, &mut i, arg, "--public-key")?);
         } else if arg == "--api-key" || arg.starts_with("--api-key=") {
             o.api_key = Some(take_value(args, &mut i, arg, "--api-key")?);
         } else if arg == "--access-code" || arg.starts_with("--access-code=") {
@@ -644,7 +648,7 @@ fn cmd_download(api: &Api, options: &Options) -> Result<Value, String> {
     Ok(json!({ "id": id, "downloaded": downloaded }))
 }
 
-fn verify_receipt(path: &Path) -> Result<Value, String> {
+fn verify_receipt(path: &Path, expected_key: Option<&str>) -> Result<Value, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let envelope: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let canonical = envelope
@@ -659,6 +663,12 @@ fn verify_receipt(path: &Path) -> Result<Value, String> {
         .get("signature")
         .and_then(Value::as_str)
         .ok_or("envelope has no signature")?;
+    if public_hex.len() != 64 || !public_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("public_key is not a valid Ed25519 hex key".into());
+    }
+    if expected_key.is_some_and(|expected| !expected.eq_ignore_ascii_case(public_hex)) {
+        return Err("receipt was signed by an untrusted key".into());
+    }
     let public: Vec<u8> = (0..public_hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&public_hex[i..i + 2], 16))
@@ -697,7 +707,8 @@ fn main() {
                 .positional
                 .first()
                 .ok_or("verify-receipt needs a JSON file")?;
-            let receipt = verify_receipt(Path::new(path))?;
+            let key = options.public_key.as_deref().ok_or("verify-receipt requires --public-key from a trusted source")?;
+            let receipt = verify_receipt(Path::new(path), Some(key))?;
             Ok(json!({ "valid": true, "receipt": receipt }))
         }
         "upload" => {
@@ -802,11 +813,11 @@ mod tests {
         });
         let path = std::env::temp_dir().join(format!("sendwerk-receipt-{}.json", uuid_like()));
         std::fs::write(&path, envelope.to_string()).expect("write");
-        assert!(verify_receipt(&path).is_ok());
+        assert!(verify_receipt(&path, None).is_ok());
 
         let tampered = envelope.to_string().replace("a.pdf", "b.pdf");
         std::fs::write(&path, tampered).expect("write");
-        assert!(verify_receipt(&path).is_err());
+        assert!(verify_receipt(&path, None).is_err());
         std::fs::remove_file(&path).ok();
     }
 

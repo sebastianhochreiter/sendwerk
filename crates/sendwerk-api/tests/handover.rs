@@ -244,7 +244,11 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
         format!("/download/{id}/{file_id}"),
         format!("/t/{id}/view/{file_id}"),
     ] {
-        let response = app.clone().oneshot(get(&path, None)).await.expect("response");
+        let response = app
+            .clone()
+            .oneshot(get(&path, None))
+            .await
+            .expect("response");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
     }
     let redirect = app
@@ -253,7 +257,10 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
         .await
         .expect("redirect");
     assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT);
-    assert_eq!(redirect.headers()["location"], format!("/t/{id}/?g={token_a}"));
+    assert_eq!(
+        redirect.headers()["location"],
+        format!("/t/{id}/?g={token_a}")
+    );
 
     // Recipient opens the individual link; the page exchanges the token for a cookie.
     let (status, _, cookie) = send_text(&app, get(&format!("/t/{id}/?g={token_a}"), None)).await;
@@ -264,7 +271,11 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
         .expect("grant cookie in headers");
     let grant_cookie = cookie[at..].split(';').next().expect("pair").to_string();
 
-    let (status, _, _) = send_text(&app, get(&format!("/t/{id}/receipt.json"), Some(&grant_cookie))).await;
+    let (status, _, _) = send_text(
+        &app,
+        get(&format!("/t/{id}/receipt.json"), Some(&grant_cookie)),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     // First download from a counts against a.
     let (status, _, _) = send_text(
@@ -301,7 +312,11 @@ async fn recipient_links_are_individual_revocable_limited_and_audited() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::GONE);
-    let (status, _, _) = send_text(&app, get(&format!("/t/{id}/receipt.json"), Some(&grant_cookie))).await;
+    let (status, _, _) = send_text(
+        &app,
+        get(&format!("/t/{id}/receipt.json"), Some(&grant_cookie)),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // b gets its own budget of one download.

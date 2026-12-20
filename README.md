@@ -558,3 +558,17 @@ fit.
 
 Contributions need the CLA in `CLA.md`, because dual licensing only works while
 one party holds the rights to the whole code base.
+
+### Minimal Linux binary
+
+Release assets `sendwerk-minimal-x86_64-unknown-linux-musl` and
+`sendwerk-minimal-aarch64-unknown-linux-musl` omit optional SAML support; the
+standard binaries and container retain it. Both variants are statically linked,
+smoke-tested, checksummed and signed. Use the same Sigstore verification procedure
+as for the standard binary. The standard installer selects the standard binary.
+For offline receipt verification, obtain the trusted `receipt_public_key` from
+`/status` through an independently trusted operator channel, then use
+`sendwerk-cli verify-receipt receipt.json --public-key HEX`.
+Receipts record the completion-time scan only and omit email addresses; recipient
+identities remain in owner-only audit data. A download-start event is not proof
+that the recipient received every byte.

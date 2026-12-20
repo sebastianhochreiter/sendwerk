@@ -192,31 +192,14 @@ impl SamlState {
             .name_id()
             .map(|name| name.value().to_string())
             .ok_or("the identity provider sent no stable NameID")?;
-        let issuer = self.issuer.clone();
-        let existing = state.db.user_by_email(&email).map_err(|e| e.to_string())?;
-        let mut user = match existing {
-            Some(user) => {
-                if user.disabled {
-                    return Err("this account is disabled".into());
-                }
-                let known = user.issuer.as_deref() == Some(issuer.as_str())
-                    && user.subject.as_deref() == Some(subject.as_str());
-                if !known {
-                    return Err("existing account is not linked to this SAML identity".into());
-                }
-                user
-            }
-            None => {
-                let user = sendwerk_db::User::new(&email, &email, None);
-                state.db.upsert_user(&user).map_err(|e| e.to_string())?;
-                user
-            }
-        };
-        user.issuer = Some(issuer);
-        user.subject = Some(subject);
-        user.admin = admin;
-        state.db.upsert_user(&user).map_err(|e| e.to_string())?;
-        Ok(user)
+        if email.len() > 254 || email.matches('@').count() != 1
+            || email.starts_with('@') || email.ends_with('@')
+            || email.chars().any(|c| c.is_whitespace() || c.is_control())
+            || subject.is_empty() || subject.len() > 1024
+        {
+            return Err("invalid SAML identity".into());
+        }
+        state.db.saml_user(&email, &self.issuer, &subject, admin).map_err(|e| e.to_string())
     }
 }
 
@@ -251,12 +234,20 @@ fn nonce_from(headers: &HeaderMap) -> Option<String> {
 }
 
 /// GET /auth/saml/login: starts SP-initiated SSO and redirects to the IdP.
-pub(crate) async fn start(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth::Peer(peer): auth::Peer,
+) -> Response {
     let Some(saml) = state.saml_state.as_ref() else {
         return (StatusCode::NOT_IMPLEMENTED, "SAML is not configured").into_response();
     };
     let now = OffsetDateTime::now_utc().unix_timestamp();
     saml.prune(now);
+    let block = state.block_of(&headers, peer);
+    if state.login_limit.check_with(&format!("saml:{block}"), now, 30, 600).is_err() {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let started = match saml.sp.identity_provider(&saml.idp).login().redirect() {
         Ok(started) => started,
         Err(error) => {
@@ -331,7 +322,9 @@ pub(crate) async fn acs(
         return (StatusCode::NOT_IMPLEMENTED, "SAML is not configured").into_response();
     };
     if body.len() > 256 * 1024
-        || !headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+        || !headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.split(';').next() == Some("application/x-www-form-urlencoded"))
     {
         return StatusCode::BAD_REQUEST.into_response();
@@ -380,26 +373,27 @@ pub(crate) async fn acs(
     if !response_seen {
         return (StatusCode::BAD_REQUEST, "SAML response missing").into_response();
     }
-    let session = {
-        let mut replay = match saml.replay.lock() {
-            Ok(cache) => cache,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        match saml
-            .sp
-            .identity_provider(&saml.idp)
-            .finish_login(&pending)
-            .post(fields, &mut *replay)
-        {
-            Ok(session) => session,
-            Err(error) => {
-                tracing::warn!(%error, "SAML response refused");
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    "SAML response refused",
-                )
-                    .into_response();
-            }
+    // Do not block a Tokio worker or allow an unbounded queue of XML/signature
+    // verification work. The replay cache is serialized deliberately.
+    static VERIFY_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = VERIFY_SLOT.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let verifier = Arc::clone(saml);
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut replay = verifier.replay.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        verifier.sp.identity_provider(&verifier.idp).finish_login(&pending).post(fields, &mut *replay)
+    }).await;
+    let session = match result {
+        Ok(Ok(session)) => session,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "SAML response refused");
+            return (StatusCode::UNAUTHORIZED, "SAML response refused").into_response();
+        }
+        Err(error) => {
+            tracing::warn!(%error, "SAML verification failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
     match saml.sign_in(&state, &session).await {
