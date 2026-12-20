@@ -462,6 +462,19 @@ async fn api_keys_carry_scopes_and_stop_working_after_revocation() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    // A key must never gain access to another account's transfer.
+    let other = register(&app, "other@example.at").await;
+    let (other_id, _) = create_complete(&app, &other, &[], b"private").await;
+    let (status, _) = send(
+        &app,
+        Request::get(format!("/rest/transfer/{other_id}"))
+            .header("authorization", bearer.1.clone())
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     // A read-only key cannot mint another credential through a browser route.
     let response = app
         .clone()

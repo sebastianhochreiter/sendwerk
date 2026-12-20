@@ -119,13 +119,11 @@ impl FromRequestParts<AppState> for ApiScopes {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        Ok(ApiScopes(
-            bearer(&parts.headers).map(|_| {
-                active_key(&state.db, &parts.headers)
-                    .map(|key| key.scopes)
-                    .unwrap_or_default()
-            }),
-        ))
+        Ok(ApiScopes(bearer(&parts.headers).map(|_| {
+            active_key(&state.db, &parts.headers)
+                .map(|key| key.scopes)
+                .unwrap_or_default()
+        })))
     }
 }
 
