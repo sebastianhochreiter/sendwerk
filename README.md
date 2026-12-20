@@ -202,14 +202,15 @@ Single sign on:
 Verifiable handover and CLI:
 
 - **Signed handover receipt (Ed25519).** On completion the instance signs a JSON
-  receipt with transfer id, every file with size and SHA-256, sender, recipients,
-  profile and scan result. `GET /t/{id}/receipt.json` and the public page
-  `/verify/{id}` show it; `sendwerk-cli verify-receipt <file>` checks the
-  signature offline against the public key in the envelope.
+  receipt with transfer id, every file with size and SHA-256, recipient count,
+  profile and the actual completion-time scan result, without email addresses.
+  `GET /t/{id}/receipt.json` and `/verify/{id}` require link authorization;
+  `sendwerk-cli verify-receipt <file> --public-key HEX` checks the signature
+  against an independently trusted instance key.
 - **Audit export.** Every creation, completion, download and revocation lands in
   a per-transfer audit trail. `GET /my/{id}/audit.csv` (or `?format=json`), the
-  owner page and `/admin/audit.csv` export it; each download line names who
-  downloaded which file and when (Europe/Vienna and UTC).
+  owner page and `/admin/audit.csv` export it; download-start events identify
+  the authorized actor, file and time (Europe/Vienna and UTC), not proof of delivery.
 - **Per-recipient links.** Every recipient gets an own token (`/t/{id}?g=...`),
   which can be revoked and limited separately, with counters and audit lines.
   The recipient mails carry the individual link.

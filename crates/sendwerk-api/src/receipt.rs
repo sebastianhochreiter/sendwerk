@@ -1,10 +1,9 @@
 //! Signed handover receipts and the per-transfer audit export.
 //!
 //! The receipt is a small JSON object that names the transfer, every file with
-//! its size and SHA-256, the sender, the recipients and whether a virus scan
-//! ran. It is signed with Ed25519; the private key is generated once and kept
-//! in the database file, the public key travels inside the envelope so a
-//! recipient can verify it without asking this server. The signature covers the
+//! its size and SHA-256, recipient count and whether a virus scan ran. Email
+//! addresses are excluded. It is signed with Ed25519 using a persistent instance
+//! key; the recipient must independently obtain the trusted public key. The signature covers the
 //! exact bytes of `receipt_json`, never a re-serialisation of the parsed JSON.
 
 use base64::Engine;
@@ -66,12 +65,7 @@ impl ReceiptKey {
 
 /// The receipt object itself. Kept free of secrets: no password hash, no access
 /// code, only what a recipient or an auditor needs to identify the handover.
-pub fn receipt_object(
-    transfer: &Transfer,
-    completed_at: i64,
-    profile: &str,
-    scan: &str,
-) -> Value {
+pub fn receipt_object(transfer: &Transfer, completed_at: i64, profile: &str, scan: &str) -> Value {
     let created = transfer
         .created_at()
         .format(&time::format_description::well_known::Rfc3339)
@@ -322,12 +316,7 @@ mod tests {
             sendwerk_core::Validity::default(),
             sendwerk_core::DownloadPolicy::default(),
         );
-        let receipt = receipt_object(
-            &transfer,
-            1_700_000_000,
-            "scan-first",
-            "clean",
-        );
+        let receipt = receipt_object(&transfer, 1_700_000_000, "scan-first", "clean");
         let envelope: Value =
             serde_json::from_str(&signed_envelope(&key, &receipt).expect("sign")).expect("json");
         assert!(verify_envelope(&envelope).is_ok());

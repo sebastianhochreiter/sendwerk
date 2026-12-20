@@ -349,8 +349,9 @@ async function send(transferId, entries, secret) {
     // Plain uploads run in parallel; fresh encrypted uploads hash the exact
     // ciphertext in order before finalisation.
     const cipherHash = secret && doneBefore === 0 ? new Sha256() : null;
+    const controller = new AbortController();
     const uploadOne = async (part) => {
-      await whilePaused();
+      await whilePaused(controller.signal);
       let blob;
       if (secret) {
         const plainSize = entry.chunk_size - OVERHEAD;
@@ -362,7 +363,7 @@ async function send(transferId, entries, secret) {
         blob = item.file.slice(start, Math.min(start + entry.chunk_size, item.file.size));
       }
       if (cipherHash) cipherHash.update(new Uint8Array(await blob.arrayBuffer()));
-      await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item);
+      await putWithRetry("rest/transfer/" + transferId + "/file/" + entry.file_id + "/chunk/" + part, blob, item, controller.signal);
       sent += blob.size;
       finished += 1;
       $("#bar").style.width = Math.min(100, Math.round((sent / total) * 100)) + "%";
@@ -376,7 +377,8 @@ async function send(transferId, entries, secret) {
       try {
         while (!failure && next < missing.length) await uploadOne(missing[next++]);
       } catch (error) {
-        failure = error;
+        failure ??= error;
+        controller.abort(failure);
       }
     }));
     if (failure) throw failure;
@@ -511,8 +513,8 @@ async function post(path, body) {
   if (!response.ok) throw new Error(await describe(response));
   return response.json();
 }
-async function put(path, blob) {
-  const response = await fetch(path, { method: "PUT", body: blob });
+async function put(path, blob, signal) {
+  const response = await fetch(path, { method: "PUT", body: blob, signal });
   if (!response.ok) {
     const error = new Error(await describe(response));
     error.status = response.status;
@@ -526,21 +528,26 @@ async function put(path, blob) {
 // Netz wird gewartet, bis der Browser wieder online ist. Eine Absage des
 // Servers (4xx) ist endgueltig, sie wird nicht wiederholt.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const waitOnline = () => navigator.onLine === false
-  ? new Promise((resolve) => window.addEventListener("online", resolve, { once: true }))
-  : Promise.resolve();
+const waitOnline = async (signal) => {
+  while (navigator.onLine === false) {
+    signal.throwIfAborted();
+    await sleep(200);
+  }
+  signal.throwIfAborted();
+};
 const retryable = (error) => error.status === undefined || error.status === 429 || error.status >= 500;
 
-async function putWithRetry(path, blob, item) {
+async function putWithRetry(path, blob, item, signal) {
   for (let attempt = 0; ; attempt++) {
-    await waitOnline();
+    await waitOnline(signal);
     try {
-      await put(path, blob);
+      await put(path, blob, signal);
       return;
     } catch (error) {
-      if (!retryable(error) || attempt >= 8) throw error;
+      if (signal.aborted || !retryable(error) || attempt >= 8) throw error;
       const wait = Math.max(error.retryAfter || 0, Math.min(30, 2 ** attempt));
       for (let left = wait; left > 0; left--) {
+        signal.throwIfAborted();
         item.label = tpl("retry_text").replace("{n}", String(left));
         render();
         await sleep(1000);
@@ -552,7 +559,13 @@ async function putWithRetry(path, blob, item) {
 // Pause: der laufende Chunk wird zu Ende geschickt, danach wartet der Upload.
 let paused = false;
 let startedAt = 0;
-async function whilePaused() { while (paused) await sleep(200); }
+async function whilePaused(signal) {
+  while (paused) {
+    signal.throwIfAborted();
+    await sleep(200);
+  }
+  signal.throwIfAborted();
+}
 $("#pause").addEventListener("click", () => {
   paused = !paused;
   $("#pause").textContent = tpl(paused ? "continue_label" : "pause_label");
