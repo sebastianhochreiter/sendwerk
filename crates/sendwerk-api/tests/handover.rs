@@ -12,19 +12,24 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 async fn app() -> (axum::Router, std::path::PathBuf) {
+    let (app, root, _) = app_with_db().await;
+    (app, root)
+}
+
+async fn app_with_db() -> (axum::Router, std::path::PathBuf, Arc<Store>) {
     let database = std::env::temp_dir().join(format!("sendwerk-handover-{}", uuid::Uuid::new_v4()));
     let root = database.with_extension("chunks");
     let store = FileSystemChunked::new(&root).await.expect("store");
     let db = Arc::new(Store::open(&database).expect("db"));
     let state = AppState::new(
         Arc::new(store),
-        db,
+        Arc::clone(&db),
         None,
         sendwerk_core::chunk::DEFAULT_CHUNK_SIZE,
         None,
         false,
     );
-    (router(state), root)
+    (router(state), root, db)
 }
 
 async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -629,5 +634,149 @@ async fn api_keys_carry_scopes_and_stop_working_after_revocation() {
         response.status()
     );
 
+    tokio::fs::remove_dir_all(&root).await.ok();
+}
+
+#[tokio::test]
+async fn management_routes_refuse_strangers_and_audit_recipient_changes() {
+    let (app, root, db) = app_with_db().await;
+    let owner = register(&app, "manage@example.org").await;
+    let outsider = register(&app, "outsider@example.org").await;
+    let (id, _) = create_complete(&app, &owner, &["reader@example.org"], b"data").await;
+    let missing = uuid::Uuid::new_v4().to_string();
+    for path in [
+        format!("/my/{id}/receipt.json"),
+        format!("/my/{id}/audit.csv"),
+        format!("/rest/transfer/{id}/audit"),
+        format!("/rest/transfer/{id}/receipt"),
+        format!("/rest/transfer/{id}/recipients"),
+    ] {
+        assert_eq!(
+            send_text(&app, get(&path, None)).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+        assert_eq!(
+            send_text(&app, get(&path, Some(&outsider))).await.0,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+        assert_eq!(
+            send_text(&app, get(&path, Some(&owner))).await.0,
+            StatusCode::OK,
+            "{path}"
+        );
+        assert_eq!(
+            send_text(&app, get(&path.replace(&id, &missing), Some(&owner)))
+                .await
+                .0,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let (status, csv, _) = send_text(
+        &app,
+        get(
+            &format!("/rest/transfer/{id}/audit?format=csv"),
+            Some(&owner),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(csv.contains("transfer.completed"));
+    assert_eq!(
+        send_text(&app, get(&format!("/verify/{missing}"), None))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_text(&app, get(&format!("/t/{missing}/receipt.json"), None))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let browser_limit = format!("/my/{id}/recipients/reader@example.org/limit");
+    let set_limit = |cookie: &str| {
+        Request::post(&browser_limit)
+            .header("cookie", cookie)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("max_downloads=2"))
+            .unwrap()
+    };
+    for (cookie, flash) in [
+        ("", "/login"),
+        (&outsider, "denied"),
+        (&owner, "recipient_limit"),
+    ] {
+        let response = app.clone().oneshot(set_limit(cookie)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(
+            response.headers()["location"]
+                .to_str()
+                .unwrap()
+                .contains(flash)
+        );
+    }
+    let revoke = format!("/rest/transfer/{id}/recipients/reader@example.org/revoke");
+    for (cookie, status) in [
+        ("", StatusCode::UNAUTHORIZED),
+        (&outsider, StatusCode::FORBIDDEN),
+        (&owner, StatusCode::OK),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                post_json_auth(&revoke, json!({}), ("cookie", cookie.to_string()))
+            )
+            .await
+            .0,
+            status
+        );
+    }
+    let (_, recipients) = send(
+        &app,
+        get(&format!("/rest/transfer/{id}/recipients"), Some(&owner)),
+    )
+    .await;
+    assert_eq!(recipients["recipients"][0]["max_downloads"], 2);
+    assert_eq!(recipients["recipients"][0]["revoked"], true);
+    let (status, audit) = send(
+        &app,
+        get(&format!("/rest/transfer/{id}/audit"), Some(&owner)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let entries = audit.as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e["kind"] == "recipient.limit")
+            .count(),
+        1
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e["kind"] == "recipient.revoked")
+            .count(),
+        1
+    );
+    assert_eq!(
+        send_text(&app, get("/admin/audit.csv", None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send_text(&app, get("/admin/audit.csv", Some(&outsider)))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut admin = db.user_by_email("manage@example.org").unwrap().unwrap();
+    admin.admin = true;
+    db.upsert_user(&admin).unwrap();
+    let (status, csv, _) = send_text(&app, get("/admin/audit.csv", Some(&owner))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(csv.contains(&id));
     tokio::fs::remove_dir_all(&root).await.ok();
 }

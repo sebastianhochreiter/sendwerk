@@ -57,6 +57,19 @@ A change to behaviour needs a test that fails without it. Upload, complete and
 download paths have end to end tests in `crates/sendwerk-api/tests`; use them as
 the pattern.
 
+To measure the same workspace line coverage as CI, install `cargo-llvm-cov`
+and the `llvm-tools-preview` Rust component, then run:
+
+```bash
+cargo llvm-cov --workspace --all-targets --locked
+```
+
+The CI floor is 85%. Prefer observable results, failure cases and security
+invariants over assertions that only execute a line. Keep new integration tests
+and large test fixtures under `tests/` so their own lines do not inflate the
+application coverage report. Local protocol fixtures bind to loopback and do
+not require a real SMTP relay, identity provider, or object-storage account.
+
 ## Licensing
 
 Sendwerk is licensed under AGPL-3.0-or-later. Before a change is merged you sign

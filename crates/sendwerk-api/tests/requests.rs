@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
 use sendwerk_api::{AppState, router};
-use sendwerk_db::{Store, User};
+use sendwerk_db::{Store, TransferRepository, User, VoucherRepository};
 use sendwerk_storage::FileSystemChunked;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -27,6 +27,10 @@ impl Drop for Site {
 }
 
 async fn site() -> Site {
+    site_with_auth(false).await
+}
+
+async fn site_with_auth(auth_required: bool) -> Site {
     let base = std::env::temp_dir().join(format!("sendwerk-req-{}", uuid::Uuid::new_v4()));
     let store = FileSystemChunked::new(&base).await.expect("store");
     let db = Arc::new(Store::open(base.with_extension("db")).expect("db"));
@@ -36,7 +40,7 @@ async fn site() -> Site {
         None,
         sendwerk_core::chunk::DEFAULT_CHUNK_SIZE,
         None,
-        false,
+        auth_required,
     );
     Site {
         app: router(state),
@@ -799,4 +803,107 @@ async fn a_request_refuses_a_flood_of_files_and_names_that_are_not_names() {
             reply.text()
         );
     }
+}
+
+#[tokio::test]
+async fn guest_vouchers_enforce_ownership_and_the_last_use_without_stranding_uploads() {
+    let site = site_with_auth(true).await;
+    let issuer = register(&site, "issuer@example.org").await;
+    let other = register(&site, "other@example.org").await;
+    let user = site
+        .db
+        .user_by_email("issuer@example.org")
+        .unwrap()
+        .unwrap();
+    let reply = call(&site, form("/vouchers", "", "days=1&max_uses=1")).await;
+    assert_eq!(reply.location(), "/login");
+    let reply = call(&site, form("/vouchers", &issuer, "days=0&max_uses=1")).await;
+    assert!(reply.location().contains("bad_voucher"));
+    let reply = call(
+        &site,
+        form(
+            "/vouchers",
+            &issuer,
+            "label=Guest+project&days=1&max_uses=1",
+        ),
+    )
+    .await;
+    assert!(reply.location().contains("voucher_created"));
+    let vouchers = site.db.vouchers_owned(&user.id).unwrap();
+    assert_eq!(vouchers.len(), 1);
+    let voucher = &vouchers[0];
+    let revoke = format!("/vouchers/{}/revoke", voucher.id);
+    assert!(
+        call(&site, form(&revoke, &other, ""))
+            .await
+            .location()
+            .contains("voucher_denied")
+    );
+    assert!(!site.db.get_voucher(&voucher.id).unwrap().unwrap().closed);
+    let url = format!("/v/{}", voucher.token);
+    let reply = call(&site, get(&url, "")).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    let guest = cookie_of(&reply, "sendwerk_voucher");
+    assert!(!guest.is_empty());
+    let home = call(&site, get("/", &guest)).await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.text().contains("Guest project"));
+    let first = call(&site, json_post("/rest/transfer", &guest, json!({}))).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    let id = first.json()["id"].as_str().unwrap().to_string();
+    let spent = site.db.get_voucher(&voucher.id).unwrap().unwrap();
+    assert_eq!(spent.uses, 1);
+    assert_eq!(spent.transfers, vec![id.clone()]);
+    assert_eq!(
+        call(&site, json_post("/rest/transfer", &guest, json!({})))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&site, get(&url, "")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let file = call(
+        &site,
+        json_post(
+            &format!("/rest/transfer/{id}/file"),
+            &guest,
+            json!({"name":"guest.txt","size":3,"chunk_size":3}),
+        ),
+    )
+    .await;
+    assert_eq!(file.status, StatusCode::OK, "{}", file.text());
+    let file_id = file.json()["file_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        call(
+            &site,
+            put(
+                &format!("/rest/transfer/{id}/file/{file_id}/chunk/0"),
+                &guest,
+                b"abc"
+            )
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &site,
+            json_post(&format!("/rest/transfer/{id}/complete"), &guest, json!({}))
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let stored = site.db.get(id.parse().unwrap()).unwrap().unwrap();
+    assert_eq!(stored.owner(), Some(user.id.as_str()));
+    assert_eq!(stored.state(), sendwerk_core::TransferState::Available);
+    let reply = call(&site, form(&revoke, &issuer, "")).await;
+    assert!(reply.location().contains("voucher_revoked"));
+    assert!(site.db.get_voucher(&voucher.id).unwrap().unwrap().closed);
+    let unknown = call(&site, get("/v/unknown?lang=en", "")).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert!(unknown.text().contains("This guest voucher is invalid"));
 }
