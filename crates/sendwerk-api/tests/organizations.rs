@@ -146,6 +146,18 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
             "POST",
             &members,
             "owner",
+            json!({"email":"member@example.org"})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &members,
+            "owner",
             json!({"email":"no@example.org","role":"member"})
         )
         .await
@@ -291,6 +303,18 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         StatusCode::OK
     );
     assert_eq!(
+        call(
+            &app,
+            "POST",
+            &team_members,
+            "owner",
+            json!({"email":"member@example.org"})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
         bearer(&app, "GET", &transfer, "outsider").await,
         StatusCode::FORBIDDEN
     );
@@ -324,9 +348,81 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         call(&app, "POST", &complete, "viewer", json!({})).await.0,
         StatusCode::FORBIDDEN
     );
+    // Simulate revocation after the initial permission check and before publish.
+    let actor = db.user_by_email("member@example.org").unwrap().unwrap().id;
+    let parsed = tid.parse().unwrap();
+    assert!(
+        db.organization(id)
+            .unwrap()
+            .unwrap()
+            .role(&actor, Some(team))
+            .unwrap()
+            .write()
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &team_members,
+            "owner",
+            json!({"email":"member@example.org","role":null})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    db.enable_webhooks();
+    let mut publish = |t: &mut sendwerk_core::Transfer| {
+        t.complete()?;
+        t.set_receipt(Some("would-be receipt".into()));
+        Ok(Some(sendwerk_db::AuditEntry {
+            at: 1,
+            transfer_id: tid.into(),
+            kind: "transfer.completed".into(),
+            actor: actor.clone(),
+            file_id: None,
+            file_name: None,
+            detail: None,
+        }))
+    };
+    assert!(matches!(
+        db.modify_audited_as(parsed, Some(&actor), &mut publish),
+        Err(sendwerk_db::ModifyError::Forbidden)
+    ));
+    let unpublished = db.get(parsed).unwrap().unwrap();
+    assert_eq!(unpublished.state(), sendwerk_core::TransferState::Uploading);
+    assert!(unpublished.receipt().is_none());
+    assert!(
+        !db.audit_for(tid)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.kind == "transfer.completed")
+    );
+    assert!(db.webhook_page(None).unwrap().0.is_empty());
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &team_members,
+            "owner",
+            json!({"email":"member@example.org","role":"member"})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     assert_eq!(
         call(&app, "POST", &complete, "member", json!({})).await.0,
         StatusCode::OK
+    );
+    assert_eq!(
+        db.audit_for(tid)
+            .unwrap()
+            .iter()
+            .find(|entry| entry.kind == "transfer.completed")
+            .unwrap()
+            .actor,
+        actor
     );
     assert_eq!(
         call(&app, "GET", &transfers, "outsider", Value::Null)
@@ -365,6 +461,11 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
     assert_eq!(status, StatusCode::OK);
     let page = String::from_utf8(page).unwrap();
     assert!(page.contains("Research &lt;team&gt; · Private"));
+    for lang in ["de", "en"] {
+        assert!(page.contains(&format!(
+            "href=\"?lang={lang}&amp;organization={id}&amp;team={team}\""
+        )));
+    }
     assert!(!page.contains("<option value=\"7\""));
     assert_eq!(
         raw(&app, "GET", "/organizations", "owner", String::new())
@@ -439,11 +540,21 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
             .0,
         StatusCode::FORBIDDEN
     );
+    let (status, page) = call(&app, "GET", "/admin/webhooks", "owner", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["deliveries"].as_array().unwrap().len(), 1);
+    assert!(page["next_cursor"].is_null());
     assert_eq!(
-        call(&app, "GET", "/admin/webhooks", "owner", Value::Null)
-            .await
-            .0,
-        StatusCode::OK
+        call(
+            &app,
+            "GET",
+            "/admin/webhooks?cursor=invalid",
+            "owner",
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         call(
@@ -458,19 +569,66 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         StatusCode::BAD_REQUEST
     );
     // Owner closes the transfer; metadata survives for the retention window.
+    let mut owner = db.user_by_email("owner@example.org").unwrap().unwrap();
+    owner.quota_bytes = Some(4);
+    db.upsert_user(&owner).unwrap();
+    let (_, next) = call(&app, "POST", create, "owner", json!({"organization_id":id})).await;
+    let next_id = next["id"].as_str().unwrap();
+    let next_file = format!("{create}/{next_id}/file");
+    let add = json!({"name":"next.txt","size":4,"chunk_size":4});
+    assert_eq!(
+        call(&app, "POST", &next_file, "owner", add.clone()).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
     assert_eq!(
         call(&app, "DELETE", &transfer, "owner", Value::Null)
             .await
             .0,
         StatusCode::NO_CONTENT
     );
+    let closed = db.get(parsed).unwrap().unwrap();
+    assert_eq!(closed.state(), sendwerk_core::TransferState::Closed);
+    assert!(closed.contents_deleted());
+    assert_eq!(closed.files()[0].size(), 4);
     assert_eq!(
-        db.get(parsed).unwrap().unwrap().state(),
-        sendwerk_core::TransferState::Closed
+        call(&app, "POST", &next_file, "owner", add.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        raw(
+            &app,
+            "POST",
+            &format!("/my/{next_id}/delete"),
+            "owner",
+            String::new()
+        )
+        .await
+        .0,
+        StatusCode::SEE_OTHER
+    );
+    assert!(
+        db.get(next_id.parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .contents_deleted()
+    );
+    let (_, third) = call(&app, "POST", create, "owner", json!({"organization_id":id})).await;
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &format!("{create}/{}/file", third["id"].as_str().unwrap()),
+            "owner",
+            add
+        )
+        .await
+        .0,
+        StatusCode::OK
     );
     drop(app);
     drop(db);
     let reopened = Store::open(&path).unwrap();
+    assert!(reopened.get(parsed).unwrap().unwrap().contents_deleted());
     assert_eq!(
         reopened
             .get(parsed)

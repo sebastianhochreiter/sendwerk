@@ -109,19 +109,33 @@ fn retry_delay(attempt: u16) -> i64 {
     (2i64.pow(u32::from(attempt.min(12)))).min(3600)
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct DeliveryQuery {
+    cursor: Option<String>,
+}
+
 pub(crate) async fn list(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     user: crate::auth::CurrentUser,
-) -> Result<axum::Json<Vec<sendwerk_db::WebhookDelivery>>, crate::ApiError> {
+    axum::extract::Query(query): axum::extract::Query<DeliveryQuery>,
+) -> Result<axum::Json<serde_json::Value>, crate::ApiError> {
     let user = user.0.ok_or(crate::ApiError::Unauthorized)?;
     if !crate::is_admin(&state, &user) {
         return Err(crate::ApiError::Forbidden);
     }
-    Ok(axum::Json(state.db.webhook_deliveries(
-        i64::MAX,
-        100,
-        true,
-    )?))
+    if let Some(cursor) = &query.cursor
+        && uuid::Uuid::parse_str(cursor)
+            .map(|id| id.to_string())
+            .ok()
+            .as_ref()
+            != Some(cursor)
+    {
+        return Err(crate::ApiError::BadRequest("invalid webhook cursor"));
+    }
+    let (deliveries, next_cursor) = state.db.webhook_page(query.cursor.as_deref())?;
+    Ok(axum::Json(
+        serde_json::json!({"deliveries": deliveries, "next_cursor": next_cursor}),
+    ))
 }
 
 pub(crate) async fn retry(

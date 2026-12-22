@@ -163,7 +163,12 @@ pub(crate) async fn list(
 #[derive(Deserialize)]
 pub(crate) struct MemberBody {
     email: String,
+    #[serde(deserialize_with = "required_role")]
     role: Option<Role>,
+}
+
+fn required_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Role>, D::Error> {
+    Option::<Role>::deserialize(d)
 }
 
 pub(crate) async fn membership(

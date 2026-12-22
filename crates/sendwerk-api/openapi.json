@@ -1057,7 +1057,15 @@
     },
     "/admin/webhooks": {
       "get": {
-        "summary": "Inspect pending and failed webhook deliveries (instance admin)",
+        "summary": "Inspect pending and failed webhook deliveries in pages of 100 (instance admin)",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Use the next_cursor from the previous page",
+            "schema": {"type": "string", "format": "uuid"}
+          }
+        ],
         "security": [
           {
             "session": []
@@ -1065,7 +1073,19 @@
         ],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Page of deliveries and next_cursor (null at the end)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["deliveries", "next_cursor"],
+                  "properties": {
+                    "deliveries": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
+                    "next_cursor": {"type": "string", "format": "uuid", "nullable": true}
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request"

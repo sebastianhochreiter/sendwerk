@@ -549,7 +549,7 @@ async fn index(
                     Some(team) => format!("{} · {}", org.name, team.name),
                     None => org.name,
                 };
-                ui::organization_upload_page(&copy, &name, policy.max_transfer_days)
+                ui::organization_upload_page(&copy, &name, policy.max_transfer_days, &scope)
             }
             Err(error) => return error.into_response(),
             Ok(None) => return ApiError::Forbidden.into_response(),
@@ -1950,6 +1950,7 @@ async fn my_extend(
         }
         Err(ModifyError::Rule(TransferError::AtTheLimit)) => "limit",
         Err(ModifyError::Rule(_) | ModifyError::NotFound) => "gone",
+        Err(ModifyError::Forbidden) => "denied",
         Err(ModifyError::Db(_)) => "notfound",
     };
     redirect_with_cookie(&format!("{prefix}/my?ok={message}"), "")
@@ -1982,6 +1983,12 @@ async fn my_delete(
             return ApiError::from(error).into_response();
         }
         if let Err(error) = state.store.delete_transfer(id).await {
+            return ApiError::from(error).into_response();
+        }
+        if let Err(error) = state.transfers.modify(id, &mut |t| {
+            t.mark_contents_deleted();
+            Ok(())
+        }) {
             return ApiError::from(error).into_response();
         }
     } else {
@@ -2040,6 +2047,10 @@ async fn delete_transfer(
             Ok(())
         })?;
         state.store.delete_transfer(id).await?;
+        state.transfers.modify(id, &mut |t| {
+            t.mark_contents_deleted();
+            Ok(())
+        })?;
     } else {
         state.store.delete_transfer(id).await?;
         state.transfers.delete(id)?;
@@ -2524,6 +2535,7 @@ impl From<ModifyError> for ApiError {
     fn from(error: ModifyError) -> Self {
         match error {
             ModifyError::NotFound => Self::TransferNotFound,
+            ModifyError::Forbidden => Self::Forbidden,
             ModifyError::Rule(rule) => Self::Transfer(rule),
             ModifyError::Db(db) => Self::Db(db),
         }
@@ -3047,6 +3059,7 @@ async fn add_file(
             .transfers
             .list_owned(&owner)?
             .iter()
+            .filter(|t| !t.contents_deleted())
             .flat_map(|t| t.files())
             .map(|f| f.size())
             .sum();
@@ -3317,34 +3330,39 @@ async fn complete(
                 "not_configured"
             };
             let envelope = state.sign_receipt_for(&checked, scan_state)?;
-            let transfer = state.transfers.modify_audited(id, &mut |t| {
-                for (file_id, hash) in &actual_hashes {
-                    if let Some(file) = t.file_mut(*file_id) {
-                        file.set_sha256(Some(hash.clone()));
+            let actor = user.0.as_ref().map_or("", |u| u.id.as_str());
+            let transfer = state
+                .transfers
+                .modify_audited_as(id, Some(actor), &mut |t| {
+                    for (file_id, hash) in &actual_hashes {
+                        if let Some(file) = t.file_mut(*file_id) {
+                            file.set_sha256(Some(hash.clone()));
+                        }
                     }
-                }
-                t.complete()?;
-                t.set_receipt(Some(envelope.clone()));
-                Ok(Some(sendwerk_db::AuditEntry {
-                    at: OffsetDateTime::now_utc().unix_timestamp(),
-                    transfer_id: id.to_string(),
-                    kind: "transfer.completed".to_string(),
-                    actor: t
-                        .owner()
-                        .map_or_else(|| "anonymous".to_string(), str::to_string),
-                    file_id: None,
-                    file_name: None,
-                    detail: Some(json!({
-                        "files": t.files().iter().map(|file| json!({
-                            "name": file.name(),
-                            "size": file.size(),
-                            "sha256": file.sha256(),
-                        })).collect::<Vec<_>>(),
-                        "scan": scan_state,
-                        "profile": state.profile.as_str(),
-                    })),
-                }))
-            })?;
+                    t.complete()?;
+                    t.set_receipt(Some(envelope.clone()));
+                    Ok(Some(sendwerk_db::AuditEntry {
+                        at: OffsetDateTime::now_utc().unix_timestamp(),
+                        transfer_id: id.to_string(),
+                        kind: "transfer.completed".to_string(),
+                        actor: if t.organization().is_some() {
+                            actor.to_string()
+                        } else {
+                            t.owner().unwrap_or("anonymous").to_string()
+                        },
+                        file_id: None,
+                        file_name: None,
+                        detail: Some(json!({
+                            "files": t.files().iter().map(|file| json!({
+                                "name": file.name(),
+                                "size": file.size(),
+                                "sha256": file.sha256(),
+                            })).collect::<Vec<_>>(),
+                            "scan": scan_state,
+                            "profile": state.profile.as_str(),
+                        })),
+                    }))
+                })?;
 
             if transfer.has_code() {
                 // A code transfer never mails the link. A fresh 8-digit code is

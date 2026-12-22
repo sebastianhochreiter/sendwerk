@@ -84,6 +84,16 @@ async fn sweep(
             continue;
         }
         report.removed += transfer.files().len();
+        if transfer.organization().is_some()
+            && !transfer.contents_deleted()
+            && let Err(error) = repository.modify(id, &mut |t| {
+                t.mark_contents_deleted();
+                Ok(())
+            })
+        {
+            tracing::warn!(%error, %id, "could not mark removed chunks");
+            continue;
+        }
         if retention_days > 0 && now - transfer.expires_at() >= time::Duration::days(retention_days)
         {
             match if transfer.organization().is_some() {
@@ -690,6 +700,13 @@ mod tests {
         .unwrap();
         assert_eq!(report.drafts, 1);
         assert!(repository.get(transfer.id()).unwrap().is_some());
+        assert!(
+            repository
+                .get(transfer.id())
+                .unwrap()
+                .unwrap()
+                .contents_deleted()
+        );
         assert_eq!(store.transfer_bytes(transfer.id()).await.unwrap(), 0);
         let report = sweep(
             repository.as_ref(),

@@ -109,6 +109,29 @@ impl Store {
         Ok(())
     }
 
+    /// Admin-only listing in stable key order, including failed and future deliveries.
+    pub fn webhook_page(
+        &self,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<WebhookDelivery>, Option<String>), DbError> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let r = self.database.begin_read()?;
+        let table = r.open_table(WEBHOOKS)?;
+        let range = (cursor.map_or(Unbounded, Excluded), Unbounded);
+        let mut page = Vec::new();
+        for row in table.range::<&str>(range)?.take(101) {
+            let (_, val) = row?;
+            page.push(serde_json::from_str::<WebhookDelivery>(val.value())?);
+        }
+        let next_cursor = if page.len() > 100 {
+            page.pop();
+            page.last().map(|delivery| delivery.id.clone())
+        } else {
+            None
+        };
+        Ok((page, next_cursor))
+    }
+
     pub fn update_webhook(&self, delivery: &WebhookDelivery) -> Result<(), DbError> {
         let w = self.database.begin_write()?;
         {
@@ -152,6 +175,44 @@ impl Store {
 mod tests {
     use super::*;
     use sendwerk_core::{DownloadPolicy, Validity};
+
+    #[test]
+    fn admin_cursor_reaches_every_delivery_even_if_previous_cursor_is_removed() {
+        let path = std::env::temp_dir().join(format!("sendwerk-pages-{}.db", uuid::Uuid::new_v4()));
+        let db = Store::open(&path).unwrap();
+        let w = db.database.begin_write().unwrap();
+        {
+            let mut table = w.open_table(WEBHOOKS).unwrap();
+            for index in 0..103 {
+                let id = uuid::Uuid::from_u128(index).to_string();
+                let delivery = WebhookDelivery {
+                    id: id.clone(),
+                    body: "{}".into(),
+                    attempts: 12,
+                    next_at: i64::MAX,
+                    failed: true,
+                };
+                table
+                    .insert(
+                        id.as_str(),
+                        serde_json::to_string(&delivery).unwrap().as_str(),
+                    )
+                    .unwrap();
+            }
+        }
+        w.commit().unwrap();
+        let (first, cursor) = db.webhook_page(None).unwrap();
+        assert_eq!(first.len(), 100);
+        assert_eq!(cursor.as_deref(), Some(first[99].id.as_str()));
+        db.acknowledge_webhook(cursor.as_deref().unwrap()).unwrap();
+        let (second, end) = db.webhook_page(cursor.as_deref()).unwrap();
+        assert_eq!(second.len(), 3);
+        assert!(end.is_none());
+        assert_eq!(second[0].id, uuid::Uuid::from_u128(100).to_string());
+        assert!(db.webhook_page(Some(&second[2].id)).unwrap().0.is_empty());
+        drop(db);
+        std::fs::remove_file(path).ok();
+    }
 
     #[test]
     fn outbox_commits_with_actions_and_retains_failed_events_for_replay() {

@@ -51,8 +51,10 @@ counted download (including ZIP). A worker delivers it; only HTTP 2xx
 acknowledges it. Failed requests, timeouts and redirects are retried with
 exponential backoff from two seconds up to one hour, at most 12 attempts.
 Failed deliveries remain in the dead-letter queue. An instance administrator
-can inspect `GET /admin/webhooks` (maximum 100 entries) and requeue a failed
-event with `POST /admin/webhooks/{event_id}/retry`.
+can inspect `GET /admin/webhooks` (maximum 100 entries per page) and requeue a failed
+event with `POST /admin/webhooks/{event_id}/retry`. The response contains
+`deliveries` and `next_cursor`; pass a non-null cursor as `?cursor=...` to
+retrieve the next page. A null cursor indicates the end of the queue.
 
 Receivers must deduplicate by the stable JSON `event_id` or
 `X-Sendwerk-Event-Id` header: a crash between POST and acknowledgement can

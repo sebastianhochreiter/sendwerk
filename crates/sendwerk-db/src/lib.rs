@@ -67,6 +67,8 @@ impl From<serde_json::Error> for DbError {
 pub enum ModifyError {
     #[error("transfer not found")]
     NotFound,
+    #[error("organization write access denied")]
+    Forbidden,
     /// The change itself was refused, nothing was written.
     #[error(transparent)]
     Rule(TransferError),
@@ -96,6 +98,16 @@ pub trait TransferRepository: Send + Sync {
     fn modify_audited(
         &self,
         id: TransferId,
+        change: &mut dyn FnMut(&mut Transfer) -> Result<Option<AuditEntry>, TransferError>,
+    ) -> Result<Transfer, ModifyError> {
+        self.modify_audited_as(id, None, change)
+    }
+    /// With an actor, recheck organization write access in the same write
+    /// transaction as the change. `None` is reserved for internal operations.
+    fn modify_audited_as(
+        &self,
+        id: TransferId,
+        actor: Option<&str>,
         change: &mut dyn FnMut(&mut Transfer) -> Result<Option<AuditEntry>, TransferError>,
     ) -> Result<Transfer, ModifyError>;
     fn get(&self, id: TransferId) -> Result<Option<Transfer>, DbError>;
@@ -167,6 +179,8 @@ struct Row {
     organization: Option<sendwerk_core::TransferOrganization>,
     #[serde(default)]
     retention: Option<sendwerk_core::Retention>,
+    #[serde(default)]
+    contents_deleted: bool,
     files: Vec<FileRow>,
 }
 
@@ -215,6 +229,7 @@ impl Row {
             receipt: transfer.receipt().map(str::to_string),
             organization: transfer.organization().cloned(),
             retention: transfer.retention(),
+            contents_deleted: transfer.contents_deleted(),
             files: transfer
                 .files()
                 .iter()
@@ -298,6 +313,9 @@ impl Row {
         transfer.set_receipt(self.receipt);
         transfer.set_organization(self.organization);
         transfer.set_retention(self.retention);
+        if self.contents_deleted {
+            transfer.mark_contents_deleted();
+        }
         Ok(transfer)
     }
 }
@@ -572,9 +590,10 @@ impl TransferRepository for Store {
         Ok(changed)
     }
 
-    fn modify_audited(
+    fn modify_audited_as(
         &self,
         id: TransferId,
+        actor: Option<&str>,
         change: &mut dyn FnMut(&mut Transfer) -> Result<Option<AuditEntry>, TransferError>,
     ) -> Result<Transfer, ModifyError> {
         let key = id.to_string();
@@ -592,6 +611,13 @@ impl TransferRepository for Store {
                 code_recipient: row.code_recipient.clone(),
             };
             let mut transfer = row.into_transfer()?;
+            if let (Some(actor), Some(scope)) = (actor, transfer.organization())
+                && !organizations::read_in_write(&write, &scope.organization_id)?
+                    .and_then(|org| org.role(actor, scope.team_id.as_deref()))
+                    .is_some_and(sendwerk_core::Role::write)
+            {
+                return Err(ModifyError::Forbidden);
+            }
             let audit = change(&mut transfer).map_err(ModifyError::Rule)?;
             let json =
                 serde_json::to_string(&Row::from_transfer(&transfer)).map_err(DbError::from)?;

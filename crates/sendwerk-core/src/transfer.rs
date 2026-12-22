@@ -353,6 +353,7 @@ pub struct Transfer {
     receipt: Option<String>,
     organization: Option<crate::TransferOrganization>,
     retention: Option<crate::Retention>,
+    contents_deleted: bool,
 }
 
 impl Transfer {
@@ -387,6 +388,7 @@ impl Transfer {
             receipt: None,
             organization: None,
             retention: None,
+            contents_deleted: false,
         }
     }
 
@@ -446,6 +448,7 @@ impl Transfer {
             receipt: None,
             organization: None,
             retention: None,
+            contents_deleted: false,
         }
     }
 
@@ -464,6 +467,17 @@ impl Transfer {
 
     pub fn set_retention(&mut self, retention: Option<crate::Retention>) {
         self.retention = retention;
+    }
+
+    /// Retained metadata no longer reserves storage after confirmed chunk removal.
+    pub fn contents_deleted(&self) -> bool {
+        self.contents_deleted
+    }
+
+    pub fn mark_contents_deleted(&mut self) {
+        if matches!(self.state, TransferState::Closed | TransferState::Expired) {
+            self.contents_deleted = true;
+        }
     }
 
     #[must_use]
