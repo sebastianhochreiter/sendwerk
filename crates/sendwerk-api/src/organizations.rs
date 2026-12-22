@@ -435,5 +435,9 @@ async function load() {
 document.querySelector('#create').addEventListener('submit',async e=>{e.preventDefault();try{await api('',Object.fromEntries(new FormData(e.target)));e.target.reset();await load();}catch(e){message.textContent=e.message;}});
 load().catch(e=>message.textContent=e.message);
 "#;
-    html(ui::shell(&copy, &body, script))
+    let script = format!(
+        r#"<script nonce="{}">{script}</script>"#,
+        crate::page_nonce()
+    );
+    html(ui::shell(&copy, &body, &script))
 }

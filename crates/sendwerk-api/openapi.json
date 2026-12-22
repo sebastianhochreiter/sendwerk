@@ -1081,7 +1081,7 @@
                   "required": ["deliveries", "next_cursor"],
                   "properties": {
                     "deliveries": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
-                    "next_cursor": {"type": "string", "format": "uuid", "nullable": true}
+                    "next_cursor": {"type": ["string", "null"], "format": "uuid"}
                   }
                 }
               }
@@ -1131,6 +1131,26 @@
             }
           }
         ]
+      }
+    },
+    "/admin/webhooks/{id}": {
+      "delete": {
+        "summary": "Discard one retained webhook delivery (instance admin)",
+        "security": [{"session": []}],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          }
+        ],
+        "responses": {
+          "204": {"description": "Discarded"},
+          "401": {"description": "Session required"},
+          "403": {"description": "Permission denied"},
+          "404": {"description": "Delivery not found"}
+        }
       }
     },
     "/admin/mail/test": {

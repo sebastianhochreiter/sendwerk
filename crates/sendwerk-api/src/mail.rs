@@ -100,7 +100,7 @@ impl MailerConfig {
             host: host.unwrap_or_default(),
             port: if smtp {
                 match value("SENDWERK_SMTP_PORT") {
-                    Some(port) => port.parse().map_err(|_| "invalid SENDWERK_SMTP_PORT")?,
+                    Some(port) => port.parse().unwrap_or(default_port),
                     None => default_port,
                 }
             } else {
@@ -871,15 +871,19 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(plain.transport().is_ok());
+        let legacy_bad_port = parse(&[
+            ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+            ("SENDWERK_SMTP_PORT", "oops"),
+            ("SENDWERK_SMTP_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(legacy_bad_port.port, 587);
         for settings in [
             vec![("SENDWERK_MAIL_TRANSPORT", "invalid")],
             vec![
                 ("SENDWERK_MAIL_TRANSPORT", "smtp"),
                 ("SENDWERK_SMTP_TLS", "bad"),
-            ],
-            vec![
-                ("SENDWERK_SMTP_HOST", "smtp.example.org"),
-                ("SENDWERK_SMTP_PORT", "oops"),
             ],
             vec![("SENDWERK_SMTP_HOST", "smtp.example.org")],
             vec![
@@ -1077,13 +1081,11 @@ mod tests {
             sendwerk_core::DownloadPolicy::new(5),
         );
         transfer
-            .set_code_recipient(Some("sachbearbeitung@versicherung.example".into()))
+            .set_code_recipient(Some("recipient@example.invalid".into()))
             .expect("address");
         transfer.set_reference(Some("Schaden-123456".into()));
-        transfer.set_description(Some("Patientin Erika Mustermann, Diagnose X".into()));
-        let file = transfer
-            .add_file("Befund-Erkaeltung.pdf", 4, 4)
-            .expect("file");
+        transfer.set_description(Some("Kundin Testperson, vertraulicher Vorgang".into()));
+        let file = transfer.add_file("Vertrag-intern.pdf", 4, 4).expect("file");
         transfer
             .file_mut(file)
             .expect("file")
@@ -1104,7 +1106,7 @@ mod tests {
             "{body}"
         );
         // Neither the file name, the description, nor a direct transfer link.
-        for forbidden in ["Befund", "Erkaeltung", "Erika", "Muster", "/t/"] {
+        for forbidden in ["Vertrag", "intern", "Testperson", "vertraulich", "/t/"] {
             assert!(!subject.contains(forbidden), "subject leaked {forbidden}");
             assert!(!body.contains(forbidden), "body leaked {forbidden}");
         }

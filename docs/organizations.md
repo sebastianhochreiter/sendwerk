@@ -54,7 +54,13 @@ Failed deliveries remain in the dead-letter queue. An instance administrator
 can inspect `GET /admin/webhooks` (maximum 100 entries per page) and requeue a failed
 event with `POST /admin/webhooks/{event_id}/retry`. The response contains
 `deliveries` and `next_cursor`; pass a non-null cursor as `?cursor=...` to
-retrieve the next page. A null cursor indicates the end of the queue.
+retrieve the next page. A null cursor indicates the end of the queue. Permanently
+unwanted dead-letter entries can be removed with
+`DELETE /admin/webhooks/{event_id}`. The durable outbox is capped at 200,000
+entries so an unavailable receiver cannot grow the shared database without
+bound. At capacity the oldest failed delivery is discarded first; if every
+entry is still pending, the transfer action fails instead of silently losing
+its webhook event.
 
 Receivers must deduplicate by the stable JSON `event_id` or
 `X-Sendwerk-Event-Id` header: a crash between POST and acknowledgement can

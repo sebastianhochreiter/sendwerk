@@ -399,6 +399,17 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
             .any(|entry| entry.kind == "transfer.completed")
     );
     assert!(db.webhook_page(None).unwrap().0.is_empty());
+    assert!(matches!(
+        db.modify_as(parsed, Some(&actor), &mut |transfer| {
+            transfer.close();
+            Ok(())
+        }),
+        Err(sendwerk_db::ModifyError::Forbidden)
+    ));
+    assert_eq!(
+        db.get(parsed).unwrap().unwrap().state(),
+        sendwerk_core::TransferState::Uploading
+    );
     assert_eq!(
         call(
             &app,
@@ -467,12 +478,11 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         )));
     }
     assert!(!page.contains("<option value=\"7\""));
-    assert_eq!(
-        raw(&app, "GET", "/organizations", "owner", String::new())
-            .await
-            .0,
-        StatusCode::OK
-    );
+    let (status, dashboard) = raw(&app, "GET", "/organizations", "owner", String::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    let dashboard = String::from_utf8(dashboard).unwrap();
+    assert!(dashboard.contains("<script nonce=\""));
+    assert!(dashboard.contains("load().catch("));
     assert_eq!(
         raw(&app, "GET", "/organizations", "", String::new())
             .await
@@ -544,6 +554,31 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["deliveries"].as_array().unwrap().len(), 1);
     assert!(page["next_cursor"].is_null());
+    let delivery_id = page["deliveries"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &app,
+            "DELETE",
+            &format!("/admin/webhooks/{delivery_id}"),
+            "member",
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "DELETE",
+            &format!("/admin/webhooks/{delivery_id}"),
+            "owner",
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
     assert_eq!(
         call(
             &app,

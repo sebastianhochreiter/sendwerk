@@ -251,18 +251,20 @@ pub(crate) async fn grant_revoke(
         return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
     }
     let now = OffsetDateTime::now_utc();
-    let message = match state.transfers.modify_audited(id, &mut |t| {
-        t.revoke_grant(&email, now)?;
-        Ok(Some(AuditEntry {
-            at: now.unix_timestamp(),
-            transfer_id: id.to_string(),
-            kind: "recipient.revoked".to_string(),
-            actor: user.email.clone(),
-            file_id: None,
-            file_name: None,
-            detail: Some(json!({ "email": email })),
-        }))
-    }) {
+    let message = match state
+        .transfers
+        .modify_audited_as(id, Some(&user.id), &mut |t| {
+            t.revoke_grant(&email, now)?;
+            Ok(Some(AuditEntry {
+                at: now.unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "recipient.revoked".to_string(),
+                actor: user.email.clone(),
+                file_id: None,
+                file_name: None,
+                detail: Some(json!({ "email": email })),
+            }))
+        }) {
         Ok(updated) => {
             let _ = updated;
             "recipient_revoked"
@@ -301,18 +303,20 @@ pub(crate) async fn grant_limit(
     }
     let max = form.max_downloads.unwrap_or(0).min(10_000);
     let now = OffsetDateTime::now_utc();
-    let message = match state.transfers.modify_audited(id, &mut |t| {
-        t.set_grant_limit(&email, max)?;
-        Ok(Some(AuditEntry {
-            at: now.unix_timestamp(),
-            transfer_id: id.to_string(),
-            kind: "recipient.limit".to_string(),
-            actor: user.email.clone(),
-            file_id: None,
-            file_name: None,
-            detail: Some(json!({ "email": email, "max_downloads": max })),
-        }))
-    }) {
+    let message = match state
+        .transfers
+        .modify_audited_as(id, Some(&user.id), &mut |t| {
+            t.set_grant_limit(&email, max)?;
+            Ok(Some(AuditEntry {
+                at: now.unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "recipient.limit".to_string(),
+                actor: user.email.clone(),
+                file_id: None,
+                file_name: None,
+                detail: Some(json!({ "email": email, "max_downloads": max })),
+            }))
+        }) {
         Ok(_) => "recipient_limit",
         Err(ModifyError::Rule(TransferError::GrantUnknown)) => "recipient_unknown",
         Err(_) => "notfound",
@@ -355,18 +359,20 @@ pub(crate) async fn rest_grant_revoke(
         return Err(ApiError::Forbidden);
     }
     let now = OffsetDateTime::now_utc();
-    let updated = state.transfers.modify_audited(id, &mut |t| {
-        t.revoke_grant(&email, now)?;
-        Ok(Some(AuditEntry {
-            at: now.unix_timestamp(),
-            transfer_id: id.to_string(),
-            kind: "recipient.revoked".to_string(),
-            actor: user.email.clone(),
-            file_id: None,
-            file_name: None,
-            detail: Some(json!({ "email": email })),
-        }))
-    })?;
+    let updated = state
+        .transfers
+        .modify_audited_as(id, Some(&user.id), &mut |t| {
+            t.revoke_grant(&email, now)?;
+            Ok(Some(AuditEntry {
+                at: now.unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "recipient.revoked".to_string(),
+                actor: user.email.clone(),
+                file_id: None,
+                file_name: None,
+                detail: Some(json!({ "email": email })),
+            }))
+        })?;
     Ok(Json(
         json!({ "recipients": receipt::recipient_rows(updated.grants()) }),
     ))
@@ -393,18 +399,20 @@ pub(crate) async fn rest_grant_limit(
     }
     let max = body.max_downloads.min(10_000);
     let now = OffsetDateTime::now_utc();
-    let updated = state.transfers.modify_audited(id, &mut |t| {
-        t.set_grant_limit(&email, max)?;
-        Ok(Some(AuditEntry {
-            at: now.unix_timestamp(),
-            transfer_id: id.to_string(),
-            kind: "recipient.limit".to_string(),
-            actor: user.email.clone(),
-            file_id: None,
-            file_name: None,
-            detail: Some(json!({ "email": email, "max_downloads": max })),
-        }))
-    })?;
+    let updated = state
+        .transfers
+        .modify_audited_as(id, Some(&user.id), &mut |t| {
+            t.set_grant_limit(&email, max)?;
+            Ok(Some(AuditEntry {
+                at: now.unix_timestamp(),
+                transfer_id: id.to_string(),
+                kind: "recipient.limit".to_string(),
+                actor: user.email.clone(),
+                file_id: None,
+                file_name: None,
+                detail: Some(json!({ "email": email, "max_downloads": max })),
+            }))
+        })?;
     Ok(Json(
         json!({ "recipients": receipt::recipient_rows(updated.grants()) }),
     ))

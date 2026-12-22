@@ -2,6 +2,7 @@
 use super::*;
 
 const WEBHOOKS: TableDefinition<&str, &str> = TableDefinition::new("webhook_outbox");
+const MAX_WEBHOOK_DELIVERIES: u64 = 200_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebhookDelivery {
@@ -10,6 +11,35 @@ pub struct WebhookDelivery {
     pub attempts: u16,
     pub next_at: i64,
     pub failed: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+fn prune_webhooks(table: &mut redb::Table<'_, &str, &str>, maximum: u64) -> Result<(), DbError> {
+    if table.len()? < maximum {
+        return Ok(());
+    }
+    while table.len()? >= maximum {
+        let mut oldest: Option<(String, i64)> = None;
+        for row in table.iter()? {
+            let (key, value) = row?;
+            let delivery: WebhookDelivery = serde_json::from_str(value.value())?;
+            if delivery.failed
+                && oldest
+                    .as_ref()
+                    .is_none_or(|(_, created)| delivery.created_at < *created)
+            {
+                oldest = Some((key.value().to_string(), delivery.created_at));
+            }
+        }
+        let Some((id, _)) = oldest else {
+            return Err(DbError::Backend(
+                "webhook outbox capacity reached; resolve pending deliveries".into(),
+            ));
+        };
+        table.remove(id.as_str())?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -69,8 +99,10 @@ impl Store {
             attempts: 0,
             next_at: now,
             failed: false,
+            created_at: now,
         };
         let mut table = w.open_table(WEBHOOKS)?;
+        prune_webhooks(&mut table, MAX_WEBHOOK_DELIVERIES)?;
         table.insert(
             delivery.id.as_str(),
             serde_json::to_string(&delivery)?.as_str(),
@@ -107,6 +139,16 @@ impl Store {
         }
         w.commit()?;
         Ok(())
+    }
+
+    pub fn discard_webhook(&self, id: &str) -> Result<bool, DbError> {
+        let w = self.database.begin_write()?;
+        let removed = {
+            let mut table = w.open_table(WEBHOOKS)?;
+            table.remove(id)?.is_some()
+        };
+        w.commit()?;
+        Ok(removed)
     }
 
     /// Admin-only listing in stable key order, including failed and future deliveries.
@@ -191,6 +233,7 @@ mod tests {
                     attempts: 12,
                     next_at: i64::MAX,
                     failed: true,
+                    created_at: index as i64,
                 };
                 table
                     .insert(
@@ -210,6 +253,40 @@ mod tests {
         assert!(end.is_none());
         assert_eq!(second[0].id, uuid::Uuid::from_u128(100).to_string());
         assert!(db.webhook_page(Some(&second[2].id)).unwrap().0.is_empty());
+        assert!(db.discard_webhook(&second[0].id).unwrap());
+        assert!(!db.discard_webhook(&second[0].id).unwrap());
+        drop(db);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn pruning_discards_the_oldest_failure_and_never_grows_past_capacity() {
+        let path = std::env::temp_dir().join(format!("sendwerk-bound-{}.db", uuid::Uuid::new_v4()));
+        let db = Store::open(&path).unwrap();
+        let w = db.database.begin_write().unwrap();
+        {
+            let mut table = w.open_table(WEBHOOKS).unwrap();
+            for index in 0..3 {
+                let id = uuid::Uuid::from_u128(index).to_string();
+                let delivery = WebhookDelivery {
+                    id: id.clone(),
+                    body: "{}".into(),
+                    attempts: 12,
+                    next_at: 0,
+                    failed: true,
+                    created_at: index as i64 + 1,
+                };
+                table
+                    .insert(
+                        id.as_str(),
+                        serde_json::to_string(&delivery).unwrap().as_str(),
+                    )
+                    .unwrap();
+            }
+            prune_webhooks(&mut table, 2).unwrap();
+            assert_eq!(table.len().unwrap(), 1);
+        }
+        w.commit().unwrap();
         drop(db);
         std::fs::remove_file(path).ok();
     }

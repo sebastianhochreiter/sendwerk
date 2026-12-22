@@ -158,6 +158,21 @@ pub(crate) async fn retry(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+pub(crate) async fn discard(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    user: crate::auth::CurrentUser,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::http::StatusCode, crate::ApiError> {
+    let user = user.0.ok_or(crate::ApiError::Unauthorized)?;
+    if !crate::is_admin(&state, &user) {
+        return Err(crate::ApiError::Forbidden);
+    }
+    if !state.db.discard_webhook(&id)? {
+        return Err(crate::ApiError::TransferNotFound);
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1833,7 +1833,7 @@ async fn my_resend(
                 let code = random_digits(sendwerk_core::CODE_LENGTH);
                 if let Ok(hash) = auth::hash_async(&code).await {
                     let now = OffsetDateTime::now_utc();
-                    if let Ok(updated) = state.transfers.modify(id, &mut |t| {
+                    if let Ok(updated) = state.transfers.modify_as(id, Some(&user.id), &mut |t| {
                         t.issue_code(hash.clone(), now);
                         Ok(())
                     }) {
@@ -1864,7 +1864,15 @@ async fn my_resend(
     } else if transfer.recipients().is_empty() {
         message = "norecipients";
     } else if let Some(mailer) = state.mailer.clone() {
-        let snapshot = transfer.clone();
+        let snapshot = match state
+            .transfers
+            .modify_as(id, Some(&user.id), &mut |_| Ok(()))
+        {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
+            }
+        };
         let lang = mail::Lang::parse(&lang_of(&headers, &HashMap::new()));
         tokio::spawn(async move {
             if let Err(error) = mail::send_links(&mailer, &snapshot, lang).await {
@@ -1941,7 +1949,10 @@ async fn my_extend(
         return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
     }
     let now = OffsetDateTime::now_utc();
-    let message = match state.transfers.modify(id, &mut |t| t.extend(7, now)) {
+    let message = match state
+        .transfers
+        .modify_as(id, Some(&user.id), &mut |t| t.extend(7, now))
+    {
         Ok(_) => {
             let _ = state
                 .db
@@ -1976,7 +1987,7 @@ async fn my_delete(
     }
 
     if transfer.organization().is_some() {
-        if let Err(error) = state.transfers.modify(id, &mut |t| {
+        if let Err(error) = state.transfers.modify_as(id, Some(&user.id), &mut |t| {
             t.close();
             Ok(())
         }) {
@@ -2042,7 +2053,7 @@ async fn delete_transfer(
         return Err(ApiError::Forbidden);
     }
     if transfer.organization().is_some() {
-        state.transfers.modify(id, &mut |t| {
+        state.transfers.modify_as(id, Some(&user.id), &mut |t| {
             t.close();
             Ok(())
         })?;
@@ -2369,6 +2380,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/mail", get(mail_admin::page))
         .route("/admin/mail/test", post(mail_admin::test))
         .route("/admin/webhooks", get(hook::list))
+        .route("/admin/webhooks/{id}", delete(hook::discard))
         .route("/admin/webhooks/{id}/retry", post(hook::retry))
         .route("/admin/users/{id}/toggle", post(admin_toggle))
         .route("/admin/users/{id}/quota", post(admin_quota))
@@ -3050,6 +3062,7 @@ async fn add_file(
 
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     organizations::require_write(&state, user.0.as_ref(), &transfer)?;
+    let actor = user.0.as_ref().map(|user| user.id.as_str());
 
     if let Some(owner) = transfer.owner().map(str::to_string)
         && let Some(user) = state.db.user_by_id(&owner)?
@@ -3095,7 +3108,7 @@ async fn add_file(
         sanitise_file_name(&body.name)?
     };
     let mut file_id = None;
-    let transfer = state.transfers.modify(id, &mut |t| {
+    let transfer = state.transfers.modify_as(id, actor, &mut |t| {
         file_id = Some(t.add_file(name.clone(), body.size, chunk_size)?);
         Ok(())
     })?;
@@ -3161,6 +3174,7 @@ async fn put_chunk(
     let _upload_guard = upload_lock.read().await;
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     organizations::require_write(&state, user.0.as_ref(), &transfer)?;
+    let actor = user.0.as_ref().map(|user| user.id.as_str());
     if transfer.expire_if_due(OffsetDateTime::now_utc()) {
         return Err(ApiError::Transfer(TransferError::Expired));
     }
@@ -3189,7 +3203,7 @@ async fn put_chunk(
     state.store.put_chunk(id, file_id, index, &body).await?;
     state
         .transfers
-        .modify(id, &mut |t| t.receive_chunk(file_id, index))?;
+        .modify_as(id, actor, &mut |t| t.receive_chunk(file_id, index))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4249,23 +4263,33 @@ pub async fn serve(
     if mailer.is_some() {
         tracing::info!("mail is configured");
     }
-    let base_url = std::env::var("SENDWERK_BASE_URL")
-        .unwrap_or_default()
-        .trim_end_matches('/')
-        .to_string();
-
     let sweep_seconds = std::env::var("SENDWERK_SWEEP_SECONDS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(300);
 
-    sweep::spawn(
-        Arc::clone(&db) as Arc<dyn TransferRepository>,
+    let chunk_size = std::env::var("SENDWERK_CHUNK_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
+
+    // Ein offener Dienst ist der Ausnahmefall, nicht der Anfangszustand: wer
+    // die Instanz ins Netz stellt und nichts setzt, bekommt eine Tuer mit
+    // Schloss. Zum Aufmachen steht `0` da, wie in jeder Anleitung.
+    let auth_required = auth_required_from_env();
+
+    let state = AppState::new(
         Arc::clone(&store),
-        std::time::Duration::from_secs(sweep_seconds.max(5)),
         Arc::clone(&db),
-        mailer.clone(),
-        base_url.clone(),
+        access_code,
+        chunk_size,
+        mailer,
+        auth_required,
+    );
+    sweep::spawn_with_state(
+        state.clone(),
+        std::time::Duration::from_secs(sweep_seconds.max(5)),
         sweep::SweepPolicy {
             draft_hours: std::env::var("SENDWERK_DRAFT_HOURS")
                 .ok()
@@ -4279,25 +4303,7 @@ pub async fn serve(
         },
     );
 
-    let chunk_size = std::env::var("SENDWERK_CHUNK_SIZE")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(sendwerk_core::chunk::DEFAULT_CHUNK_SIZE);
-
-    // Ein offener Dienst ist der Ausnahmefall, nicht der Anfangszustand: wer
-    // die Instanz ins Netz stellt und nichts setzt, bekommt eine Tuer mit
-    // Schloss. Zum Aufmachen steht `0` da, wie in jeder Anleitung.
-    let auth_required = auth_required_from_env();
-
-    let app = router(AppState::new(
-        store,
-        Arc::clone(&db),
-        access_code,
-        chunk_size,
-        mailer,
-        auth_required,
-    ));
+    let app = router(state);
     let listener = tokio::net::TcpListener::bind(address).await?;
     let webhook_worker = hook::spawn(db);
     tracing::info!("listening on {}", listener.local_addr()?);

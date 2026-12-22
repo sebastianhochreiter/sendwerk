@@ -29,15 +29,33 @@ pub struct SweepReport {
 
 /// One pass over the table. Returns what it changed, which is what the tests
 /// and the log line use.
+#[cfg(test)]
 async fn sweep(
     repository: &dyn TransferRepository,
     store: &dyn ChunkStore,
     now: OffsetDateTime,
     policy: SweepPolicy,
 ) -> Result<SweepReport, String> {
+    sweep_with_locks(repository, store, now, policy, None).await
+}
+
+async fn sweep_with_locks(
+    repository: &dyn TransferRepository,
+    store: &dyn ChunkStore,
+    now: OffsetDateTime,
+    policy: SweepPolicy,
+    state: Option<&crate::AppState>,
+) -> Result<SweepReport, String> {
     let mut report = SweepReport::default();
     for mut transfer in repository.list().map_err(|e| e.to_string())? {
         let id = transfer.id();
+        // A chunk upload holds the read side through storage and its database
+        // commit. Housekeeping takes the write side, so it cannot mark quota as
+        // released while an admitted chunk is still being written.
+        let _upload_guard = match state {
+            Some(state) => Some(state.upload_lock(id).write_owned().await),
+            None => None,
+        };
         let draft_hours = transfer
             .retention()
             .map_or(policy.draft_hours, |p| i64::from(p.draft_hours));
@@ -314,6 +332,7 @@ pub struct SweepPolicy {
     pub retention_days: i64,
 }
 
+#[cfg(test)]
 pub fn spawn(
     repository: Arc<dyn TransferRepository>,
     store: Arc<dyn ChunkStore>,
@@ -323,13 +342,54 @@ pub fn spawn(
     base_url: String,
     policy: SweepPolicy,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_inner(
+        repository, store, interval, db, mailer, base_url, policy, None,
+    )
+}
+
+pub fn spawn_with_state(
+    state: crate::AppState,
+    interval: Duration,
+    policy: SweepPolicy,
+) -> tokio::task::JoinHandle<()> {
+    spawn_inner(
+        Arc::clone(&state.transfers),
+        Arc::clone(&state.store),
+        interval,
+        Arc::clone(&state.db),
+        state.mailer.clone(),
+        state.base_url.clone(),
+        policy,
+        Some(state),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_inner(
+    repository: Arc<dyn TransferRepository>,
+    store: Arc<dyn ChunkStore>,
+    interval: Duration,
+    db: Arc<Store>,
+    mailer: Option<MailerConfig>,
+    base_url: String,
+    policy: SweepPolicy,
+    state: Option<crate::AppState>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.tick().await;
         loop {
             ticker.tick().await;
             let now = OffsetDateTime::now_utc();
-            match sweep(repository.as_ref(), store.as_ref(), now, policy).await {
+            match sweep_with_locks(
+                repository.as_ref(),
+                store.as_ref(),
+                now,
+                policy,
+                state.as_ref(),
+            )
+            .await
+            {
                 Ok(report) => {
                     tracing::debug!(
                         expired = report.expired,
@@ -720,6 +780,64 @@ mod tests {
         assert!(repository.get(transfer.id()).unwrap().is_none());
         let id = transfer.id().to_string();
         assert!(repository.audit_for(&id).unwrap().is_empty());
+        drop(repository);
+        std::fs::remove_file(database).ok();
+        std::fs::remove_dir_all(chunks).ok();
+    }
+
+    #[tokio::test]
+    async fn housekeeping_waits_for_an_inflight_chunk_writer() {
+        let (repository, store, database, chunks) = setup().await;
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        transfer.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "org".into(),
+            team_id: None,
+        }));
+        transfer.set_retention(Some(sendwerk_core::Retention {
+            max_transfer_days: 1,
+            metadata_days: 2,
+            draft_hours: 1,
+        }));
+        repository.insert(&transfer).unwrap();
+        let state = crate::AppState::new(store.clone(), repository.clone(), None, 4, None, false);
+        let writer = state.upload_lock(transfer.id()).read_owned().await;
+        let policy = SweepPolicy {
+            draft_hours: 48,
+            retention_days: 30,
+        };
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                sweep_with_locks(
+                    repository.as_ref(),
+                    store.as_ref(),
+                    transfer.created_at() + TimeDuration::hours(2),
+                    policy,
+                    Some(&state),
+                ),
+            )
+            .await
+            .is_err()
+        );
+        drop(writer);
+        let report = sweep_with_locks(
+            repository.as_ref(),
+            store.as_ref(),
+            transfer.created_at() + TimeDuration::hours(2),
+            policy,
+            Some(&state),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.drafts, 1);
+        assert!(
+            repository
+                .get(transfer.id())
+                .unwrap()
+                .unwrap()
+                .contents_deleted()
+        );
+        drop(state);
         drop(repository);
         std::fs::remove_file(database).ok();
         std::fs::remove_dir_all(chunks).ok();

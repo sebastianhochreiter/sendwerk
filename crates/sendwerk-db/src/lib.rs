@@ -91,6 +91,16 @@ pub trait TransferRepository: Send + Sync {
         &self,
         id: TransferId,
         change: &mut dyn FnMut(&mut Transfer) -> Result<(), TransferError>,
+    ) -> Result<Transfer, ModifyError> {
+        self.modify_as(id, None, change)
+    }
+    /// With an actor, recheck organization write access in the same write
+    /// transaction as the change. `None` is reserved for internal operations.
+    fn modify_as(
+        &self,
+        id: TransferId,
+        actor: Option<&str>,
+        change: &mut dyn FnMut(&mut Transfer) -> Result<(), TransferError>,
     ) -> Result<Transfer, ModifyError>;
     /// Like [`TransferRepository::modify`], but commits a returned audit entry
     /// in the same write transaction, so the evidence survives or the change
@@ -357,10 +367,32 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
     let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
     table.insert(stamp, raw.as_str())?;
     index.insert((entry.transfer_id.as_str(), stamp), ())?;
-    while table.len()? > MAX_AUDIT {
-        if let Some((stamp, value)) = table.pop_first()? {
-            let removed: AuditEntry = serde_json::from_str(value.value())?;
-            index.remove((removed.transfer_id.as_str(), stamp.value()))?;
+    // Organization audit belongs to the snapshotted metadata-retention promise.
+    // It is removed by `purge`, together with the retained transfer row, rather
+    // than by the instance-wide cap for personal-transfer history.
+    let protected = {
+        let transfers = write.open_table(TRANSFERS)?;
+        transfers
+            .get(entry.transfer_id.as_str())?
+            .map(|value| serde_json::from_str::<Row>(value.value()))
+            .transpose()?
+            .is_some_and(|row| row.organization.is_some())
+    };
+    let mut evictable = write.open_table(AUDIT_EVICTABLE)?;
+    if !protected {
+        evictable.insert(stamp, ())?;
+    }
+    while evictable.len()? > MAX_AUDIT {
+        let Some((candidate_stamp, _)) = evictable.pop_first()? else {
+            break;
+        };
+        let candidate_stamp = candidate_stamp.value();
+        let removed = table
+            .remove(candidate_stamp)?
+            .map(|value| serde_json::from_str::<AuditEntry>(value.value()))
+            .transpose()?;
+        if let Some(removed) = removed {
+            index.remove((removed.transfer_id.as_str(), candidate_stamp))?;
         }
     }
     Ok(())
@@ -554,9 +586,10 @@ impl TransferRepository for Store {
         self.write(transfer)
     }
 
-    fn modify(
+    fn modify_as(
         &self,
         id: TransferId,
+        actor: Option<&str>,
         change: &mut dyn FnMut(&mut Transfer) -> Result<(), TransferError>,
     ) -> Result<Transfer, ModifyError> {
         let key = id.to_string();
@@ -574,6 +607,13 @@ impl TransferRepository for Store {
                 code_recipient: row.code_recipient.clone(),
             };
             let mut transfer = row.into_transfer()?;
+            if let (Some(actor), Some(scope)) = (actor, transfer.organization())
+                && !organizations::read_in_write(&write, &scope.organization_id)?
+                    .and_then(|org| org.role(actor, scope.team_id.as_deref()))
+                    .is_some_and(sendwerk_core::Role::write)
+            {
+                return Err(ModifyError::Forbidden);
+            }
             change(&mut transfer).map_err(ModifyError::Rule)?;
             let json =
                 serde_json::to_string(&Row::from_transfer(&transfer)).map_err(DbError::from)?;
@@ -695,6 +735,7 @@ impl TransferRepository for Store {
         {
             let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
             let mut audits = write.open_table(AUDIT)?;
+            let mut evictable = write.open_table(AUDIT_EVICTABLE)?;
             let mut keys = Vec::new();
             for entry in index.range((key.as_str(), 0)..=(key.as_str(), u64::MAX))? {
                 let (k, _) = entry?;
@@ -703,6 +744,7 @@ impl TransferRepository for Store {
             for n in keys {
                 index.remove((key.as_str(), n))?;
                 audits.remove(n)?;
+                evictable.remove(n)?;
             }
         }
         self.commit_indexed(write, &key, old, None)
@@ -718,6 +760,53 @@ impl TransferRepository for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn organization_audit_survives_the_global_personal_history_cap() {
+        let path = std::env::temp_dir().join(format!(
+            "sendwerk-retained-audit-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).unwrap();
+        let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::default());
+        transfer.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "org".into(),
+            team_id: None,
+        }));
+        store.insert(&transfer).unwrap();
+        let transfer_id = transfer.id().to_string();
+        let retained = AuditEntry {
+            at: 1,
+            transfer_id: transfer_id.clone(),
+            kind: "transfer.created".into(),
+            actor: "member".into(),
+            file_id: None,
+            file_name: None,
+            detail: None,
+        };
+        store.record_audit(&retained).unwrap();
+        for index in 0..(MAX_AUDIT + 10) {
+            store
+                .record_audit(&AuditEntry {
+                    at: index as i64,
+                    transfer_id: format!("personal-{index}"),
+                    kind: "personal".into(),
+                    actor: "fixture".into(),
+                    file_id: None,
+                    file_name: None,
+                    detail: None,
+                })
+                .unwrap();
+        }
+        let kept = store.audit_for(&transfer_id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].kind, retained.kind);
+        assert!(store.recent_audit(100).unwrap().len() <= MAX_AUDIT as usize + 1);
+        store.purge(transfer.id()).unwrap();
+        assert!(store.audit_for(&transfer_id).unwrap().is_empty());
+        drop(store);
+        std::fs::remove_file(path).ok();
+    }
 
     fn sample() -> Transfer {
         let mut transfer = Transfer::new(Validity::default(), DownloadPolicy::new(3));
@@ -1218,18 +1307,53 @@ impl Store {
             let _ = write.open_table(NEWS)?;
             let _ = write.open_table(VOUCHERS)?;
             let _ = write.open_table(VOUCHER_TOKENS)?;
-            let table = write.open_table(AUDIT)?;
+            let mut table = write.open_table(AUDIT)?;
             let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
-            if index.len()? != table.len()? {
-                index.retain(|_, _| false)?;
+            let mut evictable = write.open_table(AUDIT_EVICTABLE)?;
+            let mut meta = write.open_table(META)?;
+            let audit_index_current = meta.get("audit_evictable_v1")?.is_some();
+            if !audit_index_current || index.len()? != table.len()? {
+                let transfers = write.open_table(TRANSFERS)?;
+                let mut retained = BTreeSet::new();
+                for row in transfers.iter()? {
+                    let (id, value) = row?;
+                    let transfer: Row = serde_json::from_str(value.value())?;
+                    if transfer.organization.is_some() {
+                        retained.insert(id.value().to_string());
+                    }
+                }
+                let mut entries = Vec::new();
                 for row in table.iter()? {
                     let (stamp, value) = row?;
-                    let entry: AuditEntry = serde_json::from_str(value.value())?;
-                    index.insert((entry.transfer_id.as_str(), stamp.value()), ())?;
+                    entries.push((
+                        stamp.value(),
+                        serde_json::from_str::<AuditEntry>(value.value())?,
+                    ));
+                }
+                index.retain(|_, _| false)?;
+                evictable.retain(|_, _| false)?;
+                for (stamp, entry) in entries {
+                    index.insert((entry.transfer_id.as_str(), stamp), ())?;
+                    if !retained.contains(&entry.transfer_id) {
+                        evictable.insert(stamp, ())?;
+                    }
+                }
+                meta.insert("audit_evictable_v1", "1")?;
+            }
+            while evictable.len()? > MAX_AUDIT {
+                let Some((stamp, _)) = evictable.pop_first()? else {
+                    break;
+                };
+                let stamp = stamp.value();
+                let removed = table
+                    .remove(stamp)?
+                    .map(|value| serde_json::from_str::<AuditEntry>(value.value()))
+                    .transpose()?;
+                if let Some(removed) = removed {
+                    index.remove((removed.transfer_id.as_str(), stamp))?;
                 }
             }
             let _ = write.open_table(API_KEYS)?;
-            let _ = write.open_table(META)?;
         }
         write.commit()?;
         Ok(())
@@ -1930,9 +2054,13 @@ mod voucher_tests {
 const AUDIT: TableDefinition<u64, &str> = TableDefinition::new("audit");
 const AUDIT_BY_TRANSFER: TableDefinition<(&str, u64), ()> =
     TableDefinition::new("audit_by_transfer");
+const AUDIT_EVICTABLE: TableDefinition<u64, ()> = TableDefinition::new("audit_evictable");
 /// The detailed per-transfer trail. Kept far longer than the admin event log
 /// because a handover proof may be asked for months later.
+#[cfg(not(test))]
 const MAX_AUDIT: u64 = 200_000;
+#[cfg(test)]
+const MAX_AUDIT: u64 = 32;
 
 /// One line of the per-transfer audit trail: who did what, to which file, at
 /// which second. Storing it as JSON keeps the schema open for new fields.
