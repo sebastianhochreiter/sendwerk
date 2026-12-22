@@ -207,7 +207,9 @@ const $ = (s) => document.querySelector(s);
 // Text aus einem <template>. Ein fehlendes Template darf die Seite nicht
 // mit einer Ausnahme anhalten, es faellt nur auf einen leeren Text zurueck.
 const tpl = (id) => { const el = document.getElementById(id); return el ? el.content.textContent : ""; };
-const KEY = "sendwerk-pending", KEY_SECRET = "sendwerk-pending-key";
+const scope = new URLSearchParams(location.search);
+const scopeSuffix = scope.has("organization") ? ":" + scope.get("organization") + ":" + (scope.get("team") || "") : "";
+const KEY = "sendwerk-pending" + scopeSuffix, KEY_SECRET = "sendwerk-pending-key" + scopeSuffix;
 
 // Verschluesselung im Browser: AES-256-GCM je Chunk, der Schluessel steht nur im
 // Teil des Links nach dem #, den ein Server nie sieht. Ein Chunk besteht aus
@@ -410,6 +412,8 @@ go.addEventListener("click", async () => {
     const secret = $("#e2ee").checked ? await newSecret() : null;
     const transfer = await post("rest/transfer", {
       validity_days: Number($("#days").value),
+      organization_id: new URLSearchParams(location.search).get("organization"),
+      team_id: new URLSearchParams(location.search).get("team"),
       max_downloads: Number($("#limit").value),
       encrypted: !!secret,
       recipients: secret ? [] : recipients,
@@ -850,7 +854,7 @@ fn demo_mode() -> bool {
     })
 }
 
-fn shell(copy: &Copy, body: &str, script: &str) -> String {
+pub(crate) fn shell(copy: &Copy, body: &str, script: &str) -> String {
     let brand = brand();
     let style = format!("{STYLE}\n:root{{--accent:{}}}\n", brand.color);
     let mark = match &brand.logo {
@@ -940,14 +944,14 @@ fn shell(copy: &Copy, body: &str, script: &str) -> String {
 }
 
 pub fn upload_page(copy: &Copy) -> String {
-    upload_page_inner(copy, None, true)
+    upload_page_inner(copy, None, true, 20)
 }
 
 /// Upload page for someone without an account, on an instance that does not
 /// require sign-in. It carries no account links because there is nothing to
 /// open them with; the access code is the only gate.
 pub fn open_upload_page(copy: &Copy) -> String {
-    upload_page_inner(copy, None, false)
+    upload_page_inner(copy, None, false, 20)
 }
 
 /// Upload page shown to a guest who arrived through a voucher link. It carries
@@ -964,7 +968,7 @@ pub fn voucher_upload_page(copy: &Copy, label: &str, remaining: u16, expires: &s
         let prefix = if de { "Für: " } else { "For: " };
         text = format!("{prefix}{label} · {text}");
     }
-    upload_page_inner(copy, Some(&text), false)
+    upload_page_inner(copy, Some(&text), false, 20)
 }
 
 /// Browser encryption and server-side virus scanning are mutually exclusive:
@@ -992,15 +996,35 @@ fn e2ee_allowed() -> bool {
     }
 }
 
-fn upload_page_inner(copy: &Copy, voucher_notice: Option<&str>, signed_in: bool) -> String {
+pub(crate) fn organization_upload_page(copy: &Copy, name: &str, max_days: u8) -> String {
+    upload_page_inner(copy, Some(name), true, max_days)
+}
+
+fn upload_page_inner(
+    copy: &Copy,
+    voucher_notice: Option<&str>,
+    signed_in: bool,
+    max_days: u8,
+) -> String {
     let mut day_options = String::new();
-    for days in [1u8, 3, 7, 14, 20] {
+    let mut choices: Vec<u8> = [1u8, 3, 7, 14, 20]
+        .into_iter()
+        .filter(|d| *d <= max_days)
+        .collect();
+    if !choices.contains(&max_days) {
+        choices.push(max_days);
+    }
+    for days in choices {
         let label = if days == 1 {
             format!("1 {}", copy.day)
         } else {
             format!("{days} {}", copy.days_plural)
         };
-        let selected = if days == 7 { " selected" } else { "" };
+        let selected = if days == 7.min(max_days) {
+            " selected"
+        } else {
+            ""
+        };
         day_options.push_str(&format!(
             r##"<option value="{days}"{selected}>{label}</option>"##
         ));
@@ -2497,6 +2521,14 @@ document.querySelectorAll('.copy').forEach(function (button) {{
         },
     );
     let body = format!("{body}{voucher_section}{key_section}{note}");
+    let body = format!(
+        "<p><a href=\"{prefix}/organizations\">{}</a></p>{body}",
+        if copy.lang == "en" {
+            "Organizations"
+        } else {
+            "Organisationen"
+        }
+    );
     shell(copy, &body, "")
 }
 

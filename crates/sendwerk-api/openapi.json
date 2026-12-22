@@ -48,7 +48,7 @@
           "validity_days": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 90,
+            "maximum": 20,
             "default": 7
           },
           "max_downloads": {
@@ -95,6 +95,20 @@
               "de",
               "en"
             ]
+          },
+          "organization_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional organization ID; requires authenticated organization write access."
+          },
+          "team_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional team ID within the organization; requires team write access."
           }
         }
       },
@@ -162,6 +176,68 @@
           "message": {
             "type": "string",
             "description": "One sentence a person can act on."
+          }
+        }
+      },
+      "OrganizationRetention": {
+        "type": "object",
+        "required": [
+          "max_transfer_days",
+          "metadata_days",
+          "draft_hours"
+        ],
+        "properties": {
+          "max_transfer_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "metadata_days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650,
+            "description": "Days after expiry; 0 keeps metadata."
+          },
+          "draft_hours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8760,
+            "description": "Hours after creation; 0 disables draft cleanup."
+          }
+        }
+      },
+      "OrganizationMemberChange": {
+        "type": "object",
+        "required": [
+          "email",
+          "role"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "member",
+              "viewer",
+              null
+            ],
+            "description": "Null removes membership; team assignments allow only member or viewer."
+          }
+        }
+      },
+      "OrganizationName": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
           }
         }
       }
@@ -703,6 +779,338 @@
             "description": "Receipt envelope"
           }
         }
+      }
+    },
+    "/rest/organizations": {
+      "get": {
+        "summary": "List organizations visible to the account",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create organization",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationName"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rest/organizations/{id}/members": {
+      "post": {
+        "summary": "Set or remove organization membership",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationMemberChange"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rest/organizations/{id}/teams": {
+      "post": {
+        "summary": "Create a team",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationName"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rest/organizations/{id}/teams/{team}/members": {
+      "post": {
+        "summary": "Set or remove team membership",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationMemberChange"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rest/organizations/{id}/retention": {
+      "post": {
+        "summary": "Update retention for future transfers",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationRetention"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rest/organizations/{id}/transfers": {
+      "get": {
+        "summary": "List authorized organization transfers",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/admin/webhooks": {
+      "get": {
+        "summary": "Inspect pending and failed webhook deliveries (instance admin)",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        }
+      }
+    },
+    "/admin/webhooks/{id}/retry": {
+      "post": {
+        "summary": "Requeue failed webhook delivery (instance admin)",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

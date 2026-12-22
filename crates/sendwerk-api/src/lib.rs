@@ -41,6 +41,7 @@ mod hook;
 mod mail;
 mod news;
 mod oidc;
+mod organizations;
 mod receipt;
 mod requests;
 #[cfg(feature = "saml")]
@@ -201,6 +202,7 @@ impl AppState {
             .trim_end_matches('/')
             .to_string();
         let saml_state = saml::SamlState::from_env(&base_url).map(Arc::new);
+        hook::configure(&db);
         Self {
             transfers: Arc::clone(&db) as Arc<dyn TransferRepository>,
             db,
@@ -531,7 +533,27 @@ async fn index(
         return redirect_with_cookie(&format!("{}/login", prefix_of(&headers)), "");
     }
 
-    let page = if current.is_some() {
+    let page = if query.contains_key("organization") || query.contains_key("team") {
+        match organizations::scope_for_create(
+            &state,
+            current.as_ref(),
+            query.get("organization").cloned(),
+            query.get("team").cloned(),
+        ) {
+            Ok(Some((scope, policy))) => {
+                let Ok(Some(org)) = state.db.organization(&scope.organization_id) else {
+                    return ApiError::Forbidden.into_response();
+                };
+                let name = match scope.team_id.as_ref().and_then(|id| org.teams.get(id)) {
+                    Some(team) => format!("{} · {}", org.name, team.name),
+                    None => org.name,
+                };
+                ui::organization_upload_page(&copy, &name, policy.max_transfer_days)
+            }
+            Err(error) => return error.into_response(),
+            Ok(None) => return ApiError::Forbidden.into_response(),
+        }
+    } else if current.is_some() {
         ui::upload_page(&copy)
     } else {
         ui::open_upload_page(&copy)
@@ -617,6 +639,16 @@ async fn transfer_page(
             return (StatusCode::INTERNAL_SERVER_ERROR, "storage error").into_response();
         }
     };
+
+    if transfer.organization().is_some()
+        && transfer.state() == TransferState::Uploading
+        && !auth::current_user(&state.db, &headers)
+            .await
+            .as_ref()
+            .is_some_and(|user| organizations::can_read(&state, user, &transfer))
+    {
+        return ApiError::Forbidden.into_response();
+    }
 
     // A recipient link carries its token as ?g=... once; the page turns it
     // into a cookie so download and archive links work without the parameter.
@@ -1666,6 +1698,7 @@ fn my_rows(state: &AppState, user: &User, lang: &str) -> Vec<ui::MyTransfer> {
         .list_owned(&user.id)
         .unwrap_or_default()
         .into_iter()
+        .filter(|transfer| organizations::can_manage(state, user, transfer))
         .map(|transfer| {
             let bytes = transfer.files().iter().map(|file| file.size()).sum();
             ui::MyTransfer {
@@ -1786,7 +1819,7 @@ async fn my_resend(
     let Some(transfer) = state.transfers.get(id).ok().flatten() else {
         return redirect_with_cookie(&format!("{prefix}/my?ok=notfound"), "");
     };
-    if transfer.owner() != Some(user.id.as_str()) && !is_admin(&state, &user) {
+    if !organizations::can_manage(&state, &user, &transfer) {
         return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
     }
 
@@ -1903,7 +1936,7 @@ async fn my_extend(
     let Some(transfer) = state.transfers.get(id).ok().flatten() else {
         return redirect_with_cookie(&format!("{prefix}/my?ok=notfound"), "");
     };
-    if transfer.owner() != Some(user.id.as_str()) && !is_admin(&state, &user) {
+    if !organizations::can_manage(&state, &user, &transfer) {
         return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
     }
     let now = OffsetDateTime::now_utc();
@@ -1931,15 +1964,29 @@ async fn my_delete(
     let Some(user) = user.0 else {
         return redirect_with_cookie(&format!("{prefix}/login"), "");
     };
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.write().await;
     let Some(transfer) = state.transfers.get(id).ok().flatten() else {
         return redirect_with_cookie(&format!("{prefix}/my?ok=notfound"), "");
     };
-    if transfer.owner() != Some(user.id.as_str()) && !is_admin(&state, &user) {
+    if !organizations::can_manage(&state, &user, &transfer) {
         return redirect_with_cookie(&format!("{prefix}/my?ok=denied"), "");
     }
 
-    let _ = state.store.delete_transfer(id).await;
-    let _ = state.transfers.delete(id);
+    if transfer.organization().is_some() {
+        if let Err(error) = state.transfers.modify(id, &mut |t| {
+            t.close();
+            Ok(())
+        }) {
+            return ApiError::from(error).into_response();
+        }
+        if let Err(error) = state.store.delete_transfer(id).await {
+            return ApiError::from(error).into_response();
+        }
+    } else {
+        let _ = state.store.delete_transfer(id).await;
+        let _ = state.transfers.delete(id);
+    }
     let _ = state
         .db
         .record_event("transfer.deleted", &user.email, id.as_ref());
@@ -1957,6 +2004,7 @@ async fn list_mine(
         .transfers
         .list_owned(&user.id)?
         .into_iter()
+        .filter(|transfer| organizations::can_read(&state, &user, transfer))
         .map(|transfer| {
             json!({
                 "id": transfer.id(),
@@ -1979,12 +2027,22 @@ async fn delete_transfer(
 ) -> Result<StatusCode, ApiError> {
     apikeys::require(&scopes, apikeys::SCOPE_DELETE, user.0.is_some())?;
     let user = user.0.ok_or(ApiError::Unauthorized)?;
+    let upload_lock = state.upload_lock(id);
+    let _upload_guard = upload_lock.write().await;
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
-    if transfer.owner() != Some(user.id.as_str()) && !is_admin(&state, &user) {
+    if !organizations::can_manage(&state, &user, &transfer) {
         return Err(ApiError::Forbidden);
     }
-    state.store.delete_transfer(id).await?;
-    state.transfers.delete(id)?;
+    if transfer.organization().is_some() {
+        state.transfers.modify(id, &mut |t| {
+            t.close();
+            Ok(())
+        })?;
+        state.store.delete_transfer(id).await?;
+    } else {
+        state.store.delete_transfer(id).await?;
+        state.transfers.delete(id)?;
+    }
     let _ = state
         .db
         .record_event("transfer.deleted", &user.email, id.as_ref());
@@ -2249,6 +2307,31 @@ pub fn router(state: AppState) -> Router {
             get(news::news_unsubscribe_page).post(news::news_unsubscribe),
         )
         .route("/my", get(my_page))
+        .route("/organizations", get(organizations::page))
+        .route(
+            "/rest/organizations",
+            get(organizations::list).post(organizations::create),
+        )
+        .route(
+            "/rest/organizations/{id}/members",
+            post(organizations::membership),
+        )
+        .route(
+            "/rest/organizations/{id}/teams",
+            post(organizations::create_team),
+        )
+        .route(
+            "/rest/organizations/{id}/teams/{team}/members",
+            post(organizations::team_membership),
+        )
+        .route(
+            "/rest/organizations/{id}/retention",
+            post(organizations::retention),
+        )
+        .route(
+            "/rest/organizations/{id}/transfers",
+            get(organizations::transfers),
+        )
         .route("/my/{id}/resend", post(my_resend))
         .route("/my/{id}/delete", post(my_delete))
         .route("/my/{id}/extend", post(my_extend))
@@ -2271,6 +2354,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v/{token}", get(vouchers::open))
         .route("/t/{id}/qr.svg", get(qr_svg))
         .route("/admin", get(admin_page))
+        .route("/admin/webhooks", get(hook::list))
+        .route("/admin/webhooks/{id}/retry", post(hook::retry))
         .route("/admin/users/{id}/toggle", post(admin_toggle))
         .route("/admin/users/{id}/quota", post(admin_quota))
         .route("/requests/new", get(requests::page_new))
@@ -2577,6 +2662,8 @@ impl IntoResponse for ApiError {
 
 #[derive(Debug, Default, Deserialize)]
 struct CreateTransfer {
+    organization_id: Option<String>,
+    team_id: Option<String>,
     // u32 und nicht u8: serde lehnt 400 schon beim Lesen ab und axum antwortet
     // dann mit 422, waehrend 0 mit 400 kommt. Dieselbe Regel soll denselben Code
     // geben, also wird hier breit gelesen und selbst geprueft.
@@ -2700,6 +2787,18 @@ async fn create_transfer(
             "encrypted transfers are disabled on this instance (profile scan-first); ask the operator",
         ));
     }
+    let scope = organizations::scope_for_create(
+        &state,
+        user.0.as_ref(),
+        body.organization_id,
+        body.team_id,
+    )?;
+    let cap = scope.as_ref().map(|(_, p)| p.max_transfer_days);
+    if cap.is_some_and(|cap| body.validity_days.is_some_and(|days| days > u32::from(cap))) {
+        return Err(ApiError::BadRequest(
+            "validity exceeds organization retention policy",
+        ));
+    }
     let validity = match body.validity_days {
         Some(days) => match u8::try_from(days) {
             // In der Demo gibt es keine langen Fristen: was hier liegt, ist zum
@@ -2708,10 +2807,18 @@ async fn create_transfer(
             Err(_) => return Err(ApiError::InvalidValidity(u8::MAX)),
         },
         None if state.demo => Validity::new(1)?,
-        None => Validity::default(),
+        None => Validity::new(
+            Validity::default()
+                .days()
+                .min(cap.unwrap_or(sendwerk_core::MAX_DAYS_VALID)),
+        )?,
     };
     let policy = DownloadPolicy::new(body.max_downloads.unwrap_or(0));
     let mut transfer = Transfer::new(validity, policy);
+    if let Some((organization, retention)) = scope {
+        transfer.set_organization(Some(organization));
+        transfer.set_retention(Some(retention));
+    }
     if body.encrypted {
         // A mail would carry a link without the key, which cannot open anything;
         // the same holds for a one-time code: the key never reaches the server.
@@ -2786,14 +2893,7 @@ async fn create_transfer(
         transfer.set_reference(body.reference.clone());
     }
 
-    state.transfers.insert(&transfer)?;
     let transfer_id = transfer.id().to_string();
-    if let Some(voucher) = &voucher
-        && let Err(error) = vouchers::consume(&state, &voucher.token, &transfer_id)
-    {
-        let _ = state.transfers.delete(transfer.id());
-        return Err(error);
-    }
     let actor = user
         .0
         .as_ref()
@@ -2804,10 +2904,7 @@ async fn create_transfer(
                 .map(|voucher| format!("guest:{}", voucher.id))
         })
         .unwrap_or_else(|| "anonymous".into());
-    let _ = state
-        .db
-        .record_event("transfer.created", &actor, &transfer_id);
-    let _ = state.db.record_audit(&sendwerk_db::AuditEntry {
+    state.db.insert_created(&transfer, &sendwerk_db::AuditEntry {
         at: OffsetDateTime::now_utc().unix_timestamp(),
         transfer_id: transfer_id.clone(),
         kind: "transfer.created".to_string(),
@@ -2820,18 +2917,16 @@ async fn create_transfer(
             "encrypted": transfer.is_encrypted(),
             "profile": transfer.profile(),
         })),
-    });
+    }, voucher.as_ref().map(|v| v.token.as_str())).map_err(|error| match error {
+        sendwerk_db::VoucherModifyError::Db(error) => ApiError::Db(error),
+        _ => ApiError::Forbidden,
+    })?;
+    let _ = state
+        .db
+        .record_event("transfer.created", &actor, &transfer_id);
     if let Some(voucher) = &voucher {
         let _ = state.db.record_event("voucher.used", &actor, &voucher.id);
     }
-    hook::send(
-        "transfer.created",
-        serde_json::json!({
-            "id": transfer.id().as_ref(),
-            "files": transfer.files().len(),
-            "expires_at": transfer.expires_at().unix_timestamp(),
-        }),
-    );
     Ok(Json(view(&transfer)))
 }
 
@@ -2844,6 +2939,15 @@ async fn get_transfer(
 ) -> Result<Json<TransferView>, ApiError> {
     apikeys::require(&scopes, apikeys::SCOPE_READ, user.0.is_some())?;
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    if transfer.organization().is_some()
+        && transfer.state() == TransferState::Uploading
+        && !user
+            .0
+            .as_ref()
+            .is_some_and(|u| organizations::can_read(&state, u, &transfer))
+    {
+        return Err(ApiError::Forbidden);
+    }
     let mut shown = view(&transfer);
     // The uploader needs the chunk list to resume while the transfer is still
     // loading. Once it is finished, the file names of a protected link are for
@@ -2852,7 +2956,7 @@ async fn get_transfer(
         && !user
             .0
             .as_ref()
-            .is_some_and(|u| transfer.owner() == Some(u.id.as_str()) || is_admin(&state, u))
+            .is_some_and(|u| organizations::can_read(&state, u, &transfer))
         && (!link_unlocked(&headers, &transfer)
             || grant_from_headers(&headers, &transfer).is_some_and(|g| g.revoked_at.is_some())
             || OffsetDateTime::now_utc() >= transfer.expires_at())
@@ -2930,6 +3034,7 @@ async fn add_file(
     }
 
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    organizations::require_write(&state, user.0.as_ref(), &transfer)?;
 
     if let Some(owner) = transfer.owner().map(str::to_string)
         && let Some(user) = state.db.user_by_id(&owner)?
@@ -3039,6 +3144,7 @@ async fn put_chunk(
     let upload_lock = state.upload_lock(id);
     let _upload_guard = upload_lock.read().await;
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    organizations::require_write(&state, user.0.as_ref(), &transfer)?;
     if transfer.expire_if_due(OffsetDateTime::now_utc()) {
         return Err(ApiError::Transfer(TransferError::Expired));
     }
@@ -3093,6 +3199,7 @@ async fn complete(
         return Err(ApiError::Transfer(TransferError::NotUploading));
     };
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
+    organizations::require_write(&state, user.0.as_ref(), &transfer)?;
     let mut checked = transfer.clone();
 
     match checked.complete() {
@@ -3235,16 +3342,6 @@ async fn complete(
                     })),
                 }))
             })?;
-
-            hook::send(
-                "transfer.completed",
-                serde_json::json!({
-                    "id": id.as_ref(),
-                    "files": transfer.files().len(),
-                    "bytes": transfer.files().iter().map(sendwerk_core::FileEntry::size).sum::<u64>(),
-                    "expires_at": transfer.expires_at().unix_timestamp(),
-                }),
-            );
 
             if transfer.has_code() {
                 // A code transfer never mails the link. A fresh 8-digit code is
@@ -3636,16 +3733,6 @@ async fn serve_file(
                 })),
             }))
         })?;
-        if after.downloads() == 1 {
-            hook::send(
-                "transfer.downloaded",
-                serde_json::json!({
-                    "id": id.as_ref(),
-                    "downloads": after.downloads(),
-                    "max_downloads": after.policy().max_downloads(),
-                }),
-            );
-        }
         if notify
             && let (Some(mailer), Some(owner)) = (state.mailer.clone(), after.owner())
             && let Ok(Some(user)) = state.db.user_by_id(owner)
@@ -4178,13 +4265,14 @@ pub async fn serve(
 
     let app = router(AppState::new(
         store,
-        db,
+        Arc::clone(&db),
         access_code,
         chunk_size,
         mailer,
         auth_required,
     ));
     let listener = tokio::net::TcpListener::bind(address).await?;
+    let webhook_worker = hook::spawn(db);
     tracing::info!("listening on {}", listener.local_addr()?);
 
     // systemd and `docker stop` both send SIGTERM and then wait. Without this the
@@ -4207,7 +4295,7 @@ pub async fn serve(
     });
 
     let mut finished = stop_rx.clone();
-    axum::serve(
+    let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
@@ -4217,7 +4305,11 @@ pub async fn serve(
         }
         let _ = finished.changed().await;
     })
-    .await
+    .await;
+    if let Some(worker) = webhook_worker {
+        worker.abort();
+    }
+    result
 }
 
 /// SIGTERM from systemd or a container runtime, SIGINT from a terminal.

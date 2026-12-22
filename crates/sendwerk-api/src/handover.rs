@@ -13,7 +13,7 @@ use sendwerk_db::{ApiKey, AuditEntry, User};
 use serde_json::json;
 
 fn can_manage(state: &AppState, user: &User, transfer: &sendwerk_core::Transfer) -> bool {
-    transfer.owner() == Some(user.id.as_str()) || is_admin(state, user)
+    crate::organizations::can_manage(state, user, transfer)
 }
 
 fn json_attachment(body: String, filename: &str, content_type: &str) -> Response {
@@ -159,7 +159,7 @@ pub(crate) async fn my_receipt(
         Ok(None) => return ApiError::TransferNotFound.into_response(),
         Err(error) => return ApiError::Db(error).into_response(),
     };
-    if !can_manage(&state, &user, &transfer) {
+    if !crate::organizations::can_read(&state, &user, &transfer) {
         return ApiError::Forbidden.into_response();
     }
     let Some(envelope) = ensure_receipt(&state, &transfer) else {
@@ -189,7 +189,7 @@ pub(crate) async fn my_audit(
         Ok(None) => return ApiError::TransferNotFound.into_response(),
         Err(error) => return ApiError::Db(error).into_response(),
     };
-    if !can_manage(&state, &user, &transfer) {
+    if !crate::organizations::can_read(&state, &user, &transfer) {
         return ApiError::Forbidden.into_response();
     }
     let id_text = id.to_string();
@@ -429,7 +429,7 @@ pub(crate) async fn rest_audit(
         Ok(None) => return ApiError::TransferNotFound.into_response(),
         Err(error) => return ApiError::Db(error).into_response(),
     };
-    if !can_manage(&state, &user, &transfer) {
+    if !crate::organizations::can_read(&state, &user, &transfer) {
         return ApiError::Forbidden.into_response();
     }
     let id_text = id.to_string();
@@ -472,7 +472,7 @@ pub(crate) async fn rest_receipt(
         Ok(None) => return ApiError::TransferNotFound.into_response(),
         Err(error) => return ApiError::Db(error).into_response(),
     };
-    if !can_manage(&state, &user, &transfer) {
+    if !crate::organizations::can_read(&state, &user, &transfer) {
         return ApiError::Forbidden.into_response();
     }
     let Some(envelope) = ensure_receipt(&state, &transfer) else {

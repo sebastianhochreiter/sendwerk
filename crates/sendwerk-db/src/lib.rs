@@ -109,6 +109,9 @@ pub trait TransferRepository: Send + Sync {
             .collect())
     }
     fn delete(&self, id: TransferId) -> Result<(), DbError>;
+    fn purge(&self, id: TransferId) -> Result<(), DbError> {
+        self.delete(id)
+    }
     fn count(&self) -> Result<u64, DbError>;
 }
 
@@ -160,6 +163,10 @@ struct Row {
     profile: Option<String>,
     #[serde(default)]
     receipt: Option<String>,
+    #[serde(default)]
+    organization: Option<sendwerk_core::TransferOrganization>,
+    #[serde(default)]
+    retention: Option<sendwerk_core::Retention>,
     files: Vec<FileRow>,
 }
 
@@ -206,6 +213,8 @@ impl Row {
             grants: transfer.grants().to_vec(),
             profile: transfer.profile().map(str::to_string),
             receipt: transfer.receipt().map(str::to_string),
+            organization: transfer.organization().cloned(),
+            retention: transfer.retention(),
             files: transfer
                 .files()
                 .iter()
@@ -287,6 +296,8 @@ impl Row {
         transfer.set_grants(self.grants);
         transfer.set_profile(self.profile);
         transfer.set_receipt(self.receipt);
+        transfer.set_organization(self.organization);
+        transfer.set_retention(self.retention);
         Ok(transfer)
     }
 }
@@ -315,6 +326,7 @@ impl Lookup {
 pub struct Store {
     database: Database,
     index: std::sync::RwLock<BTreeSet<String>>,
+    webhooks_enabled: std::sync::atomic::AtomicBool,
 }
 
 fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(), DbError> {
@@ -358,8 +370,11 @@ impl Store {
         let store = Self {
             database,
             index: std::sync::RwLock::new(index),
+            webhooks_enabled: std::sync::atomic::AtomicBool::new(false),
         };
         store.ensure_tables()?;
+        store.ensure_organization_tables()?;
+        store.ensure_webhook_table()?;
         Ok(store)
     }
 
@@ -415,6 +430,80 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    pub fn insert_created(
+        &self,
+        transfer: &Transfer,
+        audit: &AuditEntry,
+        voucher_token: Option<&str>,
+    ) -> Result<(), VoucherModifyError> {
+        let write = self.database.begin_write().map_err(DbError::from)?;
+        if let Some(scope) = transfer.organization() {
+            let org = organizations::read_in_write(&write, &scope.organization_id)?;
+            if !org.as_ref().is_some_and(|org| {
+                transfer
+                    .owner()
+                    .and_then(|owner| org.role(owner, scope.team_id.as_deref()))
+                    .is_some_and(sendwerk_core::Role::write)
+                    && transfer.retention() == Some(org.retention)
+            }) {
+                return Err(VoucherModifyError::NotFound);
+            }
+        }
+        if let Some(token) = voucher_token {
+            let id = {
+                let tokens = write.open_table(VOUCHER_TOKENS).map_err(DbError::from)?;
+                tokens
+                    .get(token)
+                    .map_err(DbError::from)?
+                    .map(|v| v.value().to_owned())
+                    .ok_or(VoucherModifyError::NotFound)?
+            };
+            let mut table = write.open_table(VOUCHERS).map_err(DbError::from)?;
+            let raw = table
+                .get(id.as_str())
+                .map_err(DbError::from)?
+                .map(|v| v.value().to_owned())
+                .ok_or(VoucherModifyError::NotFound)?;
+            let mut voucher: Voucher = serde_json::from_str(&raw).map_err(DbError::from)?;
+            if transfer.owner() != Some(voucher.issuer.as_str()) {
+                return Err(VoucherModifyError::NotFound);
+            }
+            let transfer_id = transfer.id().to_string();
+            voucher.register_use(OffsetDateTime::now_utc().unix_timestamp(), &transfer_id)?;
+            table
+                .insert(
+                    id.as_str(),
+                    serde_json::to_string(&voucher)
+                        .map_err(DbError::from)?
+                        .as_str(),
+                )
+                .map_err(DbError::from)?;
+        }
+        let row = Row::from_transfer(transfer);
+        let key = row.id.clone();
+        {
+            let mut table = write.open_table(TRANSFERS).map_err(DbError::from)?;
+            table
+                .insert(
+                    key.as_str(),
+                    serde_json::to_string(&row).map_err(DbError::from)?.as_str(),
+                )
+                .map_err(DbError::from)?;
+        }
+        write_audit(&write, audit)?;
+        self.enqueue_transfer_event(&write, transfer, audit)?;
+        self.commit_indexed(
+            write,
+            &key,
+            None,
+            Some(Lookup {
+                owner: row.owner,
+                code_recipient: row.code_recipient,
+            }),
+        )?;
+        Ok(())
     }
 
     fn write(&self, transfer: &Transfer) -> Result<(), DbError> {
@@ -517,6 +606,7 @@ impl TransferRepository for Store {
         };
         if let Some(entry) = audit {
             write_audit(&write, &entry)?;
+            self.enqueue_transfer_event(&write, &changed, &entry)?;
         }
         self.commit_indexed(write, &key, Some(old), Some(new))?;
         Ok(changed)
@@ -563,6 +653,32 @@ impl TransferRepository for Store {
                 .map(|data| serde_json::from_str(data.value()))
                 .transpose()?
         };
+        self.commit_indexed(write, &key, old, None)
+    }
+
+    fn purge(&self, id: TransferId) -> Result<(), DbError> {
+        let write = self.database.begin_write()?;
+        let key = id.to_string();
+        let old = {
+            let mut table = write.open_table(TRANSFERS)?;
+            table
+                .remove(key.as_str())?
+                .map(|data| serde_json::from_str(data.value()))
+                .transpose()?
+        };
+        {
+            let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
+            let mut audits = write.open_table(AUDIT)?;
+            let mut keys = Vec::new();
+            for entry in index.range((key.as_str(), 0)..=(key.as_str(), u64::MAX))? {
+                let (k, _) = entry?;
+                keys.push(k.value().1);
+            }
+            for n in keys {
+                index.remove((key.as_str(), n))?;
+                audits.remove(n)?;
+            }
+        }
         self.commit_indexed(write, &key, old, None)
     }
 
@@ -2021,3 +2137,8 @@ impl Store {
         Ok(())
     }
 }
+
+mod organizations;
+pub use organizations::OrganizationError;
+mod webhooks;
+pub use webhooks::WebhookDelivery;

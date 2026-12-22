@@ -38,9 +38,15 @@ async fn sweep(
     let mut report = SweepReport::default();
     for mut transfer in repository.list().map_err(|e| e.to_string())? {
         let id = transfer.id();
-        let draft = policy.draft_hours > 0
+        let draft_hours = transfer
+            .retention()
+            .map_or(policy.draft_hours, |p| i64::from(p.draft_hours));
+        let retention_days = transfer
+            .retention()
+            .map_or(policy.retention_days, |p| i64::from(p.metadata_days));
+        let draft = draft_hours > 0
             && transfer.state() == TransferState::Uploading
-            && now - transfer.created_at() >= time::Duration::hours(policy.draft_hours);
+            && now - transfer.created_at() >= time::Duration::hours(draft_hours);
         if transfer.expire_if_due(now) || draft {
             // Recheck under the write lock: completion or extension may have
             // won the race since the snapshot. Only clean up a committed state.
@@ -78,10 +84,13 @@ async fn sweep(
             continue;
         }
         report.removed += transfer.files().len();
-        if policy.retention_days > 0
-            && now - transfer.expires_at() >= time::Duration::days(policy.retention_days)
+        if retention_days > 0 && now - transfer.expires_at() >= time::Duration::days(retention_days)
         {
-            match repository.delete(id) {
+            match if transfer.organization().is_some() {
+                repository.purge(id)
+            } else {
+                repository.delete(id)
+            } {
                 Ok(()) => report.purged += 1,
                 Err(error) => tracing::warn!(%error, %id, "could not purge a row"),
             }
@@ -638,6 +647,65 @@ mod tests {
 
         std::fs::remove_file(&database).ok();
         std::fs::remove_dir_all(&chunks).ok();
+    }
+
+    #[tokio::test]
+    async fn organization_retention_overrides_defaults_and_purges_audit() {
+        let (repository, store, database, chunks) = setup().await;
+        let mut transfer = Transfer::new(Validity::new(1).unwrap(), DownloadPolicy::default());
+        transfer.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "org".into(),
+            team_id: None,
+        }));
+        transfer.set_retention(Some(sendwerk_core::Retention {
+            max_transfer_days: 1,
+            metadata_days: 2,
+            draft_hours: 1,
+        }));
+        let f = transfer.add_file("old", 4, 4).unwrap();
+        store.put_chunk(transfer.id(), f, 0, b"data").await.unwrap();
+        repository.insert(&transfer).unwrap();
+        repository
+            .record_audit(&sendwerk_db::AuditEntry {
+                at: 1,
+                transfer_id: transfer.id().to_string(),
+                kind: "transfer.created".into(),
+                actor: "fixture".into(),
+                file_id: None,
+                file_name: None,
+                detail: None,
+            })
+            .unwrap();
+        let policy = SweepPolicy {
+            draft_hours: 48,
+            retention_days: 30,
+        };
+        let report = sweep(
+            repository.as_ref(),
+            store.as_ref(),
+            transfer.created_at() + TimeDuration::hours(2),
+            policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.drafts, 1);
+        assert!(repository.get(transfer.id()).unwrap().is_some());
+        assert_eq!(store.transfer_bytes(transfer.id()).await.unwrap(), 0);
+        let report = sweep(
+            repository.as_ref(),
+            store.as_ref(),
+            transfer.expires_at() + TimeDuration::days(2),
+            policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.purged, 1);
+        assert!(repository.get(transfer.id()).unwrap().is_none());
+        let id = transfer.id().to_string();
+        assert!(repository.audit_for(&id).unwrap().is_empty());
+        drop(repository);
+        std::fs::remove_file(database).ok();
+        std::fs::remove_dir_all(chunks).ok();
     }
 
     #[tokio::test]

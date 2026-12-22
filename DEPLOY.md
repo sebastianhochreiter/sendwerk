@@ -4,6 +4,19 @@ One host, one binary, one directory. This is the path that takes ten minutes,
 written for Debian or Ubuntu. Everything here has been run on a real host, not
 copied from a template.
 
+## Organization and webhook database upgrade
+
+See [organizations, retention and webhook operations](docs/organizations.md) for
+configuration, roles, delivery guarantees and admin API usage.
+
+Back up the redb file and file storage together before installing this version.
+New organization and webhook tables are created automatically; existing personal
+transfers retain their behavior. Do not downgrade to a binary without
+organization support after creating organization transfers: it cannot enforce
+these membership restrictions. Restore the matching backup if a rollback is
+necessary. Keep the configured webhook URL and secret stable during upgrades;
+the outbox survives restarts and uses the active configuration.
+
 ## Upgrading to 0.9.1
 
 Back up the redb file and chunks together before upgrading. Keep the existing

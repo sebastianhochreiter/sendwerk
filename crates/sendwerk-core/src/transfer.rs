@@ -351,6 +351,8 @@ pub struct Transfer {
     /// The signed handover receipt, as the JSON envelope that is served and can
     /// be verified without this server.
     receipt: Option<String>,
+    organization: Option<crate::TransferOrganization>,
+    retention: Option<crate::Retention>,
 }
 
 impl Transfer {
@@ -383,6 +385,8 @@ impl Transfer {
             grants: Vec::new(),
             profile: None,
             receipt: None,
+            organization: None,
+            retention: None,
         }
     }
 
@@ -440,10 +444,28 @@ impl Transfer {
             grants: Vec::new(),
             profile: None,
             receipt: None,
+            organization: None,
+            retention: None,
         }
     }
 
     /// Per-recipient links of this transfer.
+    pub fn organization(&self) -> Option<&crate::TransferOrganization> {
+        self.organization.as_ref()
+    }
+
+    pub fn set_organization(&mut self, organization: Option<crate::TransferOrganization>) {
+        self.organization = organization;
+    }
+
+    pub fn retention(&self) -> Option<crate::Retention> {
+        self.retention
+    }
+
+    pub fn set_retention(&mut self, retention: Option<crate::Retention>) {
+        self.retention = retention;
+    }
+
     #[must_use]
     pub fn grants(&self) -> &[RecipientGrant] {
         &self.grants
@@ -834,7 +856,10 @@ impl Transfer {
         }
         let base = self.expires_at();
         let wanted = base + Duration::days(i64::from(days));
-        let ceiling = now + Duration::days(i64::from(MAX_DAYS_VALID));
+        let ceiling = match self.retention {
+            Some(policy) => self.created_at + Duration::days(i64::from(policy.max_transfer_days)),
+            None => now + Duration::days(i64::from(MAX_DAYS_VALID)),
+        };
         let end = wanted.min(ceiling);
         // Whole days from creation, rounded down: the end then never lies past
         // the ceiling. A request that would gain less than a day gains nothing,

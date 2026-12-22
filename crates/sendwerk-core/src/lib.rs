@@ -9,6 +9,7 @@
 pub mod chunk;
 pub mod digest;
 pub mod ids;
+pub mod organization;
 pub mod request;
 pub mod transfer;
 pub mod voucher;
@@ -25,3 +26,5 @@ pub use transfer::{
 pub use voucher::{
     MAX_VOUCHER_DAYS, MAX_VOUCHER_LABEL_CHARS, MAX_VOUCHER_USES, Voucher, VoucherError,
 };
+
+pub use organization::{Organization, Retention, Role, Team, TransferOrganization};
