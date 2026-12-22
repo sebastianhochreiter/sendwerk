@@ -449,10 +449,7 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
         if protected_entries >= MAX_AUDIT - GLOBAL_AUDIT_RESERVE {
             let candidate = if security {
                 index
-                    .range(
-                        (organization_key.as_str(), 0)
-                            ..=(organization_key.as_str(), u64::MAX),
-                    )?
+                    .range((organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX))?
                     .next()
                     .transpose()?
                     .map(|(key, _)| key.value().1)
@@ -463,8 +460,8 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
                     .transpose()?
                     .map(|(key, _)| key.value().1)
             };
-            let stamp = candidate
-                .ok_or_else(|| DbError::Backend("audit index is inconsistent".into()))?;
+            let stamp =
+                candidate.ok_or_else(|| DbError::Backend("audit index is inconsistent".into()))?;
             let removed = table
                 .remove(stamp)?
                 .map(|value| serde_json::from_str::<AuditEntry>(value.value()))
