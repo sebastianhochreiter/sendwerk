@@ -816,7 +816,7 @@ impl TransferRepository for Store {
     fn purge(&self, id: TransferId) -> Result<(), DbError> {
         let write = self.database.begin_write()?;
         let key = id.to_string();
-        let old = {
+        let old: Option<Row> = {
             let mut table = write.open_table(TRANSFERS)?;
             table
                 .remove(key.as_str())?
