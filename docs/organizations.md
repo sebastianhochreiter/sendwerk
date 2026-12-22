@@ -42,6 +42,11 @@ organization deletion closes the transfer and removes file contents while
 retaining its metadata until the configured purge. Instance-wide personal
 defaults and separate operator event logs are unchanged. Purges take place
 on the regular housekeeping pass, not exactly at the expiry second.
+Each organization transfer retains at most 10,000 audit entries, and the
+shared audit table remains capped at 200,000 rows. At either admission limit,
+the audited change fails atomically instead of evicting retained organization
+evidence or filling the database without bound. Repeating an unchanged grant
+limit or revocation does not append another audit row.
 
 ## Reliable webhook delivery
 
@@ -55,7 +60,7 @@ can inspect `GET /admin/webhooks` (maximum 100 entries per page) and requeue a f
 event with `POST /admin/webhooks/{event_id}/retry`. The response contains
 `deliveries` and `next_cursor`; pass a non-null cursor as `?cursor=...` to
 retrieve the next page. A null cursor indicates the end of the queue. Permanently
-unwanted dead-letter entries can be removed with
+unwanted failed dead-letter entries can be removed with
 `DELETE /admin/webhooks/{event_id}`. The durable outbox is capped at 200,000
 entries so an unavailable receiver cannot grow the shared database without
 bound. At capacity the oldest failed delivery is discarded first; if every

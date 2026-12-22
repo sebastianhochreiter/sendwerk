@@ -254,7 +254,11 @@ pub(crate) async fn grant_revoke(
     let message = match state
         .transfers
         .modify_audited_as(id, Some(&user.id), &mut |t| {
+            let unchanged = t.grant(&email).is_some_and(|grant| !grant.active());
             t.revoke_grant(&email, now)?;
+            if unchanged {
+                return Ok(None);
+            }
             Ok(Some(AuditEntry {
                 at: now.unix_timestamp(),
                 transfer_id: id.to_string(),
@@ -306,7 +310,13 @@ pub(crate) async fn grant_limit(
     let message = match state
         .transfers
         .modify_audited_as(id, Some(&user.id), &mut |t| {
+            let unchanged = t
+                .grant(&email)
+                .is_some_and(|grant| grant.max_downloads == max);
             t.set_grant_limit(&email, max)?;
+            if unchanged {
+                return Ok(None);
+            }
             Ok(Some(AuditEntry {
                 at: now.unix_timestamp(),
                 transfer_id: id.to_string(),
@@ -362,7 +372,11 @@ pub(crate) async fn rest_grant_revoke(
     let updated = state
         .transfers
         .modify_audited_as(id, Some(&user.id), &mut |t| {
+            let unchanged = t.grant(&email).is_some_and(|grant| !grant.active());
             t.revoke_grant(&email, now)?;
+            if unchanged {
+                return Ok(None);
+            }
             Ok(Some(AuditEntry {
                 at: now.unix_timestamp(),
                 transfer_id: id.to_string(),
@@ -402,7 +416,13 @@ pub(crate) async fn rest_grant_limit(
     let updated = state
         .transfers
         .modify_audited_as(id, Some(&user.id), &mut |t| {
+            let unchanged = t
+                .grant(&email)
+                .is_some_and(|grant| grant.max_downloads == max);
             t.set_grant_limit(&email, max)?;
+            if unchanged {
+                return Ok(None);
+            }
             Ok(Some(AuditEntry {
                 at: now.unix_timestamp(),
                 transfer_id: id.to_string(),

@@ -315,10 +315,13 @@ import, with a checked backup before it.
 ## Automatic updates
 
 `deploy/sendwerk-update.sh` pulls the newest GitHub release, verifies the
-published `.sha256`, installs the binary, restarts the service and puts the
-previous binary back when `/status` does not answer `"status":"ok"` within ten
-seconds. The release job publishes assets on every tag, so no configuration
-change is needed on the host.
+published `.sha256`, installs the binary and restarts the service. When
+`/status` does not answer `"status":"ok"` within ten seconds, it stops the
+service instead of performing a binary-only rollback: a previous binary cannot
+safely interpret data written by a newer organization-aware release. Restore a
+matching binary and data backup together before starting the service again.
+The release job publishes assets on every tag, so no configuration change is
+needed on the host.
 
 Install it once (the defaults target `/opt/sendwerk/sendwerk`, unit `sendwerk`
 and `http://127.0.0.1:8093/status`; override with `Environment=` lines for a
@@ -336,7 +339,7 @@ journalctl -u sendwerk-update.service -n 20
 
 The timer runs daily at 05:30 with up to fifteen minutes of jitter, and five
 minutes after boot. The previous binary stays as `sendwerk.prev` beside the
-running one.
+running one for a manual rollback with the matching data backup.
 
 ### Minimal Linux binary
 

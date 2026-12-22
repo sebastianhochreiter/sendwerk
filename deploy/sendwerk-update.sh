@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pull the newest Sendwerk release, verify its published checksum, swap the
-# binary and roll back when the instance does not answer afterwards.
+# binary and fail closed when the instance does not answer afterwards. Database
+# migrations and organization authorization make binary-only rollback unsafe.
 #
 # Defaults match the unit in this repository. Override with environment
 # variables for a second instance, for example:
@@ -65,9 +66,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 if [ "$healthy" != "1" ]; then
-  log "health check failed after update, restoring previous binary"
-  install -m 755 -o root -g root "$BACKUP" "$BIN"
-  systemctl restart "$SERVICE"
+  log "health check failed after update; stopping service (restore matching binary and data backup manually)"
+  systemctl stop "$SERVICE"
   exit 1
 fi
 

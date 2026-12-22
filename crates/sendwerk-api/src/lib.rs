@@ -172,6 +172,7 @@ pub struct AppState {
     /// They take no more chunks in that time.
     completing: Arc<std::sync::Mutex<std::collections::HashSet<TransferId>>>,
     upload_locks: Arc<std::sync::Mutex<UploadLocks>>,
+    chunk_writes: Arc<[tokio::sync::Mutex<()>; 64]>,
 }
 
 impl AppState {
@@ -270,6 +271,7 @@ impl AppState {
             news_block_limit: Arc::new(auth::LoginLimiter::new()),
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             upload_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            chunk_writes: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
             prefetch_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_PREFETCH)),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
@@ -3172,6 +3174,11 @@ async fn put_chunk(
     apikeys::require(&scopes, apikeys::SCOPE_WRITE, user.0.is_some())?;
     let upload_lock = state.upload_lock(id);
     let _upload_guard = upload_lock.read().await;
+    // Chunks remain parallel, but two requests for the same chunk are ordered.
+    // This makes an accepted chunk immutable even if membership is revoked
+    // while another request for that index is already in flight.
+    let stripe = (file_id.as_uuid().as_u128() as usize ^ index as usize) & 63;
+    let _chunk_guard = state.chunk_writes[stripe].lock().await;
     let mut transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     organizations::require_write(&state, user.0.as_ref(), &transfer)?;
     let actor = user.0.as_ref().map(|user| user.id.as_str());
@@ -3198,6 +3205,13 @@ async fn put_chunk(
             actual: body.len() as u64,
             expected,
         });
+    }
+
+    if transfer
+        .file(file_id)
+        .is_some_and(|file| file.has_chunk(index))
+    {
+        return Ok(StatusCode::NO_CONTENT);
     }
 
     state.store.put_chunk(id, file_id, index, &body).await?;
@@ -3230,6 +3244,7 @@ async fn complete(
     };
     let transfer = state.transfers.get(id)?.ok_or(ApiError::TransferNotFound)?;
     organizations::require_write(&state, user.0.as_ref(), &transfer)?;
+    let actor = user.0.as_ref().map(|user| user.id.as_str());
     let mut checked = transfer.clone();
 
     match checked.complete() {
@@ -3291,7 +3306,7 @@ async fn complete(
                             actual = %actual,
                             "upload digest mismatch"
                         );
-                        state.transfers.modify(id, &mut |t| {
+                        state.transfers.modify_as(id, actor, &mut |t| {
                             t.close();
                             Ok(())
                         })?;
@@ -3312,7 +3327,7 @@ async fn complete(
                     Ok(scan::Verdict::Clean) => {}
                     Ok(scan::Verdict::Infected(what)) => {
                         tracing::warn!(%what, "upload refused by the scanner");
-                        state.transfers.modify(id, &mut |t| {
+                        state.transfers.modify_as(id, actor, &mut |t| {
                             t.close();
                             Ok(())
                         })?;
@@ -3322,7 +3337,7 @@ async fn complete(
                         // Ein nicht erreichbarer Scanner darf keinen Upload
                         // stillschweigend durchlassen.
                         tracing::warn!(%error, "the scanner failed, refusing the upload");
-                        state.transfers.modify(id, &mut |t| {
+                        state.transfers.modify_as(id, actor, &mut |t| {
                             t.close();
                             Ok(())
                         })?;

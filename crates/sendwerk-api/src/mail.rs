@@ -135,7 +135,6 @@ impl MailerConfig {
     pub(crate) fn smtp_security(&self) -> SmtpSecurity {
         match self.backend {
             MailBackend::Smtp(SmtpSecurity::Auto) if self.local() => SmtpSecurity::Plain,
-            MailBackend::Smtp(SmtpSecurity::Auto) if self.port == 465 => SmtpSecurity::Tls,
             MailBackend::Smtp(SmtpSecurity::Auto) => SmtpSecurity::StartTls,
             MailBackend::Smtp(mode) => mode,
             _ => SmtpSecurity::StartTls,
@@ -852,6 +851,14 @@ mod tests {
         assert_eq!(legacy.smtp_security(), SmtpSecurity::StartTls);
         assert_eq!(legacy.port, 587);
         assert!(!format!("{legacy:?}").contains("fixture-only"));
+        let legacy_465 = parse(&[
+            ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+            ("SENDWERK_SMTP_PORT", "465"),
+            ("SENDWERK_SMTP_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(legacy_465.smtp_security(), SmtpSecurity::StartTls);
         let tls = parse(&[
             ("SENDWERK_MAIL_TRANSPORT", "smtp"),
             ("SENDWERK_SMTP_TLS", "tls"),

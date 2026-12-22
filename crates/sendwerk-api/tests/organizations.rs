@@ -5,7 +5,7 @@ use axum::{
 use http_body_util::BodyExt;
 use sendwerk_api::{AppState, router};
 use sendwerk_db::{Store, TransferRepository, User};
-use sendwerk_storage::FileSystemChunked;
+use sendwerk_storage::{ChunkStore, FileSystemChunked};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -98,7 +98,14 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         .unwrap();
     }
     let store = Arc::new(FileSystemChunked::new(&root).await.unwrap());
-    let app = router(AppState::new(store, db.clone(), None, 4, None, false));
+    let app = router(AppState::new(
+        store.clone(),
+        db.clone(),
+        None,
+        4,
+        None,
+        false,
+    ));
     let base = "/rest/organizations";
     for (user, body, expected) in [
         ("", json!({"name":"A"}), StatusCode::UNAUTHORIZED),
@@ -345,6 +352,18 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         StatusCode::NO_CONTENT
     );
     assert_eq!(
+        raw(&app, "PUT", &chunk, "member", "evil".into()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let parsed_file = f["file_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        store
+            .get_chunk(tid.parse().unwrap(), parsed_file, 0)
+            .await
+            .unwrap(),
+        b"data"
+    );
+    assert_eq!(
         call(&app, "POST", &complete, "viewer", json!({})).await.0,
         StatusCode::FORBIDDEN
     );
@@ -567,6 +586,10 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         .0,
         StatusCode::FORBIDDEN
     );
+    let mut failed = db.webhook_page(None).unwrap().0.remove(0);
+    failed.failed = true;
+    failed.attempts = 12;
+    db.update_webhook(&failed).unwrap();
     assert_eq!(
         call(
             &app,

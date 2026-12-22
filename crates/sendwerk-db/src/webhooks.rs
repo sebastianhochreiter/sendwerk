@@ -145,7 +145,12 @@ impl Store {
         let w = self.database.begin_write()?;
         let removed = {
             let mut table = w.open_table(WEBHOOKS)?;
-            table.remove(id)?.is_some()
+            let failed = table
+                .get(id)?
+                .map(|value| serde_json::from_str::<WebhookDelivery>(value.value()))
+                .transpose()?
+                .is_some_and(|delivery| delivery.failed);
+            failed && table.remove(id)?.is_some()
         };
         w.commit()?;
         Ok(removed)
@@ -312,6 +317,7 @@ mod tests {
         let id = transfer.id();
         let events = db.webhook_deliveries(i64::MAX, 10, true).unwrap();
         let original = &events[0];
+        assert!(!db.discard_webhook(&original.id).unwrap());
         assert!(!db.retry_webhook(&original.id, 0).unwrap());
         let mut failed = original.clone();
         failed.attempts = 12;

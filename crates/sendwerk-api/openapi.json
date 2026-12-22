@@ -1135,7 +1135,7 @@
     },
     "/admin/webhooks/{id}": {
       "delete": {
-        "summary": "Discard one retained webhook delivery (instance admin)",
+        "summary": "Discard one failed webhook delivery (instance admin)",
         "security": [{"session": []}],
         "parameters": [
           {

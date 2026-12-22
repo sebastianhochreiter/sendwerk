@@ -273,6 +273,11 @@ impl FileEntry {
         self.received.len() as u64 == self.grid.chunk_count()
     }
 
+    #[must_use]
+    pub fn has_chunk(&self, index: u64) -> bool {
+        self.received.contains(&index)
+    }
+
     /// Chunk indices that have not arrived yet, in order.
     #[must_use]
     pub fn missing(&self) -> Vec<u64> {
