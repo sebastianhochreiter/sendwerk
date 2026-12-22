@@ -218,3 +218,27 @@ fn voucher_rejects_excessive_uses_and_supports_relative_links() {
     assert_eq!(v.label.chars().count(), 80);
     assert_eq!(v.link(""), "/v/secret");
 }
+
+#[test]
+fn legacy_zero_chunk_grid_is_repaired_and_invalid_new_files_leave_no_entry() {
+    use sendwerk_core::chunk::{ChunkGrid, DEFAULT_CHUNK_SIZE};
+    let grid = ChunkGrid::with_chunk_size(0, DEFAULT_CHUNK_SIZE + 1);
+    assert_eq!(grid.chunk_size(), DEFAULT_CHUNK_SIZE);
+    assert_eq!(grid.chunk_count(), 2);
+    let mut t = Transfer::new(Validity::default(), DownloadPolicy::new(0));
+    assert!(t.add_file("invalid.txt", 1, 0).is_err());
+    assert!(t.files().is_empty());
+    t.set_code_recipient(Some("reader@example.org".into()))
+        .unwrap();
+    assert!(t.has_code());
+    t.set_code_recipient(None).unwrap();
+    assert!(!t.has_code());
+    assert_eq!(t.code_recipient(), None);
+    let mut hasher = sendwerk_core::digest::Sha256Hasher::default();
+    hasher.update(b"a");
+    hasher.update(b"bc");
+    assert_eq!(
+        hasher.finish_hex(),
+        sendwerk_core::digest::sha256_hex(b"abc")
+    );
+}

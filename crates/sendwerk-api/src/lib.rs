@@ -4392,3 +4392,7 @@ mod http_error_contract_tests;
 #[cfg(test)]
 #[path = "../tests/support/mail_flow.rs"]
 mod mail_coverage_tests;
+
+#[cfg(test)]
+#[path = "../tests/support/regression_matrix.rs"]
+mod regression_matrix_tests;

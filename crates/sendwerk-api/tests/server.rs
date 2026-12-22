@@ -241,3 +241,140 @@ async fn webhook_is_signed_over_the_actual_body_sent_by_the_server() {
     server.stop();
     task.abort();
 }
+
+#[tokio::test]
+async fn demo_configuration_is_applied_and_account_survives_restart() {
+    let dir = Scratch(std::env::temp_dir().join(format!("sendwerk-demo-{}", uuid::Uuid::new_v4())));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let config = [
+        ("SENDWERK_DEMO", "1"),
+        ("SENDWERK_AUTH_REQUIRED", "true"),
+        ("SENDWERK_ACCESS_CODE", "fixture-access"),
+        ("SENDWERK_DEMO_EMAIL", "demo@example.org"),
+        ("SENDWERK_DEMO_PASSWORD", "demo-fixture"),
+        ("SENDWERK_BRAND_NAME", "Example Files"),
+        ("SENDWERK_BRAND_LOGO", "https://example.org/logo.svg"),
+        ("SENDWERK_BRAND_COLOR", "#334455"),
+        ("SENDWERK_BASE_URL", "https://example.org/files"),
+        ("SENDWERK_PROFILE", "scan-first"),
+        ("SENDWERK_CLAMAV_ADDR", "127.0.0.1:1"),
+        ("SENDWERK_READ_SLOTS", "2"),
+        ("SENDWERK_CHUNK_SIZE", "4"),
+        ("SENDWERK_MAX_FILES", "2"),
+        ("SENDWERK_MAX_TRANSFER_BYTES", "8"),
+        ("SENDWERK_REQUEST_MAX_BYTES", "8"),
+        ("SENDWERK_UPLOADS_PER_HOUR", "10"),
+        ("SENDWERK_UPLOAD_BYTES_PER_HOUR", "20"),
+        ("SENDWERK_SWEEP_SECONDS", "5"),
+        ("SENDWERK_RETENTION_DAYS", "2"),
+        ("SENDWERK_DRAFT_HOURS", "1"),
+        ("SENDWERK_SHUTDOWN_GRACE", "5"),
+        ("SENDWERK_TRUST_PROXY", "0"),
+    ];
+    for _ in 0..2 {
+        let server = Server::start(&dir.0, &config);
+        let response = client
+            .get(format!("{}/?code=fixture-access", server.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+        let access = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let response = client
+            .post(format!("{}/auth/login", server.url))
+            .header("cookie", &access)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("email=demo%40example.org&password=demo-fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+        let session = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let cookie = format!("{access}; {session}");
+        for lang in ["en", "de"] {
+            let page = client
+                .get(format!("{}/?lang={lang}", server.url))
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(page.status(), reqwest::StatusCode::OK);
+            let page = page.text().await.unwrap();
+            assert!(page.contains("Example Files"));
+            assert!(page.contains("https://example.org/logo.svg"));
+            assert!(page.contains("demo@example.org"));
+            assert!(page.contains(if lang == "en" {
+                "Virus scanning is active"
+            } else {
+                "Der Virenscan ist auf dieser Instanz aktiv"
+            }));
+            let page = client
+                .get(format!("{}/abuse", server.url))
+                .header("cookie", format!("sendwerk_lang={lang}"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(page.contains("github.com/sebastianhochreiter/sendwerk/issues"));
+        }
+        let status: serde_json::Value = client
+            .get(format!("{}/status", server.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["profile"], "scan-first");
+        assert_eq!(status["scanner"], true);
+        assert_eq!(status["encryption"], false);
+        let response = client
+            .post(format!("{}/rest/transfer", server.url))
+            .header("cookie", &cookie)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let transfer: serde_json::Value = response.json().await.unwrap();
+        let response = client
+            .post(format!(
+                "{}/rest/transfer/{}/file",
+                server.url,
+                transfer["id"].as_str().unwrap()
+            ))
+            .header("cookie", &cookie)
+            .json(&serde_json::json!({"name":"example.txt","size":8}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let file: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(file["chunk_size"], 4);
+        assert_eq!(file["chunks"], 2);
+        server.stop();
+    }
+    let db = sendwerk_db::Store::open(dir.0.join("transfers.db")).unwrap();
+    let users = db.list_users().unwrap();
+    assert_eq!(users.len(), 1);
+    assert!(users[0].admin);
+}
