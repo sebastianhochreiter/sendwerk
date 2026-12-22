@@ -1112,6 +1112,68 @@
           }
         ]
       }
+    },
+    "/admin/mail/test": {
+      "post": {
+        "summary": "Run an instance administrator mail diagnostic",
+        "description": "The current administrator is the only recipient. No real transfer or access code is created. For API providers connection checks validate configuration locally; email tests perform a real send.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "connection",
+                      "basic",
+                      "transfer",
+                      "code",
+                      "reminder",
+                      "newsletter"
+                    ]
+                  },
+                  "lang": {
+                    "enum": [
+                      "de",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Connection valid or message accepted by mail service"
+          },
+          "400": {
+            "description": "Mailer not configured or invalid test type"
+          },
+          "401": {
+            "description": "Session required"
+          },
+          "403": {
+            "description": "Instance admin required"
+          },
+          "429": {
+            "description": "Test rate limit"
+          },
+          "502": {
+            "description": "Mail service rejected test or was unreachable"
+          }
+        }
+      }
     }
   }
 }

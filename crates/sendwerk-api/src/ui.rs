@@ -1819,7 +1819,7 @@ pub fn code_entry_page(copy: &Copy, prefix: &str, error: Option<&str>, sent: boo
     shell(copy, &body, "")
 }
 
-fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -2756,6 +2756,7 @@ pub fn admin_page(
 
     let body = format!(
         r#"<h1>{title}</h1>
+<p><a href="{prefix}/admin/mail">{mail_label}</a></p>
 <div class="card"><div class="tline"><strong>{users_label}</strong><span class="meta">{user_count}</span></div>
 <div class="tline mt8"><strong>{transfers_label}</strong><span class="meta">{transfers}</span></div>
 <div class="tline mt8"><strong>{bytes_label}</strong><span class="meta">{bytes}</span></div></div>
@@ -2765,6 +2766,11 @@ pub fn admin_page(
             "Verwaltung"
         } else {
             "Administration"
+        },
+        mail_label = if copy.lang == "de" {
+            "Mail-Anbindung"
+        } else {
+            "Mail integration"
         },
         users_label = if copy.lang == "de" {
             "Konten"

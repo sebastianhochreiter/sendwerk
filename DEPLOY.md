@@ -4,6 +4,12 @@ One host, one binary, one directory. This is the path that takes ten minutes,
 written for Debian or Ubuntu. Everything here has been run on a real host, not
 copied from a template.
 
+## Mail integration
+
+See [mail setup and diagnostics](docs/mail.md) for SMTP, Resend and Brevo.
+The administration page at `/admin/mail` checks the active configuration and
+sends clearly marked test messages to the current administrator only.
+
 ## Organization and webhook database upgrade
 
 See [organizations, retention and webhook operations](docs/organizations.md) for

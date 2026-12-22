@@ -39,6 +39,7 @@ mod auth;
 mod handover;
 mod hook;
 mod mail;
+mod mail_admin;
 mod news;
 mod oidc;
 mod organizations;
@@ -2354,6 +2355,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v/{token}", get(vouchers::open))
         .route("/t/{id}/qr.svg", get(qr_svg))
         .route("/admin", get(admin_page))
+        .route("/admin/mail", get(mail_admin::page))
+        .route("/admin/mail/test", post(mail_admin::test))
         .route("/admin/webhooks", get(hook::list))
         .route("/admin/webhooks/{id}/retry", post(hook::retry))
         .route("/admin/users/{id}/toggle", post(admin_toggle))
@@ -4218,7 +4221,13 @@ pub async fn serve(
             ),
         ),
     };
-    let mailer = mail::MailerConfig::from_env();
+    let mailer = match mail::MailerConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "mail configuration invalid; mail disabled");
+            None
+        }
+    };
     if mailer.is_some() {
         tracing::info!("mail is configured");
     }

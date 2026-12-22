@@ -4,18 +4,33 @@
 //! no images, no external assets. The link is the whole point of the message,
 //! so the text around it stays short.
 //!
-//! Submission goes through an authenticated SMTP endpoint (STARTTLS on 587). The
-//! configuration comes from the environment so a deployment can point it at any
-//! relay without a rebuild.
+//! Every message uses the selected SMTP or transactional HTTP mail provider.
+//! Credentials are configured through the environment and never exposed by the UI.
 
 use lettre::message::header::ContentType;
-use lettre::message::{Mailbox, MultiPart, SinglePart};
+use lettre::message::{Mailbox, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use sendwerk_core::Transfer;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpSecurity {
+    Auto,
+    StartTls,
+    Tls,
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailBackend {
+    Smtp(SmtpSecurity),
+    Resend,
+    Brevo,
+}
+
+#[derive(Clone)]
 pub struct MailerConfig {
+    pub backend: MailBackend,
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -25,56 +40,278 @@ pub struct MailerConfig {
     pub base_url: String,
 }
 
+impl std::fmt::Debug for MailerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailerConfig")
+            .field("backend", &self.backend)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("from", &self.from)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MailBackend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smtp(_) => "SMTP",
+            Self::Resend => "Resend API",
+            Self::Brevo => "Brevo API",
+        }
+    }
+}
+
 impl MailerConfig {
-    pub fn from_env() -> Option<Self> {
-        let host = std::env::var("SENDWERK_SMTP_HOST").ok()?;
-        let username = std::env::var("SENDWERK_SMTP_USER").ok()?;
-        let password = std::env::var("SENDWERK_SMTP_PASS").ok()?;
-        let from = std::env::var("SENDWERK_SMTP_FROM").ok()?;
-        Some(Self {
-            host,
-            port: std::env::var("SENDWERK_SMTP_PORT")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(587),
-            username,
-            password,
-            from,
-            from_name: std::env::var("SENDWERK_SMTP_FROM_NAME")
-                .unwrap_or_else(|_| "Sendwerk".to_string()),
-            base_url: std::env::var("SENDWERK_BASE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string()),
-        })
+    pub fn from_env() -> Result<Option<Self>, String> {
+        Self::from_settings(|key| std::env::var(key).ok())
     }
 
-    fn transport(&self) -> AsyncSmtpTransport<Tokio1Executor> {
-        let credentials = Credentials::new(self.username.clone(), self.password.clone());
-        // A relay on this machine is spoken to in the clear: tests and a local
-        // sendmail sidecar do not carry a trusted certificate. Any other host
-        // goes through STARTTLS or gets no credentials at all.
-        let local = matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1");
-        if local {
-            return AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
-                .port(self.port)
-                .credentials(credentials)
-                .build();
+    fn from_settings(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
+        let value = |key| get(key).filter(|s| !s.trim().is_empty());
+        let host = value("SENDWERK_SMTP_HOST");
+        let backend = match value("SENDWERK_MAIL_TRANSPORT")
+            .as_deref()
+            .unwrap_or(if host.is_some() { "smtp" } else { "off" })
+        {
+            "off" => return Ok(None),
+            "smtp" => MailBackend::Smtp(
+                match value("SENDWERK_SMTP_TLS").as_deref().unwrap_or("auto") {
+                    "auto" => SmtpSecurity::Auto,
+                    "starttls" => SmtpSecurity::StartTls,
+                    "tls" => SmtpSecurity::Tls,
+                    "plain" => SmtpSecurity::Plain,
+                    _ => {
+                        return Err("invalid SENDWERK_SMTP_TLS (auto, starttls, tls, plain)".into());
+                    }
+                },
+            ),
+            "resend" => MailBackend::Resend,
+            "brevo" => MailBackend::Brevo,
+            _ => return Err("invalid SENDWERK_MAIL_TRANSPORT (smtp, resend, brevo, off)".into()),
+        };
+        let smtp = matches!(backend, MailBackend::Smtp(_));
+        let default_port = if backend == MailBackend::Smtp(SmtpSecurity::Tls) {
+            465
+        } else {
+            587
+        };
+        let config = Self {
+            backend,
+            host: host.unwrap_or_default(),
+            port: if smtp {
+                match value("SENDWERK_SMTP_PORT") {
+                    Some(port) => port.parse().map_err(|_| "invalid SENDWERK_SMTP_PORT")?,
+                    None => default_port,
+                }
+            } else {
+                0
+            },
+            username: if smtp {
+                value("SENDWERK_SMTP_USER").unwrap_or_default()
+            } else {
+                String::new()
+            },
+            password: if smtp {
+                get("SENDWERK_SMTP_PASS").unwrap_or_default()
+            } else {
+                value("SENDWERK_MAIL_API_KEY").unwrap_or_default()
+            },
+            from: value("SENDWERK_MAIL_FROM")
+                .or_else(|| value("SENDWERK_SMTP_FROM"))
+                .ok_or("mail sender address is missing")?,
+            from_name: value("SENDWERK_MAIL_FROM_NAME")
+                .or_else(|| value("SENDWERK_SMTP_FROM_NAME"))
+                .unwrap_or_else(|| "Sendwerk".into()),
+            base_url: value("SENDWERK_BASE_URL").unwrap_or_else(|| "http://127.0.0.1:8080".into()),
+        };
+        config.validate()?;
+        Ok(Some(config))
+    }
+
+    fn local(&self) -> bool {
+        matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1")
+    }
+
+    pub(crate) fn smtp_security(&self) -> SmtpSecurity {
+        match self.backend {
+            MailBackend::Smtp(SmtpSecurity::Auto) if self.local() => SmtpSecurity::Plain,
+            MailBackend::Smtp(SmtpSecurity::Auto) if self.port == 465 => SmtpSecurity::Tls,
+            MailBackend::Smtp(SmtpSecurity::Auto) => SmtpSecurity::StartTls,
+            MailBackend::Smtp(mode) => mode,
+            _ => SmtpSecurity::StartTls,
         }
-        match AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host) {
-            Ok(builder) => builder.port(self.port).credentials(credentials).build(),
-            // No TLS possible for this host name. Credentials are sent in the
-            // clear only to a relay on this machine; for any other host the
-            // login is left out, so a typo in the host name cannot hand the
-            // password to the network. The server will refuse the mail, which
-            // is what the log line says.
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    host = %self.host,
-                    "SMTP over TLS is not possible for this host"
-                );
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
-                    .port(self.port)
-                    .build()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.from
+            .parse::<lettre::Address>()
+            .map_err(|_| "invalid sender address")?;
+        if self.from_name.chars().any(char::is_control) {
+            return Err("invalid sender name".into());
+        }
+        if matches!(self.backend, MailBackend::Smtp(_)) {
+            if self.host.is_empty() || self.port == 0 {
+                return Err("SMTP host and port are required".into());
+            }
+            if self.username.is_empty() != self.password.is_empty() {
+                return Err("SMTP username and password must both be set or both empty".into());
+            }
+            if self.smtp_security() == SmtpSecurity::Plain
+                && !self.local()
+                && !self.password.is_empty()
+            {
+                return Err("plaintext SMTP authentication is only allowed on loopback".into());
+            }
+        } else if self.password.trim().is_empty() {
+            return Err("SENDWERK_MAIL_API_KEY is missing".into());
+        }
+        Ok(())
+    }
+
+    fn transport(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
+        self.validate()?;
+        let mut builder = match self.smtp_security() {
+            SmtpSecurity::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(&self.host)
+                .map_err(|_| "invalid SMTP TLS host")?,
+            SmtpSecurity::StartTls => {
+                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host)
+                    .map_err(|_| "invalid SMTP STARTTLS host")?
+            }
+            _ => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host),
+        }
+        .port(self.port)
+        .timeout(Some(std::time::Duration::from_secs(10)));
+        if !self.username.is_empty() {
+            builder = builder.credentials(Credentials::new(
+                self.username.clone(),
+                self.password.clone(),
+            ));
+        }
+        Ok(builder.build())
+    }
+
+    pub async fn check_connection(&self) -> Result<&'static str, String> {
+        self.validate()?;
+        if matches!(self.backend, MailBackend::Smtp(_)) {
+            if self
+                .transport()?
+                .test_connection()
+                .await
+                .map_err(|_| "SMTP connection or authentication failed")?
+            {
+                Ok("SMTP connection and authentication accepted")
+            } else {
+                Err("SMTP connection failed".into())
+            }
+        } else {
+            Ok("API settings valid; send a test message to verify the API key and sender")
+        }
+    }
+
+    async fn send_api_at(
+        &self,
+        endpoint: &str,
+        to: &str,
+        subject: &str,
+        text: &str,
+        html: Option<&str>,
+    ) -> Result<(), String> {
+        self.validate()?;
+        to.parse::<lettre::Address>()
+            .map_err(|_| "invalid recipient address")?;
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "could not initialize mail API")?;
+        let request = match self.backend {
+            MailBackend::Resend => {
+                let from = Mailbox::new(
+                    Some(self.from_name.clone()),
+                    self.from.parse().map_err(|_| "invalid sender address")?,
+                )
+                .to_string();
+                let mut payload =
+                    serde_json::json!({"from":from,"to":[to],"subject":subject,"text":text});
+                if let Some(html) = html {
+                    payload["html"] = serde_json::json!(html);
+                }
+                client
+                    .post(endpoint)
+                    .bearer_auth(&self.password)
+                    .json(&payload)
+            }
+            MailBackend::Brevo => {
+                let mut payload = serde_json::json!({"sender":{"email":self.from,"name":self.from_name},"to":[{"email":to}],"subject":subject,"textContent":text});
+                if let Some(html) = html {
+                    payload["htmlContent"] = serde_json::json!(html);
+                }
+                let mut key = reqwest::header::HeaderValue::from_str(&self.password)
+                    .map_err(|_| "invalid mail API key format")?;
+                key.set_sensitive(true);
+                client.post(endpoint).header("api-key", key).json(&payload)
+            }
+            _ => return Err("not an HTTP mail provider".into()),
+        };
+        let response = request
+            .send()
+            .await
+            .map_err(|_| "mail API connection failed")?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "mail API rejected message (HTTP {})",
+                response.status().as_u16()
+            ))
+        }
+    }
+
+    async fn send_message(
+        &self,
+        to: &str,
+        subject: &str,
+        text: &str,
+        html: Option<&str>,
+    ) -> Result<(), String> {
+        match self.backend {
+            MailBackend::Resend => {
+                self.send_api_at("https://api.resend.com/emails", to, subject, text, html)
+                    .await
+            }
+            MailBackend::Brevo => {
+                self.send_api_at(
+                    "https://api.brevo.com/v3/smtp/email",
+                    to,
+                    subject,
+                    text,
+                    html,
+                )
+                .await
+            }
+            MailBackend::Smtp(_) => {
+                let builder = Message::builder()
+                    .from(Mailbox::new(
+                        Some(self.from_name.clone()),
+                        self.from.parse().map_err(|_| "invalid sender address")?,
+                    ))
+                    .to(to.parse().map_err(|_| "invalid recipient address")?)
+                    .subject(subject);
+                let message = match html {
+                    Some(html) => builder.multipart(MultiPart::alternative_plain_html(
+                        text.to_string(),
+                        html.to_string(),
+                    )),
+                    None => builder
+                        .header(ContentType::TEXT_PLAIN)
+                        .body(text.to_string()),
+                }
+                .map_err(|_| "could not construct message")?;
+                self.transport()?
+                    .send(message)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| "SMTP rejected message or connection failed".into())
             }
         }
     }
@@ -137,7 +374,6 @@ pub async fn send_links(
         return Ok(0);
     }
 
-    let transport = config.transport();
     let base_link = config.link(transfer);
     let files: Vec<String> = transfer
         .files()
@@ -154,61 +390,54 @@ pub async fn send_links(
             .grant(recipient)
             .map(|grant| format!("{base_link}?g={}", grant.token))
             .unwrap_or_else(|| base_link.clone());
-        let (subject, text, html) = match lang {
-            Lang::De => (
-                format!("{} Datei(en) für Sie", files.len()),
-                format!(
-                    "Guten Tag\n\njemand hat Ihnen {} Datei(en) über Sendwerk geschickt:\n\n{}\
-\n\n             Herunterladen: {}\n\nDer Link ist bis {} gültig.\n",
-                    files.len(),
-                    files.join("\n"),
-                    link,
-                    date(transfer)
-                ),
-                html_body("Dateien für Sie", &link, transfer, &files, "Herunterladen"),
-            ),
-            Lang::En => (
-                format!("{} file(s) for you", files.len()),
-                format!(
-                    "Hello\n\nsomeone sent you {} file(s) with Sendwerk:\n\n{}\
-\n\n             Download: {}\n\nThe link is valid until {}.\n",
-                    files.len(),
-                    files.join("\n"),
-                    link,
-                    date(transfer)
-                ),
-                html_body("Files for you", &link, transfer, &files, "Download"),
-            ),
-        };
-        let from_address = config
-            .from
-            .parse()
-            .map_err(|e: lettre::address::AddressError| e.to_string())?;
-        let message = Message::builder()
-            .from(Mailbox::new(Some(config.from_name.clone()), from_address))
-            .to(recipient
-                .parse()
-                .map_err(|e: lettre::address::AddressError| e.to_string())?)
-            .subject(subject)
-            .multipart(
-                MultiPart::alternative()
-                    .singlepart(
-                        SinglePart::builder()
-                            .header(ContentType::TEXT_PLAIN)
-                            .body(text),
-                    )
-                    .singlepart(
-                        SinglePart::builder()
-                            .header(ContentType::TEXT_HTML)
-                            .body(html),
-                    ),
-            )
-            .map_err(|e| e.to_string())?;
-
-        transport.send(message).await.map_err(|e| e.to_string())?;
+        let (subject, text, html) = link_content(transfer, &files, &link, lang);
+        config
+            .send_message(recipient, &subject, &text, Some(&html))
+            .await?;
         sent += 1;
     }
     Ok(sent)
+}
+
+fn link_content(
+    transfer: &Transfer,
+    files: &[String],
+    link: &str,
+    lang: Lang,
+) -> (String, String, String) {
+    match lang {
+        Lang::De => (
+            format!("{} Datei(en) für Sie", files.len()),
+            format!(
+                "Guten Tag\n\njemand hat Ihnen {} Datei(en) über Sendwerk geschickt:\n\n{}\
+\n\n             Herunterladen: {}\n\nDer Link ist bis {} gültig.\n",
+                files.len(),
+                files.join("\n"),
+                link,
+                date(transfer)
+            ),
+            html_body(
+                "Dateien für Sie",
+                link,
+                transfer,
+                files,
+                "Herunterladen",
+                lang,
+            ),
+        ),
+        Lang::En => (
+            format!("{} file(s) for you", files.len()),
+            format!(
+                "Hello\n\nsomeone sent you {} file(s) with Sendwerk:\n\n{}\
+\n\n             Download: {}\n\nThe link is valid until {}.\n",
+                files.len(),
+                files.join("\n"),
+                link,
+                date(transfer)
+            ),
+            html_body("Files for you", link, transfer, files, "Download", lang),
+        ),
+    }
 }
 
 fn html_body(
@@ -217,6 +446,7 @@ fn html_body(
     transfer: &Transfer,
     files: &[String],
     cta: &str,
+    lang: Lang,
 ) -> String {
     let items: String = files
         .iter()
@@ -232,12 +462,27 @@ fn html_body(
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e2e6eb;border-radius:12px">
 <tr><td style="padding:26px">
 <h1 style="font-size:22px;margin:0 0 10px">{heading}</h1>
-<p style="margin:0 0 14px;color:#5c6673">Gültig bis {date}</p>
+<p style="margin:0 0 14px;color:#5c6673">{valid} {date}</p>
 <ul style="margin:0 0 20px;padding-left:18px">{items}</ul>
 <p style="margin:0 0 22px"><a href="{link}" style="display:inline-block;padding:12px 20px;background:#1f5eff;color:#fff;text-decoration:none;border-radius:9px;font-weight:600">{cta}</a></p>
-<p style="margin:0;color:#5c6673;font-size:13px">Der Link ist bis {date} gültig. Danach werden die Dateien gelöscht.</p>
+<p style="margin:0;color:#5c6673;font-size:13px">{expiry} {date}. {deletion}</p>
 </td></tr></table></body></html>"#,
         heading = heading,
+        valid = if lang == Lang::De {
+            "Gültig bis"
+        } else {
+            "Valid until"
+        },
+        expiry = if lang == Lang::De {
+            "Der Link ist gültig bis"
+        } else {
+            "The link is valid until"
+        },
+        deletion = if lang == Lang::De {
+            "Danach werden die Dateien gelöscht."
+        } else {
+            "The files will be deleted afterwards."
+        },
         date = date(transfer),
         items = items,
         link = link,
@@ -370,33 +615,13 @@ pub async fn send_notice(
     subject: &str,
     text: &str,
 ) -> Result<(), String> {
-    let transport = config.transport();
     let html = format!(
         "<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#151a1f\">{}</div>",
         text.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('\n', "<br>")
     );
-    let message = Message::builder()
-        .from(Mailbox::new(
-            Some(config.from_name.clone()),
-            config
-                .from
-                .parse()
-                .map_err(|e: lettre::address::AddressError| e.to_string())?,
-        ))
-        .to(to
-            .parse()
-            .map_err(|e: lettre::address::AddressError| e.to_string())?)
-        .subject(subject)
-        .multipart(MultiPart::alternative_plain_html(text.to_string(), html))
-        .map_err(|e| e.to_string())?;
-
-    transport
-        .send(message)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    config.send_message(to, subject, text, Some(&html)).await
 }
 
 /// Sends the double opt-in mail. Nothing is stored as confirmed before the
@@ -528,26 +753,64 @@ async fn deliver(
     subject: &str,
     body: String,
 ) -> Result<(), String> {
-    let from = config
-        .from
-        .parse()
-        .map_err(|e: lettre::address::AddressError| e.to_string())?;
-    let to = to
-        .parse()
-        .map_err(|e: lettre::address::AddressError| e.to_string())?;
-    let message = Message::builder()
-        .from(from)
-        .to(to)
-        .subject(subject)
-        .header(lettre::message::header::ContentType::TEXT_PLAIN)
-        .body(body)
-        .map_err(|e| e.to_string())?;
+    config.send_message(to, subject, &body, None).await
+}
+
+/// No real transfer, grant, code or subscription is created by a diagnostic.
+pub(crate) async fn test_message(
+    config: &MailerConfig,
+    to: &str,
+    kind: &str,
+    lang: Lang,
+) -> Result<(), String> {
+    let mut sample = config.clone();
+    sample.base_url = "https://example.invalid".into();
+    let transfer = Transfer::new(
+        sendwerk_core::Validity::default(),
+        sendwerk_core::DownloadPolicy::default(),
+    );
+    let link = sample.link(&transfer);
+    let (subject, text, html) = match kind {
+        "transfer" => {
+            let (subject, text, html) =
+                link_content(&transfer, &["example.txt (1 KB)".into()], &link, lang);
+            (subject, text, Some(html))
+        }
+        "code" => (
+            code_subject(&transfer, lang),
+            code_text(&transfer, "00000000", &sample.base_url, lang),
+            None,
+        ),
+        "reminder" => {
+            let (subject, text) = expiry_notice_recipient(&link, 2, lang);
+            (subject, text, None)
+        }
+        "newsletter" => {
+            let (subject, text) = news_confirmation_text(&sample, "invalid-test-token", lang);
+            (subject.to_string(), text, None)
+        }
+        _ => (
+            "Sendwerk mail integration".into(),
+            "This is a test message from your Sendwerk instance.".into(),
+            None,
+        ),
+    };
+    let disclaimer = if lang == Lang::De {
+        "TEST — keine echten Dateien, Links oder Zugangscodes."
+    } else {
+        "TEST — no real files, links or access codes."
+    };
+    let text = format!("{disclaimer}\n\n{text}");
+    let html = html.map(|html| {
+        html.replacen(
+            "<tr><td style=\"padding:26px\">",
+            &format!("<tr><td style=\"padding:26px\"><p>{disclaimer}</p>"),
+            1,
+        )
+    });
     config
-        .transport()
-        .send(message)
+        .send_message(to, &format!("[TEST] {subject}"), &text, html.as_deref())
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -556,6 +819,7 @@ mod tests {
 
     fn config() -> MailerConfig {
         MailerConfig {
+            backend: MailBackend::Smtp(SmtpSecurity::Auto),
             host: "127.0.0.1".into(),
             port: 587,
             username: "u".into(),
@@ -564,6 +828,181 @@ mod tests {
             from_name: "Sendwerk".into(),
             base_url: "https://files.example.org/sendwerk".into(),
         }
+    }
+
+    #[test]
+    fn configuration_supports_legacy_smtp_tls_relays_and_api_without_leaking_keys() {
+        let parse = |settings: &[(&str, &str)]| {
+            MailerConfig::from_settings(|key| {
+                settings
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            })
+        };
+        assert!(parse(&[]).unwrap().is_none());
+        let legacy = parse(&[
+            ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+            ("SENDWERK_SMTP_USER", "u"),
+            ("SENDWERK_SMTP_PASS", "fixture-only"),
+            ("SENDWERK_SMTP_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(legacy.smtp_security(), SmtpSecurity::StartTls);
+        assert_eq!(legacy.port, 587);
+        assert!(!format!("{legacy:?}").contains("fixture-only"));
+        let tls = parse(&[
+            ("SENDWERK_MAIL_TRANSPORT", "smtp"),
+            ("SENDWERK_SMTP_TLS", "tls"),
+            ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+            ("SENDWERK_MAIL_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(tls.port, 465);
+        assert!(tls.transport().is_ok());
+        let plain = parse(&[
+            ("SENDWERK_MAIL_TRANSPORT", "smtp"),
+            ("SENDWERK_SMTP_TLS", "plain"),
+            ("SENDWERK_SMTP_HOST", "relay.internal"),
+            ("SENDWERK_MAIL_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert!(plain.transport().is_ok());
+        for settings in [
+            vec![("SENDWERK_MAIL_TRANSPORT", "invalid")],
+            vec![
+                ("SENDWERK_MAIL_TRANSPORT", "smtp"),
+                ("SENDWERK_SMTP_TLS", "bad"),
+            ],
+            vec![
+                ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+                ("SENDWERK_SMTP_PORT", "oops"),
+            ],
+            vec![("SENDWERK_SMTP_HOST", "smtp.example.org")],
+            vec![
+                ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+                ("SENDWERK_SMTP_FROM", "bad"),
+            ],
+            vec![
+                ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+                ("SENDWERK_SMTP_FROM", "mail@example.org"),
+                ("SENDWERK_SMTP_USER", "u"),
+            ],
+            vec![
+                ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+                ("SENDWERK_SMTP_FROM", "mail@example.org"),
+                ("SENDWERK_SMTP_TLS", "plain"),
+                ("SENDWERK_SMTP_USER", "u"),
+                ("SENDWERK_SMTP_PASS", "p"),
+            ],
+            vec![
+                ("SENDWERK_MAIL_TRANSPORT", "resend"),
+                ("SENDWERK_MAIL_FROM", "mail@example.org"),
+            ],
+        ] {
+            assert!(parse(&settings).is_err(), "{settings:?}");
+        }
+        for (provider, backend) in [
+            ("resend", MailBackend::Resend),
+            ("brevo", MailBackend::Brevo),
+        ] {
+            let config = parse(&[
+                ("SENDWERK_MAIL_TRANSPORT", provider),
+                ("SENDWERK_MAIL_FROM", "mail@example.org"),
+                ("SENDWERK_MAIL_API_KEY", "test-token-not-a-key"),
+            ])
+            .unwrap()
+            .unwrap();
+            assert_eq!(config.backend, backend);
+            assert!(!format!("{config:?}").contains("test-token-not-a-key"));
+        }
+    }
+
+    #[tokio::test]
+    async fn http_providers_use_their_own_authenticated_payload_and_sanitize_errors() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+        };
+        use tokio::sync::mpsc::unbounded_channel;
+        let (tx, mut rx) = unbounded_channel::<(HeaderMap, serde_json::Value)>();
+        async fn receive(
+            State(tx): State<tokio::sync::mpsc::UnboundedSender<(HeaderMap, serde_json::Value)>>,
+            headers: HeaderMap,
+            Json(body): Json<serde_json::Value>,
+        ) -> StatusCode {
+            let status = if body["subject"] == "reject" {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::CREATED
+            };
+            tx.send((headers, body)).unwrap();
+            status
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mail", listener.local_addr().unwrap());
+        let worker = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/mail", post(receive)).with_state(tx),
+            )
+            .await
+            .unwrap()
+        });
+        let mut config = config();
+        for backend in [MailBackend::Resend, MailBackend::Brevo] {
+            config.backend = backend;
+            assert!(
+                config
+                    .check_connection()
+                    .await
+                    .unwrap()
+                    .contains("API settings valid")
+            );
+            config
+                .send_api_at(
+                    &url,
+                    "test@example.org",
+                    "subject",
+                    "plain",
+                    Some("<p>html</p>"),
+                )
+                .await
+                .unwrap();
+            let (headers, body) = rx.recv().await.unwrap();
+            if backend == MailBackend::Resend {
+                assert_eq!(headers["authorization"], "Bearer p");
+                assert_eq!(body["to"][0], "test@example.org");
+                assert_eq!(body["text"], "plain");
+                assert_eq!(body["html"], "<p>html</p>");
+            } else {
+                assert_eq!(headers["api-key"], "p");
+                assert_eq!(body["to"][0]["email"], "test@example.org");
+                assert_eq!(body["textContent"], "plain");
+                assert_eq!(body["htmlContent"], "<p>html</p>");
+            }
+            assert_eq!(
+                config
+                    .send_api_at(&url, "test@example.org", "reject", "plain", None)
+                    .await
+                    .unwrap_err(),
+                "mail API rejected message (HTTP 401)"
+            );
+            let (_, body) = rx.recv().await.unwrap();
+            assert!(body.get("html").is_none() && body.get("htmlContent").is_none());
+        }
+        assert!(
+            config
+                .send_api_at(&url, "bad", "subject", "plain", None)
+                .await
+                .is_err()
+        );
+        worker.abort();
     }
 
     /// The language has to travel in the link, otherwise the page behind it

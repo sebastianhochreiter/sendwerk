@@ -292,7 +292,8 @@ async fn recipient_pages_obey_lock_expiry_and_download_limit() {
         .unwrap();
     t.receive_chunk(fid, 0).unwrap();
     t.complete().unwrap();
-    t.set_password_hash(Some(auth::hash_async("abcd").await.unwrap()));
+    let password = auth::new_token();
+    t.set_password_hash(Some(auth::hash_async(&password).await.unwrap()));
     site.seed(&t);
     let id = t.id();
     let page = format!("/t/{id}/?lang=en");
@@ -312,7 +313,7 @@ async fn recipient_pages_obey_lock_expiry_and_download_limit() {
         .call(
             "POST",
             &format!("/t/{id}/unlock"),
-            "password=abcd",
+            &format!("password={password}"),
             &[
                 ("content-type", "application/x-www-form-urlencoded"),
                 ("x-forwarded-proto", "https"),
@@ -610,6 +611,7 @@ async fn request_uploads_enforce_password_budget_and_preview_lifecycle() {
     use sendwerk_db::RequestRepository;
     let site = Site::new().await;
     let (owner, cookie) = site.user("requester@example.org", false);
+    let password = auth::new_token();
     let mut request = sendwerk_core::FileRequest::new(
         "request-id".into(),
         "request-token".into(),
@@ -620,7 +622,7 @@ async fn request_uploads_enforce_password_budget_and_preview_lifecycle() {
         10,
         sendwerk_core::RequestRules {
             total_bytes: 8,
-            password_hash: auth::hash_async("abcd").await.unwrap(),
+            password_hash: auth::hash_async(&password).await.unwrap(),
             ..Default::default()
         },
     )
@@ -638,7 +640,7 @@ async fn request_uploads_enforce_password_budget_and_preview_lifecycle() {
         .call(
             "POST",
             &format!("{base}/unlock"),
-            "password=abcd",
+            &format!("password={password}"),
             &[
                 ("content-type", "application/x-www-form-urlencoded"),
                 ("x-forwarded-proto", "https"),
@@ -1341,6 +1343,101 @@ async fn sender_can_resend_recipient_links_and_receives_only_one_download_notice
         tokio::time::timeout(std::time::Duration::from_millis(250), messages.recv())
             .await
             .is_err()
+    );
+    relay.abort();
+}
+
+#[tokio::test]
+async fn mail_diagnostics_are_admin_only_rate_limited_and_use_the_configured_relay() {
+    let mut site = Site::new().await;
+    let (port, mut messages, relay) = crate::mail_coverage_tests::relay().await;
+    let mut config = crate::mail_coverage_tests::config();
+    config.port = port;
+    config.password = auth::new_token();
+    let secret = config.password.clone();
+    site.state.mailer = Some(config);
+    let (_, admin) = site.user("mail-admin@example.org", true);
+    let (_, member) = site.user("member@example.org", false);
+    for (cookie, expected) in [
+        ("", StatusCode::UNAUTHORIZED),
+        (member.as_str(), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(
+            site.call("GET", "/admin/mail", "", &[("cookie", cookie)])
+                .await
+                .0,
+            expected
+        );
+        assert_eq!(
+            site.json("/admin/mail/test", json!({"kind":"basic"}), cookie)
+                .await
+                .0,
+            expected
+        );
+    }
+    let (status, _, page) = site
+        .call("GET", "/admin/mail", "", &[("cookie", &admin)])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("mail-admin@example.org"));
+    assert!(page.contains("Resend") && page.contains("Brevo"));
+    assert!(!page.contains(&secret));
+    assert_eq!(
+        site.json("/admin/mail/test", json!({"kind":"invalid"}), &admin)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, json) = site
+        .json("/admin/mail/test", json!({"kind":"connection"}), &admin)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    for kind in ["basic", "transfer", "code", "reminder", "newsletter"] {
+        let (status, json) = site
+            .json(
+                "/admin/mail/test",
+                json!({"kind":kind,"lang":"en","to":"outsider@example.org"}),
+                &admin,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let (recipient, message) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(recipient.contains("mail-admin@example.org"), "{recipient}");
+        assert!(message.contains("[TEST]"), "{message}");
+        assert!(!message.contains("outsider@example.org"));
+    }
+    assert_eq!(site.state.db.count().unwrap(), 0);
+    for _ in 0..6 {
+        assert_eq!(
+            site.json("/admin/mail/test", json!({"kind":"connection"}), &admin)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        site.json("/admin/mail/test", json!({"kind":"basic"}), &admin)
+            .await
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    site.state.mailer = None;
+    assert_eq!(
+        site.json("/admin/mail/test", json!({"kind":"basic"}), &admin)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    site.state.demo = true;
+    assert_eq!(
+        site.call("GET", "/admin/mail", "", &[("cookie", &admin)])
+            .await
+            .0,
+        StatusCode::FORBIDDEN
     );
     relay.abort();
 }

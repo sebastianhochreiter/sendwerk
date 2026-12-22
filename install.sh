@@ -162,21 +162,39 @@ dns_txt() {
 }
 
 check_mail() {
-  local from="" domain="" problems=0 warnings=0
+  local from="" domain="" problems=0 warnings=0 mail_transport="" smtp_tls=""
   if [ -r "$ENV_FILE" ]; then
-    from="$(sed -n 's/^SENDWERK_SMTP_FROM=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    from="$(sed -n 's/^SENDWERK_MAIL_FROM=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    [ -n "$from" ] || from="$(sed -n 's/^SENDWERK_SMTP_FROM=//p' "$ENV_FILE" | tr -d '"' | head -1)"
     SMTP_HOST="$(sed -n 's/^SENDWERK_SMTP_HOST=//p' "$ENV_FILE" | tr -d '"' | head -1)"
     SMTP_PORT="$(sed -n 's/^SENDWERK_SMTP_PORT=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    mail_transport="$(sed -n 's/^SENDWERK_MAIL_TRANSPORT=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+    smtp_tls="$(sed -n 's/^SENDWERK_SMTP_TLS=//p' "$ENV_FILE" | tr -d '"' | head -1)"
+  fi
+  [ -n "$from" ] || from="${SENDWERK_MAIL_FROM:-${SENDWERK_SMTP_FROM:-}}"
+  [ -n "${SMTP_HOST:-}" ] || SMTP_HOST="${SENDWERK_SMTP_HOST:-}"
+  [ -n "${SMTP_PORT:-}" ] || SMTP_PORT="${SENDWERK_SMTP_PORT:-}"
+  [ -n "$mail_transport" ] || mail_transport="${SENDWERK_MAIL_TRANSPORT:-smtp}"
+  [ -n "$smtp_tls" ] || smtp_tls="${SENDWERK_SMTP_TLS:-auto}"
+  if [ "$smtp_tls" = tls ]; then
+    [ -n "$SMTP_PORT" ] || SMTP_PORT=465
+  else
     [ -n "$SMTP_PORT" ] || SMTP_PORT=587
   fi
-  [ -n "$from" ] || from="${SENDWERK_SMTP_FROM:-}"
+  if [ "$smtp_tls" = auto ]; then
+    case "$SMTP_HOST:$SMTP_PORT" in
+      localhost:*|127.0.0.1:*|::1:*) smtp_tls=plain ;;
+      *:465) smtp_tls=tls ;;
+      *) smtp_tls=starttls ;;
+    esac
+  fi
   if [ -z "$from" ] && [ -n "$DOMAIN" ]; then
     from="noreply@$DOMAIN"
   fi
   if [ -z "$from" ]; then
     say "  no sending address found."
     say "  give one: bash install.sh --check-mail --domain example.org"
-    say "  or set SENDWERK_SMTP_FROM in $ENV_FILE"
+    say "  or set SENDWERK_MAIL_FROM (or SENDWERK_SMTP_FROM) in $ENV_FILE"
     return 2
   fi
   domain="${from##*@}"
@@ -242,14 +260,26 @@ check_mail() {
     ok "MX: $mx"
   fi
 
-  # Der Weg zum SMTP-Server, mit STARTTLS. Ohne TLS geht das Passwort im Klartext.
-  if [ -n "${SMTP_HOST:-}" ] && command -v openssl >/dev/null 2>&1; then
-    if timeout 8 openssl s_client -starttls smtp -connect "$SMTP_HOST:${SMTP_PORT:-587}" -brief </dev/null 2>&1 | grep -qi "Verification: OK\|Protocol"; then
-      ok "STARTTLS auf $SMTP_HOST:${SMTP_PORT:-587}"
-    else
-      warn "STARTTLS auf $SMTP_HOST:${SMTP_PORT:-587} antwortet nicht wie erwartet"
-      warnings=$((warnings + 1))
+  # No credentials are passed to openssl. A real authenticated send belongs
+  # in /admin/mail, which also handles the HTTP providers.
+  if [ "$mail_transport" = smtp ] && [ -n "${SMTP_HOST:-}" ] && command -v openssl >/dev/null 2>&1; then
+    local tls_args=()
+    case "$smtp_tls" in
+      starttls) tls_args=(-starttls smtp) ;;
+      tls) : ;;
+      plain) say "  Plain SMTP relay; use /admin/mail to test delivery." ;;
+      *) warn "Unknown SMTP TLS mode: $smtp_tls"; warnings=$((warnings + 1)) ;;
+    esac
+    if [ "$smtp_tls" = starttls ] || [ "$smtp_tls" = tls ]; then
+      if timeout 8 openssl s_client "${tls_args[@]}" -connect "$SMTP_HOST:$SMTP_PORT" -servername "$SMTP_HOST" -verify_hostname "$SMTP_HOST" -verify_return_error -brief </dev/null 2>&1 | grep -qi "Verification: OK"; then
+        ok "SMTP $smtp_tls on $SMTP_HOST:$SMTP_PORT"
+      else
+        warn "SMTP $smtp_tls on $SMTP_HOST:$SMTP_PORT failed verification"
+        warnings=$((warnings + 1))
+      fi
     fi
+  elif [ "$mail_transport" = resend ] || [ "$mail_transport" = brevo ]; then
+    say "  $mail_transport API: run a real authenticated test from /admin/mail."
   fi
 
   say ""
@@ -437,12 +467,16 @@ SENDWERK_ADMIN_EMAILS=$EMAIL
 SENDWERK_BASE_URL=$BASE_URL
 SENDWERK_SHUTDOWN_GRACE=20
 # Mail, so links and notices actually arrive. Fill in and restart.
+#SENDWERK_MAIL_TRANSPORT=smtp
+#SENDWERK_SMTP_TLS=auto
 #SENDWERK_SMTP_HOST=
 #SENDWERK_SMTP_PORT=587
 #SENDWERK_SMTP_USER=
 #SENDWERK_SMTP_PASS=
 #SENDWERK_SMTP_FROM=
 #SENDWERK_SMTP_FROM_NAME=Sendwerk
+#SENDWERK_MAIL_API_KEY=
+#SENDWERK_MAIL_FROM=
 EOF
   chmod 600 "$ENV_FILE"
   chown root:root "$ENV_FILE"
@@ -577,8 +611,8 @@ say "  ${B}Access code${N}  $ACCESS_CODE"
 say "  ${B}Admin${N}        ${EMAIL:-(none yet, put one in $ENV_FILE)}"
 say ""
 say "  Open the address, enter the code, register with the admin address, and that"
-say "  account sees /admin. Everything else, including the SMTP settings, lives in"
-say "  $ENV_FILE."
+say "  account sees /admin. Mail settings live in"
+say "  $ENV_FILE. Open /admin/mail to test delivery."
 say ""
 say "  logs      journalctl -u sendwerk -f"
 say "  upgrade   run this script again"
