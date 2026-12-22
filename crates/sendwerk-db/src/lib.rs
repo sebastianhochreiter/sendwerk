@@ -827,6 +827,10 @@ impl TransferRepository for Store {
             .as_ref()
             .and_then(|row| row.organization.as_ref())
             .map(|scope| format!("@{}", scope.organization_id));
+        let old_lookup = old.as_ref().map(|row| Lookup {
+            owner: row.owner.clone(),
+            code_recipient: row.code_recipient.clone(),
+        });
         {
             let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
             let mut audits = write.open_table(AUDIT)?;
@@ -845,7 +849,7 @@ impl TransferRepository for Store {
                 audits.remove(n)?;
             }
         }
-        self.commit_indexed(write, &key, old, None)
+        self.commit_indexed(write, &key, old_lookup, None)
     }
 
     fn count(&self) -> Result<u64, DbError> {
