@@ -43,10 +43,16 @@ retaining its metadata until the configured purge. Instance-wide personal
 defaults and separate operator event logs are unchanged. Purges take place
 on the regular housekeeping pass, not exactly at the expiry second.
 Each organization transfer retains at most 10,000 audit entries, and the
-shared audit table remains capped at 200,000 rows. At either admission limit,
-the audited change fails atomically instead of evicting retained organization
-evidence or filling the database without bound. Repeating an unchanged grant
-limit or revocation does not append another audit row.
+shared audit table remains capped at 200,000 rows. Each organization is limited
+to 20,000 retained entries; 32 entries per transfer and 20,000 global rows stay
+reserved for recipient revocations, personal history and newly active
+organizations. At an admission limit, an ordinary audited change fails
+atomically instead of evicting retained organization evidence or filling the
+database without bound. A recipient revocation always remains admissible; once
+its reserved capacity is full, it replaces the oldest retained audit row in the
+relevant bounded partition so the latest security decision is recorded.
+Repeating an unchanged grant limit or revocation does not append another audit
+row.
 
 ## Reliable webhook delivery
 

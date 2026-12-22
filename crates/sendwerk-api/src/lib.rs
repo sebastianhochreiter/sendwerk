@@ -173,6 +173,7 @@ pub struct AppState {
     completing: Arc<std::sync::Mutex<std::collections::HashSet<TransferId>>>,
     upload_locks: Arc<std::sync::Mutex<UploadLocks>>,
     chunk_writes: Arc<[tokio::sync::Mutex<()>; 64]>,
+    maintenance_file: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -272,6 +273,8 @@ impl AppState {
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             upload_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             chunk_writes: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
+            maintenance_file: std::env::var_os("SENDWERK_MAINTENANCE_FILE")
+                .map(std::path::PathBuf::from),
             prefetch_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_PREFETCH)),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
@@ -2415,6 +2418,10 @@ pub fn router(state: AppState) -> Router {
             apikeys::guard,
         ))
         .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            maintenance_guard,
+        ))
         .with_state(state)
 }
 
@@ -2431,6 +2438,22 @@ fn page_nonce() -> String {
                 .clone()
         })
         .unwrap_or_default()
+}
+
+async fn maintenance_guard(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() != "/status"
+        && state
+            .maintenance_file
+            .as_ref()
+            .is_some_and(|path| path.exists())
+    {
+        return (StatusCode::SERVICE_UNAVAILABLE, "maintenance").into_response();
+    }
+    next.run(request).await
 }
 
 /// Headers for every answer. Nothing here changes what a page does; it closes
@@ -3207,11 +3230,15 @@ async fn put_chunk(
         });
     }
 
-    if transfer
-        .file(file_id)
-        .is_some_and(|file| file.has_chunk(index))
+    if transfer.organization().is_some()
+        && transfer
+            .file(file_id)
+            .is_some_and(|file| file.has_chunk(index))
     {
-        return Ok(StatusCode::NO_CONTENT);
+        if state.store.get_chunk(id, file_id, index).await?.as_slice() == body.as_ref() {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        return Err(ApiError::BadRequest("chunk already received"));
     }
 
     state.store.put_chunk(id, file_id, index, &body).await?;

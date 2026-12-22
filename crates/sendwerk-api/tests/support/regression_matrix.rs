@@ -81,6 +81,29 @@ fn transfer(limit: u32) -> Transfer {
 }
 
 #[tokio::test]
+async fn update_maintenance_allows_health_checks_but_rejects_other_requests() {
+    let mut site = Site::new().await;
+    let marker = site.root.join("update-maintenance");
+    std::fs::write(&marker, b"").unwrap();
+    site.state.maintenance_file = Some(marker.clone());
+
+    assert_eq!(
+        site.call("GET", "/status", "", &[]).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        site.call("GET", "/", "", &[]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    std::fs::remove_file(marker).unwrap();
+    assert_ne!(
+        site.call("GET", "/", "", &[]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn upload_limits_and_invalid_manifest_leave_transfer_unchanged() {
     let mut site = Site::new().await;
     site.state.max_files = 2;

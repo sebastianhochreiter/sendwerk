@@ -352,8 +352,12 @@ async fn organization_roles_team_isolation_revocation_and_retention_are_enforced
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        raw(&app, "PUT", &chunk, "member", "evil".into()).await.0,
+        raw(&app, "PUT", &chunk, "member", "data".into()).await.0,
         StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        raw(&app, "PUT", &chunk, "member", "evil".into()).await.0,
+        StatusCode::BAD_REQUEST
     );
     let parsed_file = f["file_id"].as_str().unwrap().parse().unwrap();
     assert_eq!(

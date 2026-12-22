@@ -69,22 +69,23 @@ impl MailerConfig {
     fn from_settings(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
         let value = |key| get(key).filter(|s| !s.trim().is_empty());
         let host = value("SENDWERK_SMTP_HOST");
-        let backend = match value("SENDWERK_MAIL_TRANSPORT")
+        let transport = value("SENDWERK_MAIL_TRANSPORT");
+        let tls = value("SENDWERK_SMTP_TLS");
+        let backend = match transport
             .as_deref()
             .unwrap_or(if host.is_some() { "smtp" } else { "off" })
         {
             "off" => return Ok(None),
-            "smtp" => MailBackend::Smtp(
-                match value("SENDWERK_SMTP_TLS").as_deref().unwrap_or("auto") {
-                    "auto" => SmtpSecurity::Auto,
-                    "starttls" => SmtpSecurity::StartTls,
-                    "tls" => SmtpSecurity::Tls,
-                    "plain" => SmtpSecurity::Plain,
-                    _ => {
-                        return Err("invalid SENDWERK_SMTP_TLS (auto, starttls, tls, plain)".into());
-                    }
-                },
-            ),
+            "smtp" => MailBackend::Smtp(match tls.as_deref() {
+                None if transport.is_none() => SmtpSecurity::StartTls,
+                None | Some("auto") => SmtpSecurity::Auto,
+                Some("starttls") => SmtpSecurity::StartTls,
+                Some("tls") => SmtpSecurity::Tls,
+                Some("plain") => SmtpSecurity::Plain,
+                _ => {
+                    return Err("invalid SENDWERK_SMTP_TLS (auto, starttls, tls, plain)".into());
+                }
+            }),
             "resend" => MailBackend::Resend,
             "brevo" => MailBackend::Brevo,
             _ => return Err("invalid SENDWERK_MAIL_TRANSPORT (smtp, resend, brevo, off)".into()),
@@ -135,6 +136,7 @@ impl MailerConfig {
     pub(crate) fn smtp_security(&self) -> SmtpSecurity {
         match self.backend {
             MailBackend::Smtp(SmtpSecurity::Auto) if self.local() => SmtpSecurity::Plain,
+            MailBackend::Smtp(SmtpSecurity::Auto) if self.port == 465 => SmtpSecurity::Tls,
             MailBackend::Smtp(SmtpSecurity::Auto) => SmtpSecurity::StartTls,
             MailBackend::Smtp(mode) => mode,
             _ => SmtpSecurity::StartTls,
@@ -859,6 +861,15 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(legacy_465.smtp_security(), SmtpSecurity::StartTls);
+        let automatic_465 = parse(&[
+            ("SENDWERK_MAIL_TRANSPORT", "smtp"),
+            ("SENDWERK_SMTP_HOST", "smtp.example.org"),
+            ("SENDWERK_SMTP_PORT", "465"),
+            ("SENDWERK_SMTP_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(automatic_465.smtp_security(), SmtpSecurity::Tls);
         let tls = parse(&[
             ("SENDWERK_MAIL_TRANSPORT", "smtp"),
             ("SENDWERK_SMTP_TLS", "tls"),

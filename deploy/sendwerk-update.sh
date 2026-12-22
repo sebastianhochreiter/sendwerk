@@ -22,6 +22,8 @@ esac
 ASSET="${SENDWERK_ASSET:-$DEFAULT_ASSET}"
 [ -n "$ASSET" ] || { echo "unsupported architecture $(uname -m); set SENDWERK_ASSET" >&2; exit 1; }
 LOCK="${SENDWERK_UPDATE_LOCK:-/run/lock/sendwerk-update.lock}"
+MAINTENANCE_FILE="${SENDWERK_MAINTENANCE_FILE:-/run/${SERVICE}-update-maintenance}"
+DROPIN="/run/systemd/system/${SERVICE}.service.d/sendwerk-update.conf"
 
 log() { logger -t sendwerk-update -- "$*" 2>/dev/null || true; echo "$*"; }
 
@@ -52,6 +54,10 @@ fi
 
 BACKUP="${BIN}.prev"
 cp -p "$BIN" "$BACKUP"
+install -d -m 755 "$(dirname "$DROPIN")"
+printf '[Service]\nEnvironment=SENDWERK_MAINTENANCE_FILE=%s\n' "$MAINTENANCE_FILE" >"$DROPIN"
+touch "$MAINTENANCE_FILE"
+systemctl daemon-reload
 install -m 755 -o root -g root "$WORK/$ASSET" "${BIN}.new"
 mv -f "${BIN}.new" "$BIN"
 systemctl restart "$SERVICE"
@@ -66,10 +72,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 if [ "$healthy" != "1" ]; then
-  log "health check failed after update; stopping service (restore matching binary and data backup manually)"
-  systemctl stop "$SERVICE"
+  log "health check failed after update; maintenance remains active (repair the new version or restore matching binary and data backup)"
   exit 1
 fi
 
+rm -f "$MAINTENANCE_FILE"
 VERSION="$(curl -fsS --max-time 5 "$HEALTH_URL" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
 log "updated to ${VERSION:-unknown version} ($ACTUAL)"

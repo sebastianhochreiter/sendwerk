@@ -317,9 +317,13 @@ import, with a checked backup before it.
 `deploy/sendwerk-update.sh` pulls the newest GitHub release, verifies the
 published `.sha256`, installs the binary and restarts the service. When
 `/status` does not answer `"status":"ok"` within ten seconds, it stops the
-service instead of performing a binary-only rollback: a previous binary cannot
-safely interpret data written by a newer organization-aware release. Restore a
-matching binary and data backup together before starting the service again.
+instance in maintenance mode instead of performing a binary-only rollback: a
+previous binary cannot safely interpret data written by a newer
+organization-aware release. The maintenance marker rejects every request
+except `/status` from before the restart until the health check succeeds, so no
+write can be acknowledged in a rollback window. On failure, repair the new
+version or restore a matching binary and data backup before removing
+`/run/sendwerk-update-maintenance` (or the configured marker).
 The release job publishes assets on every tag, so no configuration change is
 needed on the host.
 
