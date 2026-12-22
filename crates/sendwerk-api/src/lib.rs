@@ -273,8 +273,7 @@ impl AppState {
             completing: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             upload_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             chunk_writes: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
-            maintenance_file: std::env::var_os("SENDWERK_MAINTENANCE_FILE")
-                .map(std::path::PathBuf::from),
+            maintenance_file: maintenance_file_from_env(),
             prefetch_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_PREFETCH)),
             read_slots: Arc::new(tokio::sync::Semaphore::new(
                 std::env::var("SENDWERK_READ_SLOTS")
@@ -304,6 +303,12 @@ impl AppState {
         }
         entry.0 += 1;
         entry.0 <= 3
+    }
+
+    fn maintenance_active(&self) -> bool {
+        self.maintenance_file
+            .as_ref()
+            .is_some_and(|path| path.exists())
     }
 
     /// Without a configured code every request is allowed, which is what a test
@@ -387,6 +392,12 @@ impl AppState {
     fn block_of(&self, headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> String {
         auth::client_block(headers, peer, self.trust_proxy)
     }
+}
+
+fn maintenance_file_from_env() -> Option<std::path::PathBuf> {
+    std::env::var_os("SENDWERK_UPDATE_MAINTENANCE_FILE")
+        .or_else(|| std::env::var_os("SENDWERK_MAINTENANCE_FILE"))
+        .map(std::path::PathBuf::from)
 }
 
 struct CompletingGuard {
@@ -2445,12 +2456,7 @@ async fn maintenance_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() != "/status"
-        && state
-            .maintenance_file
-            .as_ref()
-            .is_some_and(|path| path.exists())
-    {
+    if request.uri().path() != "/status" && state.maintenance_active() {
         return (StatusCode::SERVICE_UNAVAILABLE, "maintenance").into_response();
     }
     next.run(request).await
@@ -4345,9 +4351,10 @@ pub async fn serve(
         },
     );
 
+    let maintenance_file = state.maintenance_file.clone();
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(address).await?;
-    let webhook_worker = hook::spawn(db);
+    let webhook_worker = hook::spawn(db, maintenance_file);
     tracing::info!("listening on {}", listener.local_addr()?);
 
     // systemd and `docker stop` both send SIGTERM and then wait. Without this the

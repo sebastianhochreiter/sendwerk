@@ -383,6 +383,11 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
         .and_then(|row| row.organization.map(|scope| scope.organization_id));
     let protected = organization.is_some();
     let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
+    let mut meta = write.open_table(META)?;
+    let mut protected_entries = meta
+        .get(AUDIT_RETAINED_COUNT)?
+        .and_then(|value| value.value().parse::<u64>().ok())
+        .unwrap_or(0);
     if protected {
         let organization_key = format!("@{}", organization.as_deref().unwrap_or_default());
         let security = entry.kind == "recipient.revoked";
@@ -409,6 +414,7 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             index.remove((entry.transfer_id.as_str(), stamp))?;
             index.remove((organization_key.as_str(), stamp))?;
             index.remove((RETAINED_AUDIT, stamp))?;
+            protected_entries = protected_entries.saturating_sub(1);
         }
         let mut organization_entries = 0;
         for row in
@@ -435,14 +441,48 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
                 .transpose()?;
             index.remove((organization_key.as_str(), stamp))?;
             index.remove((RETAINED_AUDIT, stamp))?;
+            protected_entries = protected_entries.saturating_sub(1);
             if let Some(removed) = removed {
                 index.remove((removed.transfer_id.as_str(), stamp))?;
             }
-        } else if table.len()? >= MAX_AUDIT - GLOBAL_AUDIT_RESERVE
-            && !security
-            && organization_entries >= NEW_ORGANIZATION_AUDIT_ALLOWANCE
-        {
-            return Err(DbError::Backend("audit capacity reached".into()));
+        }
+        if protected_entries >= MAX_AUDIT - GLOBAL_AUDIT_RESERVE {
+            let candidate = if security {
+                index
+                    .range(
+                        (organization_key.as_str(), 0)
+                            ..=(organization_key.as_str(), u64::MAX),
+                    )?
+                    .next()
+                    .transpose()?
+                    .map(|(key, _)| key.value().1)
+            } else {
+                index
+                    .range((RETAINED_AUDIT, 0)..=(RETAINED_AUDIT, u64::MAX))?
+                    .next()
+                    .transpose()?
+                    .map(|(key, _)| key.value().1)
+            };
+            let stamp = candidate
+                .ok_or_else(|| DbError::Backend("audit index is inconsistent".into()))?;
+            let removed = table
+                .remove(stamp)?
+                .map(|value| serde_json::from_str::<AuditEntry>(value.value()))
+                .transpose()?;
+            index.remove((RETAINED_AUDIT, stamp))?;
+            protected_entries = protected_entries.saturating_sub(1);
+            if let Some(removed) = removed {
+                index.remove((removed.transfer_id.as_str(), stamp))?;
+                if let Some(removed_organization) = transfers
+                    .get(removed.transfer_id.as_str())?
+                    .map(|value| serde_json::from_str::<Row>(value.value()))
+                    .transpose()?
+                    .and_then(|row| row.organization.map(|scope| scope.organization_id))
+                {
+                    let removed_key = format!("@{removed_organization}");
+                    index.remove((removed_key.as_str(), stamp))?;
+                }
+            }
         }
     }
     // Keep retained organization evidence, but never let the audit table grow
@@ -454,16 +494,7 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             .next()
             .transpose()?
             .map(|(key, _)| key.value().1);
-        let retained = if personal.is_none() && entry.kind == "recipient.revoked" {
-            index
-                .range((RETAINED_AUDIT, 0)..=(RETAINED_AUDIT, u64::MAX))?
-                .next()
-                .transpose()?
-                .map(|(key, _)| key.value().1)
-        } else {
-            None
-        };
-        let Some(stamp) = personal.or(retained) else {
+        let Some(stamp) = personal else {
             return Err(DbError::Backend("audit capacity reached".into()));
         };
         let removed = table
@@ -471,18 +502,8 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             .map(|value| serde_json::from_str::<AuditEntry>(value.value()))
             .transpose()?;
         index.remove((EVICTABLE_AUDIT, stamp))?;
-        index.remove((RETAINED_AUDIT, stamp))?;
         if let Some(removed) = removed {
             index.remove((removed.transfer_id.as_str(), stamp))?;
-            if let Some(organization) = transfers
-                .get(removed.transfer_id.as_str())?
-                .map(|value| serde_json::from_str::<Row>(value.value()))
-                .transpose()?
-                .and_then(|row| row.organization.map(|scope| scope.organization_id))
-            {
-                let organization_key = format!("@{organization}");
-                index.remove((organization_key.as_str(), stamp))?;
-            }
         }
     }
     let mut stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
@@ -497,7 +518,10 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
         let organization_key = format!("@{organization}");
         index.insert((organization_key.as_str(), stamp), ())?;
         index.insert((RETAINED_AUDIT, stamp), ())?;
+        protected_entries = protected_entries.saturating_add(1);
     }
+    let protected_entries = protected_entries.to_string();
+    meta.insert(AUDIT_RETAINED_COUNT, protected_entries.as_str())?;
     Ok(())
 }
 
@@ -839,6 +863,7 @@ impl TransferRepository for Store {
                 let (k, _) = entry?;
                 keys.push(k.value().1);
             }
+            let removed_audits = keys.len() as u64;
             for n in keys {
                 index.remove((key.as_str(), n))?;
                 index.remove((EVICTABLE_AUDIT, n))?;
@@ -847,6 +872,16 @@ impl TransferRepository for Store {
                 }
                 index.remove((RETAINED_AUDIT, n))?;
                 audits.remove(n)?;
+            }
+            if organization_key.is_some() {
+                let mut meta = write.open_table(META)?;
+                let retained = meta
+                    .get(AUDIT_RETAINED_COUNT)?
+                    .and_then(|value| value.value().parse::<u64>().ok())
+                    .unwrap_or(0)
+                    .saturating_sub(removed_audits)
+                    .to_string();
+                meta.insert(AUDIT_RETAINED_COUNT, retained.as_str())?;
             }
         }
         self.commit_indexed(write, &key, old_lookup, None)
@@ -924,6 +959,26 @@ mod tests {
             store.audit_for(&transfer_id).unwrap().len(),
             MAX_RETAINED_AUDIT_PER_TRANSFER
         );
+        let mut second = Transfer::new(Validity::default(), DownloadPolicy::default());
+        second.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "org".into(),
+            team_id: None,
+        }));
+        store.insert(&second).unwrap();
+        for index in 0..MAX_RETAINED_AUDIT_PER_TRANSFER {
+            let mut security = retained.clone();
+            security.at = index as i64;
+            security.transfer_id = second.id().to_string();
+            security.kind = "recipient.revoked".into();
+            store.record_audit(&security).unwrap();
+        }
+        for index in 0..(MAX_AUDIT + 10) {
+            let mut personal = retained.clone();
+            personal.at = index as i64;
+            personal.transfer_id = format!("new-personal-{index}");
+            personal.kind = "personal".into();
+            store.record_audit(&personal).unwrap();
+        }
         assert!(store.recent_audit(100).unwrap().len() <= MAX_AUDIT as usize);
         store.purge(transfer.id()).unwrap();
         assert!(store.audit_for(&transfer_id).unwrap().is_empty());
@@ -1433,10 +1488,13 @@ impl Store {
             let table = write.open_table(AUDIT)?;
             let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
             let mut meta = write.open_table(META)?;
-            let rebuild = meta.get("audit_index_v3")?.is_none() || index.len()? < table.len()?;
+            let rebuild = meta.get("audit_index_v3")?.is_none()
+                || meta.get(AUDIT_RETAINED_COUNT)?.is_none()
+                || index.len()? < table.len()?;
             if rebuild {
                 let transfers = write.open_table(TRANSFERS)?;
                 index.retain(|_, _| false)?;
+                let mut retained_count = 0u64;
                 for row in table.iter()? {
                     let (stamp, value) = row?;
                     let entry: AuditEntry = serde_json::from_str(value.value())?;
@@ -1450,11 +1508,14 @@ impl Store {
                         let organization_key = format!("@{organization}");
                         index.insert((organization_key.as_str(), stamp.value()), ())?;
                         index.insert((RETAINED_AUDIT, stamp.value()), ())?;
+                        retained_count = retained_count.saturating_add(1);
                     } else {
                         index.insert((EVICTABLE_AUDIT, stamp.value()), ())?;
                     }
                 }
                 meta.insert("audit_index_v3", "1")?;
+                let retained_count = retained_count.to_string();
+                meta.insert(AUDIT_RETAINED_COUNT, retained_count.as_str())?;
             }
             let _ = write.open_table(API_KEYS)?;
         }
@@ -2159,6 +2220,7 @@ const AUDIT_BY_TRANSFER: TableDefinition<(&str, u64), ()> =
     TableDefinition::new("audit_by_transfer");
 const EVICTABLE_AUDIT: &str = "";
 const RETAINED_AUDIT: &str = "\0";
+const AUDIT_RETAINED_COUNT: &str = "audit_retained_count_v1";
 /// The detailed per-transfer trail. Kept far longer than the admin event log
 /// because a handover proof may be asked for months later.
 #[cfg(not(test))]
@@ -2181,7 +2243,6 @@ const MAX_RETAINED_AUDIT_PER_ORGANIZATION: usize = 24;
 const GLOBAL_AUDIT_RESERVE: u64 = 20_000;
 #[cfg(test)]
 const GLOBAL_AUDIT_RESERVE: u64 = 8;
-const NEW_ORGANIZATION_AUDIT_ALLOWANCE: usize = 100;
 
 /// One line of the per-transfer audit trail: who did what, to which file, at
 /// which second. Storing it as JSON keeps the schema open for new fields.

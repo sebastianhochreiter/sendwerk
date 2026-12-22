@@ -315,15 +315,19 @@ import, with a checked backup before it.
 ## Automatic updates
 
 `deploy/sendwerk-update.sh` pulls the newest GitHub release, verifies the
-published `.sha256`, installs the binary and restarts the service. When
-`/status` does not answer `"status":"ok"` within ten seconds, it stops the
-instance in maintenance mode instead of performing a binary-only rollback: a
-previous binary cannot safely interpret data written by a newer
-organization-aware release. The maintenance marker rejects every request
-except `/status` from before the restart until the health check succeeds, so no
-write can be acknowledged in a rollback window. On failure, repair the new
-version or restore a matching binary and data backup before removing
-`/run/sendwerk-update-maintenance` (or the configured marker).
+published `.sha256`, drains and stops the running service, saves the previous
+binary, installs the new one and starts it behind a persistent maintenance
+marker. The new process rejects every request except `/status` and pauses the
+webhook worker and housekeeping until the health check succeeds. Stopping the
+old process before the backup and swap ensures that no request is acknowledged
+between those steps. When `/status` does not answer `"status":"ok"` within ten
+seconds, the service remains gated instead of performing a binary-only
+rollback: a previous
+binary cannot safely interpret data written by a newer organization-aware
+release. The drop-in and `/var/lib/sendwerk-update/sendwerk.maintenance` marker
+survive a reboot, and a repeated updater run rechecks a gated installation even
+when the binary checksum is already current. On failure, repair the new version or
+restore a matching binary and data backup before removing the marker.
 The release job publishes assets on every tag, so no configuration change is
 needed on the host.
 

@@ -56,9 +56,16 @@ pub fn configure(db: &sendwerk_db::Store) {
     }
 }
 
+fn maintenance_active(file: Option<&std::path::PathBuf>) -> bool {
+    file.is_some_and(|path| path.exists())
+}
+
 /// At-least-once delivery: a crash after a successful POST and before ack can
 /// repeat the same event_id, so consumers must deduplicate that ID.
-pub fn spawn(db: std::sync::Arc<sendwerk_db::Store>) -> Option<tokio::task::JoinHandle<()>> {
+pub fn spawn(
+    db: std::sync::Arc<sendwerk_db::Store>,
+    maintenance_file: Option<std::path::PathBuf>,
+) -> Option<tokio::task::JoinHandle<()>> {
     let hook = hook()?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
@@ -67,6 +74,10 @@ pub fn spawn(db: std::sync::Arc<sendwerk_db::Store>) -> Option<tokio::task::Join
         .ok()?;
     Some(tokio::spawn(async move {
         loop {
+            if maintenance_active(maintenance_file.as_ref()) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
             match db.webhook_deliveries(now, 32, false) {
                 Ok(deliveries) => {
@@ -201,5 +212,15 @@ mod tests {
         }
         assert_eq!(payload["event"], "transfer.completed");
         assert_eq!(payload["id"], "abc");
+    }
+
+    #[test]
+    fn maintenance_marker_pauses_delivery() {
+        let marker = std::env::temp_dir().join(format!("sendwerk-hook-{}", uuid::Uuid::new_v4()));
+        assert!(!maintenance_active(None));
+        assert!(!maintenance_active(Some(&marker)));
+        std::fs::write(&marker, b"").unwrap();
+        assert!(maintenance_active(Some(&marker)));
+        std::fs::remove_file(marker).unwrap();
     }
 }

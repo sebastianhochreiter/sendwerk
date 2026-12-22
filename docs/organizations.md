@@ -44,13 +44,13 @@ defaults and separate operator event logs are unchanged. Purges take place
 on the regular housekeeping pass, not exactly at the expiry second.
 Each organization transfer retains at most 10,000 audit entries, and the
 shared audit table remains capped at 200,000 rows. Each organization is limited
-to 20,000 retained entries; 32 entries per transfer and 20,000 global rows stay
-reserved for recipient revocations, personal history and newly active
-organizations. At an admission limit, an ordinary audited change fails
-atomically instead of evicting retained organization evidence or filling the
-database without bound. A recipient revocation always remains admissible; once
-its reserved capacity is full, it replaces the oldest retained audit row in the
-relevant bounded partition so the latest security decision is recorded.
+to 20,000 retained entries. Organization history occupies at most 180,000 rows,
+leaving 20,000 rows for personal transfers. At that organization-wide ceiling,
+an ordinary organization event replaces the oldest retained organization row;
+a recipient revocation replaces a row only inside its own organization. The
+per-transfer and per-organization limits still reject ordinary audited changes
+atomically instead of filling the database without bound. A recipient
+revocation remains admissible and records the latest security decision.
 Repeating an unchanged grant limit or revocation does not append another audit
 row.
 

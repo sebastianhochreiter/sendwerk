@@ -380,6 +380,9 @@ fn spawn_inner(
         ticker.tick().await;
         loop {
             ticker.tick().await;
+            if state.as_ref().is_some_and(crate::AppState::maintenance_active) {
+                continue;
+            }
             let now = OffsetDateTime::now_utc();
             match sweep_with_locks(
                 repository.as_ref(),

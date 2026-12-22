@@ -71,6 +71,8 @@ impl MailerConfig {
         let host = value("SENDWERK_SMTP_HOST");
         let transport = value("SENDWERK_MAIL_TRANSPORT");
         let tls = value("SENDWERK_SMTP_TLS");
+        let legacy_loopback = transport.is_none()
+            && matches!(host.as_deref(), Some("localhost" | "127.0.0.1" | "::1"));
         let backend =
             match transport
                 .as_deref()
@@ -78,6 +80,7 @@ impl MailerConfig {
             {
                 "off" => return Ok(None),
                 "smtp" => MailBackend::Smtp(match tls.as_deref() {
+                    None if legacy_loopback => SmtpSecurity::Plain,
                     None if transport.is_none() => SmtpSecurity::StartTls,
                     None | Some("auto") => SmtpSecurity::Auto,
                     Some("starttls") => SmtpSecurity::StartTls,
@@ -856,6 +859,13 @@ mod tests {
         assert_eq!(legacy.smtp_security(), SmtpSecurity::StartTls);
         assert_eq!(legacy.port, 587);
         assert!(!format!("{legacy:?}").contains("fixture-only"));
+        let legacy_loopback = parse(&[
+            ("SENDWERK_SMTP_HOST", "127.0.0.1"),
+            ("SENDWERK_SMTP_FROM", "mail@example.org"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(legacy_loopback.smtp_security(), SmtpSecurity::Plain);
         let legacy_465 = parse(&[
             ("SENDWERK_SMTP_HOST", "smtp.example.org"),
             ("SENDWERK_SMTP_PORT", "465"),
