@@ -4384,3 +4384,11 @@ mod first_run_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/http_error_contract.rs"]
+mod http_error_contract_tests;
+
+#[cfg(test)]
+#[path = "../tests/support/mail_flow.rs"]
+mod mail_coverage_tests;

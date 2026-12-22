@@ -379,9 +379,9 @@ jobs:
           cargo llvm-cov --workspace --all-targets --json --output-path cov.json
           PCT=$(python3 -c "import json;d=json.load(open('cov.json'));print(f\"{d['data'][0]['totals']['lines']['percent']:.2f}\")")
           echo "PCT=$PCT" >> "$GITHUB_ENV"
-          printf '### Line coverage: %s%%\n\nFloor: 65%%\n' "$PCT" >> "$GITHUB_STEP_SUMMARY"
-          python3 -c "import sys;p=float('$PCT');sys.exit(0 if p>=65 else 1)" \
-            || { echo "::error::coverage ${PCT}% is under the floor of 65%"; exit 1; }
+          printf '### Line coverage: %s%%\n\nFloor: 85%%\n' "$PCT" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys;p=float('$PCT');sys.exit(0 if p>=85 else 1)" \
+            || { echo "::error::coverage ${PCT}% is under the floor of 85%"; exit 1; }
 
       # Das Badge soll die Zahl zeigen, die der Lauf gerade gemessen hat, nicht
       # eine, die jemand im README eingetippt hat. Der Endpunkt-Badge liest sie
