@@ -384,9 +384,9 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
     let mut index = write.open_table(AUDIT_BY_TRANSFER)?;
     if protected {
         let mut retained = 0;
-        for row in index.range(
-            (entry.transfer_id.as_str(), 0)..=(entry.transfer_id.as_str(), u64::MAX),
-        )? {
+        for row in
+            index.range((entry.transfer_id.as_str(), 0)..=(entry.transfer_id.as_str(), u64::MAX))?
+        {
             row?;
             retained += 1;
         }
