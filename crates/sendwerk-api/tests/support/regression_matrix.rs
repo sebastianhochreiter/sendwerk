@@ -87,10 +87,7 @@ async fn update_maintenance_allows_health_checks_but_rejects_other_requests() {
     std::fs::write(&marker, b"").unwrap();
     site.state.maintenance_file = Some(marker.clone());
 
-    assert_eq!(
-        site.call("GET", "/status", "", &[]).await.0,
-        StatusCode::OK
-    );
+    assert_eq!(site.call("GET", "/status", "", &[]).await.0, StatusCode::OK);
     assert_eq!(
         site.call("GET", "/", "", &[]).await.0,
         StatusCode::SERVICE_UNAVAILABLE

@@ -393,17 +393,14 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             row?;
             retained += 1;
         }
-        let transfer_limit = MAX_RETAINED_AUDIT_PER_TRANSFER
-            - if security { 0 } else { SECURITY_AUDIT_RESERVE };
+        let transfer_limit =
+            MAX_RETAINED_AUDIT_PER_TRANSFER - if security { 0 } else { SECURITY_AUDIT_RESERVE };
         if retained >= transfer_limit {
             if !security {
                 return Err(DbError::Backend("audit capacity reached".into()));
             }
             let stamp = index
-                .range(
-                    (entry.transfer_id.as_str(), 0)
-                        ..=(entry.transfer_id.as_str(), u64::MAX),
-                )?
+                .range((entry.transfer_id.as_str(), 0)..=(entry.transfer_id.as_str(), u64::MAX))?
                 .next()
                 .transpose()?
                 .map(|(key, _)| key.value().1)
@@ -414,22 +411,20 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             index.remove((RETAINED_AUDIT, stamp))?;
         }
         let mut organization_entries = 0;
-        for row in index.range(
-            (organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX),
-        )? {
+        for row in
+            index.range((organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX))?
+        {
             row?;
             organization_entries += 1;
         }
-        let organization_limit = MAX_RETAINED_AUDIT_PER_ORGANIZATION
-            - if security { 0 } else { SECURITY_AUDIT_RESERVE };
+        let organization_limit =
+            MAX_RETAINED_AUDIT_PER_ORGANIZATION - if security { 0 } else { SECURITY_AUDIT_RESERVE };
         if organization_entries >= organization_limit {
             if !security {
                 return Err(DbError::Backend("audit capacity reached".into()));
             }
             let stamp = index
-                .range(
-                    (organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX),
-                )?
+                .range((organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX))?
                 .next()
                 .transpose()?
                 .map(|(key, _)| key.value().1)

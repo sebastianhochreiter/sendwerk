@@ -71,25 +71,28 @@ impl MailerConfig {
         let host = value("SENDWERK_SMTP_HOST");
         let transport = value("SENDWERK_MAIL_TRANSPORT");
         let tls = value("SENDWERK_SMTP_TLS");
-        let backend = match transport
-            .as_deref()
-            .unwrap_or(if host.is_some() { "smtp" } else { "off" })
-        {
-            "off" => return Ok(None),
-            "smtp" => MailBackend::Smtp(match tls.as_deref() {
-                None if transport.is_none() => SmtpSecurity::StartTls,
-                None | Some("auto") => SmtpSecurity::Auto,
-                Some("starttls") => SmtpSecurity::StartTls,
-                Some("tls") => SmtpSecurity::Tls,
-                Some("plain") => SmtpSecurity::Plain,
+        let backend =
+            match transport
+                .as_deref()
+                .unwrap_or(if host.is_some() { "smtp" } else { "off" })
+            {
+                "off" => return Ok(None),
+                "smtp" => MailBackend::Smtp(match tls.as_deref() {
+                    None if transport.is_none() => SmtpSecurity::StartTls,
+                    None | Some("auto") => SmtpSecurity::Auto,
+                    Some("starttls") => SmtpSecurity::StartTls,
+                    Some("tls") => SmtpSecurity::Tls,
+                    Some("plain") => SmtpSecurity::Plain,
+                    _ => {
+                        return Err("invalid SENDWERK_SMTP_TLS (auto, starttls, tls, plain)".into());
+                    }
+                }),
+                "resend" => MailBackend::Resend,
+                "brevo" => MailBackend::Brevo,
                 _ => {
-                    return Err("invalid SENDWERK_SMTP_TLS (auto, starttls, tls, plain)".into());
+                    return Err("invalid SENDWERK_MAIL_TRANSPORT (smtp, resend, brevo, off)".into());
                 }
-            }),
-            "resend" => MailBackend::Resend,
-            "brevo" => MailBackend::Brevo,
-            _ => return Err("invalid SENDWERK_MAIL_TRANSPORT (smtp, resend, brevo, off)".into()),
-        };
+            };
         let smtp = matches!(backend, MailBackend::Smtp(_));
         let default_port = if backend == MailBackend::Smtp(SmtpSecurity::Tls) {
             465
