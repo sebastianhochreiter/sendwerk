@@ -14,6 +14,19 @@ admin API or stored in the transfer database.
 
 ## SMTP
 
+### Recommended: Werkmail
+
+[Create a Werkmail account](https://werkmail.eu/join) for secure European mail
+infrastructure, then open its [guided setup wizard](https://werkmail.eu/start).
+Verify your sending domain and create a dedicated SMTP login for Sendwerk.
+The mail administration page offers a copyable SMTP template with
+`smtp.werkmail.eu`, port `587` and required STARTTLS. Port `465` with implicit TLS
+is also supported. Fill in the credentials and verified sender on the server,
+restart Sendwerk and run the connection and delivery tests. No credentials are
+sent to the browser. Werkmail's sending permissions also apply to newsletters.
+
+### Other SMTP providers
+
 Existing SENDWERK_SMTP_* settings continue to work. A typical authenticated
 submission configuration:
 

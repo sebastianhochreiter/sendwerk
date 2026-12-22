@@ -1381,6 +1381,10 @@ async fn mail_diagnostics_are_admin_only_rate_limited_and_use_the_configured_rel
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("mail-admin@example.org"));
     assert!(page.contains("Resend") && page.contains("Brevo"));
+    assert!(page.contains("https://werkmail.eu/join"));
+    assert!(page.contains("https://werkmail.eu/start"));
+    assert!(page.contains("SENDWERK_SMTP_HOST=smtp.werkmail.eu"));
+    assert!(page.contains("id=\"copy-werkmail\""));
     assert!(!page.contains(&secret));
     assert_eq!(
         site.json("/admin/mail/test", json!({"kind":"invalid"}), &admin)

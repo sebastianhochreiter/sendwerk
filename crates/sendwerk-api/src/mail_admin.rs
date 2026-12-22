@@ -61,6 +61,17 @@ pub(crate) async fn page(
 <button type="button" data-kind="newsletter">{newsletter}</button>
 </div><p role="status" id="mail-result" aria-live="polite"></p></div>
 <div class="card"><h2>{setup}</h2><p>{setup_note}</p>
+<h3>{werkmail_title}</h3><p>{werkmail_note}</p>
+<p><a href="https://werkmail.eu/join" target="_blank" rel="noopener noreferrer">{werkmail_signup}</a> · <a href="https://werkmail.eu/start" target="_blank" rel="noopener noreferrer">{werkmail_wizard}</a></p>
+<pre id="werkmail-config">SENDWERK_MAIL_TRANSPORT=smtp
+SENDWERK_SMTP_HOST=smtp.werkmail.eu
+SENDWERK_SMTP_PORT=587
+SENDWERK_SMTP_TLS=starttls
+SENDWERK_SMTP_USER=...
+SENDWERK_SMTP_PASS=...
+SENDWERK_MAIL_FROM=sender@example.org</pre>
+<button type="button" id="copy-werkmail">{copy_config}</button><p id="copy-result" role="status" aria-live="polite"></p>
+<p>{werkmail_steps}</p>
 <h3>SMTP (STARTTLS)</h3><pre>SENDWERK_MAIL_TRANSPORT=smtp
 SENDWERK_SMTP_HOST=smtp.example.org
 SENDWERK_SMTP_PORT=587
@@ -97,6 +108,18 @@ SENDWERK_MAIL_FROM=sender@example.org</pre>
             "Hinterlegen Sie die Werte in der Server-Umgebung oder Docker-Secrets-Konfiguration. Passwörter und API-Schlüssel werden hier nie angezeigt.",
             "Set these values in the server environment or container secret configuration. Passwords and API keys are never displayed here."
         ),
+        werkmail_title = choose("Empfehlung: Werkmail", "Recommended: Werkmail"),
+        werkmail_note = choose(
+            "Werkmail.eu ist eine sichere europäische Mail-Infrastruktur mit verschlüsselter SMTP-Anbindung. Ideal für Transfermails und Zugangscodes.",
+            "Werkmail.eu is secure European email infrastructure with encrypted SMTP submission, ideal for transfer emails and access codes."
+        ),
+        werkmail_signup = choose("Werkmail-Konto erstellen", "Create a Werkmail account"),
+        werkmail_wizard = choose("Einrichtungswizard öffnen", "Open setup wizard"),
+        copy_config = choose("SMTP-Vorlage kopieren", "Copy SMTP template"),
+        werkmail_steps = choose(
+            "Im Wizard die Absenderdomain bestätigen und einen eigenen SMTP-Zugang für Sendwerk erstellen. Vorlage in die Serverkonfiguration übernehmen, Zugangsdaten und Absender ergänzen, Sendwerk neu starten und oben testen. Für Newsletter gelten die Versandfreigaben von Werkmail.",
+            "Verify the sender domain in the wizard and create a dedicated SMTP login for Sendwerk. Copy the template into your server configuration, enter credentials and sender, restart Sendwerk and test above. Newsletters are subject to Werkmail's sending permissions."
+        ),
         api_note = choose(
             "Für Brevo: brevo statt resend wählen. Verwenden Sie eine beim Anbieter bestätigte Absenderadresse.",
             "For Brevo, select brevo instead of resend. Use a provider-verified sender address."
@@ -110,6 +133,13 @@ SENDWERK_MAIL_FROM=sender@example.org</pre>
 const buttons = [...document.querySelectorAll('button[data-kind]')];
 const result = document.querySelector('#mail-result');
 const en = document.documentElement.lang === 'en';
+document.querySelector('#copy-werkmail').addEventListener('click', async () => {
+  const result = document.querySelector('#copy-result');
+  try {
+    await navigator.clipboard.writeText(document.querySelector('#werkmail-config').textContent);
+    result.textContent = en ? 'Template copied' : 'Vorlage kopiert';
+  } catch { result.textContent = en ? 'Select and copy the template manually.' : 'Vorlage bitte manuell markieren und kopieren.'; }
+});
 for (const button of buttons) button.addEventListener('click', async () => {
   buttons.forEach(b => b.disabled = true);
   result.textContent = en ? 'Testing…' : 'Test läuft…';

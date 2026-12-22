@@ -21,6 +21,10 @@ minimal build. Use standard GitHub-hosted runners and keep artifacts short-lived
   Fail only if every pair shows a throughput loss above 25%, or a memory
   increase above 25% **and** 8 MiB. Keep the 8 MiB full and 5 MiB minimal size
   caps, plus a full-binary regression guard (max 64 KiB or 1%).
+  PR #90 alone, against the original main base `0bc4775`, has an approved
+  one-time full-binary ceiling of 8,020,000 bytes for the new features. All
+  subsequent PRs use the normal relative guard; absolute and performance caps
+  are unchanged.
 - **release**: scan both locally loaded native runtime images before either is
   pushed; only publish the tested images. Trivy blocks fixable high/critical
   findings. Review unfixed findings separately and update the underlying base

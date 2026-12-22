@@ -232,6 +232,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           SENDWERK_BENCH_MIB: "8"
           SENDWERK_BENCH_CLIENTS: "10,50,100"
         run: |
