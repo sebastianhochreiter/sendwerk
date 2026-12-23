@@ -120,7 +120,7 @@ one of them asks for these in its own words:
 
 | what they ask | value |
 | --- | --- |
-| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.10.1` |
+| image | `ghcr.io/sebastianhochreiter/sendwerk:v0.11.0` |
 | port | `8080` (HTTP inside the container) |
 | volume, mount path | `/data`, any size from 5 GB, or 1 GB with chunks in a bucket |
 | health check path | `/status` |
@@ -156,7 +156,7 @@ library and no Rust:
 ```bash
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
-ls -l target/x86_64-unknown-linux-musl/release/sendwerk   # about 7.42 MiB
+ls -l target/x86_64-unknown-linux-musl/release/sendwerk   # about 7.65 MiB
 ```
 
 On a Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS use
