@@ -447,28 +447,32 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             }
         }
         if protected_entries >= MAX_AUDIT - GLOBAL_AUDIT_RESERVE {
-            let own = if security {
-                index
-                    .range((organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX))?
-                    .next()
-                    .transpose()?
-                    .map(|(key, _)| key.value().1)
-            } else {
-                None
-            };
-            // An organization's rows can all be evicted by other organizations.
-            // A revocation must still be admissible, so fall back to the oldest
-            // retained organization row when its own partition is empty.
+            let own = index
+                .range((organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX))?
+                .next()
+                .transpose()?
+                .map(|(key, _)| key.value().1);
+            // Ordinary organization events never evict another organization's
+            // evidence; at the global ceiling they shrink their own partition or
+            // are refused. A revocation remains admissible: if its organization
+            // has no row left (for example after purges), it replaces the oldest
+            // retained organization row.
             let candidate = match own {
                 Some(stamp) => Some(stamp),
-                None => index
+                None if security => index
                     .range((RETAINED_AUDIT, 0)..=(RETAINED_AUDIT, u64::MAX))?
                     .next()
                     .transpose()?
                     .map(|(key, _)| key.value().1),
+                None => None,
             };
-            let stamp =
-                candidate.ok_or_else(|| DbError::Backend("audit index is inconsistent".into()))?;
+            let stamp = match candidate {
+                Some(stamp) => stamp,
+                None if security => {
+                    return Err(DbError::Backend("audit index is inconsistent".into()));
+                }
+                None => return Err(DbError::Backend("audit capacity reached".into())),
+            };
             let removed = table
                 .remove(stamp)?
                 .map(|value| serde_json::from_str::<AuditEntry>(value.value()))
@@ -1012,13 +1016,6 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let store = Store::open(&path).unwrap();
-        let mut a = Transfer::new(Validity::default(), DownloadPolicy::default());
-        a.set_organization(Some(sendwerk_core::TransferOrganization {
-            organization_id: "a".into(),
-            team_id: None,
-        }));
-        store.insert(&a).unwrap();
-        let id_a = a.id().to_string();
         let event = |transfer_id: &str, kind: &str| AuditEntry {
             at: 1,
             transfer_id: transfer_id.to_string(),
@@ -1028,9 +1025,28 @@ mod tests {
             file_name: None,
             detail: None,
         };
+        // Organization a has two transfers; purging the first removes its only
+        // audit row while the second transfer (and its organization) stays.
+        let mut a_old = Transfer::new(Validity::default(), DownloadPolicy::default());
+        a_old.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "a".into(),
+            team_id: None,
+        }));
+        store.insert(&a_old).unwrap();
+        let id_old = a_old.id().to_string();
         store
-            .record_audit(&event(&id_a, "transfer.created"))
+            .record_audit(&event(&id_old, "transfer.created"))
             .unwrap();
+        let mut a = Transfer::new(Validity::default(), DownloadPolicy::default());
+        a.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "a".into(),
+            team_id: None,
+        }));
+        store.insert(&a).unwrap();
+        let id_a = a.id().to_string();
+        store.purge(a_old.id()).unwrap();
+        assert!(store.audit_for(&id_a).unwrap().is_empty());
+        // Organization b fills the retained audit ceiling using two transfers.
         let mut b_transfers = Vec::new();
         for _ in 0..2 {
             let mut b = Transfer::new(Validity::default(), DownloadPolicy::default());
@@ -1049,19 +1065,8 @@ mod tests {
                 ))
                 .unwrap();
         }
-        // A plain event in a third organization evicts the oldest retained row,
-        // which is the only row of organization a.
-        let mut c = Transfer::new(Validity::default(), DownloadPolicy::default());
-        c.set_organization(Some(sendwerk_core::TransferOrganization {
-            organization_id: "c".into(),
-            team_id: None,
-        }));
-        store.insert(&c).unwrap();
-        let id_c = c.id().to_string();
-        store
-            .record_audit(&event(&id_c, "transfer.created"))
-            .unwrap();
-        assert!(store.audit_for(&id_a).unwrap().is_empty());
+        // Organization a has no partition left; the revocation is still admitted
+        // by replacing the oldest retained organization row.
         store
             .record_audit(&event(&id_a, "recipient.revoked"))
             .unwrap();
