@@ -447,18 +447,25 @@ fn write_audit(write: &redb::WriteTransaction, entry: &AuditEntry) -> Result<(),
             }
         }
         if protected_entries >= MAX_AUDIT - GLOBAL_AUDIT_RESERVE {
-            let candidate = if security {
+            let own = if security {
                 index
                     .range((organization_key.as_str(), 0)..=(organization_key.as_str(), u64::MAX))?
                     .next()
                     .transpose()?
                     .map(|(key, _)| key.value().1)
             } else {
-                index
+                None
+            };
+            // An organization's rows can all be evicted by other organizations.
+            // A revocation must still be admissible, so fall back to the oldest
+            // retained organization row when its own partition is empty.
+            let candidate = match own {
+                Some(stamp) => Some(stamp),
+                None => index
                     .range((RETAINED_AUDIT, 0)..=(RETAINED_AUDIT, u64::MAX))?
                     .next()
                     .transpose()?
-                    .map(|(key, _)| key.value().1)
+                    .map(|(key, _)| key.value().1),
             };
             let stamp =
                 candidate.ok_or_else(|| DbError::Backend("audit index is inconsistent".into()))?;
@@ -996,6 +1003,69 @@ mod tests {
 
     fn path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("sendwerk-db-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn revocation_is_admitted_after_its_organization_audit_was_evicted() {
+        let path = std::env::temp_dir().join(format!(
+            "sendwerk-empty-org-audit-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).unwrap();
+        let mut a = Transfer::new(Validity::default(), DownloadPolicy::default());
+        a.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "a".into(),
+            team_id: None,
+        }));
+        store.insert(&a).unwrap();
+        let id_a = a.id().to_string();
+        let event = |transfer_id: &str, kind: &str| AuditEntry {
+            at: 1,
+            transfer_id: transfer_id.to_string(),
+            kind: kind.into(),
+            actor: "member".into(),
+            file_id: None,
+            file_name: None,
+            detail: None,
+        };
+        store
+            .record_audit(&event(&id_a, "transfer.created"))
+            .unwrap();
+        let mut b = Transfer::new(Validity::default(), DownloadPolicy::default());
+        b.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "b".into(),
+            team_id: None,
+        }));
+        store.insert(&b).unwrap();
+        for _ in 0..MAX_RETAINED_AUDIT_PER_ORGANIZATION {
+            store
+                .record_audit(&event(&b.id().to_string(), "recipient.revoked"))
+                .unwrap();
+        }
+        // A plain event in a third organization evicts the oldest retained row,
+        // which is the only row of organization a.
+        let mut c = Transfer::new(Validity::default(), DownloadPolicy::default());
+        c.set_organization(Some(sendwerk_core::TransferOrganization {
+            organization_id: "c".into(),
+            team_id: None,
+        }));
+        store.insert(&c).unwrap();
+        store
+            .record_audit(&event(&c.id().to_string(), "transfer.created"))
+            .unwrap();
+        assert!(store.audit_for(&id_a).unwrap().is_empty());
+        store
+            .record_audit(&event(&id_a, "recipient.revoked"))
+            .unwrap();
+        assert!(
+            store
+                .audit_for(&id_a)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.kind == "recipient.revoked")
+        );
+        drop(store);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

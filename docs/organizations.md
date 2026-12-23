@@ -50,7 +50,9 @@ an ordinary organization event replaces the oldest retained organization row;
 a recipient revocation replaces a row only inside its own organization. The
 per-transfer and per-organization limits still reject ordinary audited changes
 atomically instead of filling the database without bound. A recipient
-revocation remains admissible and records the latest security decision.
+revocation replaces the oldest row inside its own organization, or the oldest
+retained organization row when that organization has none left, so it remains
+admissible and records the latest security decision.
 Repeating an unchanged grant limit or revocation does not append another audit
 row.
 
