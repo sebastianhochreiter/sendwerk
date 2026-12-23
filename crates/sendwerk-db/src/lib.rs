@@ -1039,7 +1039,7 @@ mod tests {
         store.insert(&b).unwrap();
         for _ in 0..MAX_RETAINED_AUDIT_PER_ORGANIZATION {
             store
-                .record_audit(&event(&b.id().to_string(), "recipient.revoked"))
+                .record_audit(&event(b.id().as_ref(), "recipient.revoked"))
                 .unwrap();
         }
         // A plain event in a third organization evicts the oldest retained row,
@@ -1051,7 +1051,7 @@ mod tests {
         }));
         store.insert(&c).unwrap();
         store
-            .record_audit(&event(&c.id().to_string(), "transfer.created"))
+            .record_audit(&event(c.id().as_ref(), "transfer.created"))
             .unwrap();
         assert!(store.audit_for(&id_a).unwrap().is_empty());
         store
