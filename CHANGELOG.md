@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- SMTP STARTTLS, implicit TLS and relay support, Resend/Brevo HTTP APIs, and admin mail connection and delivery tests.
+
+- Organization and team shared transfers with owner/admin/member/viewer roles.
+- Durable signed webhook outbox with exponential retries, stable event IDs and manual dead-letter requeue.
+- Per-organization retention for transfer lifetime, incomplete uploads, receipts and audit metadata.
+
 ## 0.10.1 (2026-12-20)
 
 Audit entries commit with the action they describe, and audit exports report read errors instead of returning an empty history.

@@ -4,6 +4,25 @@ One host, one binary, one directory. This is the path that takes ten minutes,
 written for Debian or Ubuntu. Everything here has been run on a real host, not
 copied from a template.
 
+## Mail integration
+
+See [mail setup and diagnostics](docs/mail.md) for SMTP, Resend and Brevo.
+The administration page at `/admin/mail` checks the active configuration and
+sends clearly marked test messages to the current administrator only.
+
+## Organization and webhook database upgrade
+
+See [organizations, retention and webhook operations](docs/organizations.md) for
+configuration, roles, delivery guarantees and admin API usage.
+
+Back up the redb file and file storage together before installing this version.
+New organization and webhook tables are created automatically; existing personal
+transfers retain their behavior. Do not downgrade to a binary without
+organization support after creating organization transfers: it cannot enforce
+these membership restrictions. Restore the matching backup if a rollback is
+necessary. Keep the configured webhook URL and secret stable during upgrades;
+the outbox survives restarts and uses the active configuration.
+
 ## Upgrading to 0.9.1
 
 Back up the redb file and chunks together before upgrading. Keep the existing
@@ -296,10 +315,21 @@ import, with a checked backup before it.
 ## Automatic updates
 
 `deploy/sendwerk-update.sh` pulls the newest GitHub release, verifies the
-published `.sha256`, installs the binary, restarts the service and puts the
-previous binary back when `/status` does not answer `"status":"ok"` within ten
-seconds. The release job publishes assets on every tag, so no configuration
-change is needed on the host.
+published `.sha256`, drains and stops the running service, saves the previous
+binary, installs the new one and starts it behind a persistent maintenance
+marker. The new process rejects every request except `/status` and pauses the
+webhook worker and housekeeping until the health check succeeds. Stopping the
+old process before the backup and swap ensures that no request is acknowledged
+between those steps. When `/status` does not answer `"status":"ok"` within ten
+seconds, the service remains gated instead of performing a binary-only
+rollback: a previous
+binary cannot safely interpret data written by a newer organization-aware
+release. The drop-in and `/var/lib/sendwerk-update/sendwerk.maintenance` marker
+survive a reboot, and a repeated updater run rechecks a gated installation even
+when the binary checksum is already current. On failure, repair the new version or
+restore a matching binary and data backup before removing the marker.
+The release job publishes assets on every tag, so no configuration change is
+needed on the host.
 
 Install it once (the defaults target `/opt/sendwerk/sendwerk`, unit `sendwerk`
 and `http://127.0.0.1:8093/status`; override with `Environment=` lines for a
@@ -317,7 +347,7 @@ journalctl -u sendwerk-update.service -n 20
 
 The timer runs daily at 05:30 with up to fifteen minutes of jitter, and five
 minutes after boot. The previous binary stays as `sendwerk.prev` beside the
-running one.
+running one for a manual rollback with the matching data backup.
 
 ### Minimal Linux binary
 

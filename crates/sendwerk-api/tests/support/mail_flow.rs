@@ -4,6 +4,7 @@ use sendwerk_core::Transfer;
 
 pub(super) fn config() -> MailerConfig {
     MailerConfig {
+        backend: crate::mail::MailBackend::Smtp(crate::mail::SmtpSecurity::Auto),
         host: "127.0.0.1".into(),
         port: 587,
         username: "u".into(),

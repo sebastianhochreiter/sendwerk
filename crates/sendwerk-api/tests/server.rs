@@ -142,7 +142,9 @@ async fn webhook_is_signed_over_the_actual_body_sent_by_the_server() {
     use axum::{Router, body::Bytes, extract::State, http::HeaderMap, routing::post};
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::unbounded_channel;
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
     let dir =
         Scratch(std::env::temp_dir().join(format!("sendwerk-webhook-{}", uuid::Uuid::new_v4())));
     let (sender, mut receiver) = unbounded_channel();
@@ -150,8 +152,13 @@ async fn webhook_is_signed_over_the_actual_body_sent_by_the_server() {
         State(sender): State<tokio::sync::mpsc::UnboundedSender<(HeaderMap, Bytes)>>,
         headers: HeaderMap,
         body: Bytes,
-    ) {
+    ) -> axum::http::StatusCode {
         sender.send((headers, body)).unwrap();
+        if ATTEMPTS.fetch_add(1, Ordering::SeqCst) == 0 {
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            axum::http::StatusCode::OK
+        }
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hook = format!("http://{}/hook", listener.local_addr().unwrap());
@@ -161,17 +168,15 @@ async fn webhook_is_signed_over_the_actual_body_sent_by_the_server() {
     let task = tokio::spawn(async move {
         axum::serve(listener, webhook).await.unwrap();
     });
-    let server = Server::start(
-        &dir.0,
-        &[
-            ("SENDWERK_AUTH_REQUIRED", "0"),
-            ("SENDWERK_WEBHOOK_URL", &hook),
-            ("SENDWERK_WEBHOOK_SECRET", "fixture-secret"),
-            ("SENDWERK_NEWS_ORIGINS", "https://allowed.example"),
-            ("NO_PROXY", "127.0.0.1"),
-            ("no_proxy", "127.0.0.1"),
-        ],
-    );
+    let config = [
+        ("SENDWERK_AUTH_REQUIRED", "0"),
+        ("SENDWERK_WEBHOOK_URL", &hook),
+        ("SENDWERK_WEBHOOK_SECRET", "fixture-secret"),
+        ("SENDWERK_NEWS_ORIGINS", "https://allowed.example"),
+        ("NO_PROXY", "127.0.0.1"),
+        ("no_proxy", "127.0.0.1"),
+    ];
+    let server = Server::start(&dir.0, &config);
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -236,9 +241,38 @@ async fn webhook_is_signed_over_the_actual_body_sent_by_the_server() {
     assert_eq!(headers["user-agent"], "sendwerk-webhook/1");
     let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["event"], "transfer.created");
+    assert_eq!(payload["id"], transfer["id"]);
     assert!(payload["sent_at"].is_i64());
     assert_eq!(transfer["state"], "uploading");
+    assert_eq!(
+        headers["x-sendwerk-event-id"].to_str().unwrap(),
+        payload["event_id"].as_str().unwrap()
+    );
     server.stop();
+    let restarted = Server::start(&dir.0, &config);
+    let (retry_headers, retry_body) =
+        tokio::time::timeout(Duration::from_secs(10), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(retry_body, body);
+    assert_eq!(
+        retry_headers["x-sendwerk-event-id"],
+        headers["x-sendwerk-event-id"]
+    );
+    assert_eq!(
+        retry_headers["x-sendwerk-signature"],
+        headers["x-sendwerk-signature"]
+    );
+    // The successful retry is acknowledged; the following restart will not redeliver it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    restarted.stop();
+    let db = sendwerk_db::Store::open(dir.0.join("transfers.db")).unwrap();
+    assert!(
+        db.webhook_deliveries(i64::MAX, 10, true)
+            .unwrap()
+            .is_empty()
+    );
     task.abort();
 }
 

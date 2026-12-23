@@ -273,6 +273,11 @@ impl FileEntry {
         self.received.len() as u64 == self.grid.chunk_count()
     }
 
+    #[must_use]
+    pub fn has_chunk(&self, index: u64) -> bool {
+        self.received.contains(&index)
+    }
+
     /// Chunk indices that have not arrived yet, in order.
     #[must_use]
     pub fn missing(&self) -> Vec<u64> {
@@ -351,6 +356,9 @@ pub struct Transfer {
     /// The signed handover receipt, as the JSON envelope that is served and can
     /// be verified without this server.
     receipt: Option<String>,
+    organization: Option<crate::TransferOrganization>,
+    retention: Option<crate::Retention>,
+    contents_deleted: bool,
 }
 
 impl Transfer {
@@ -383,6 +391,9 @@ impl Transfer {
             grants: Vec::new(),
             profile: None,
             receipt: None,
+            organization: None,
+            retention: None,
+            contents_deleted: false,
         }
     }
 
@@ -440,10 +451,40 @@ impl Transfer {
             grants: Vec::new(),
             profile: None,
             receipt: None,
+            organization: None,
+            retention: None,
+            contents_deleted: false,
         }
     }
 
     /// Per-recipient links of this transfer.
+    pub fn organization(&self) -> Option<&crate::TransferOrganization> {
+        self.organization.as_ref()
+    }
+
+    pub fn set_organization(&mut self, organization: Option<crate::TransferOrganization>) {
+        self.organization = organization;
+    }
+
+    pub fn retention(&self) -> Option<crate::Retention> {
+        self.retention
+    }
+
+    pub fn set_retention(&mut self, retention: Option<crate::Retention>) {
+        self.retention = retention;
+    }
+
+    /// Retained metadata no longer reserves storage after confirmed chunk removal.
+    pub fn contents_deleted(&self) -> bool {
+        self.contents_deleted
+    }
+
+    pub fn mark_contents_deleted(&mut self) {
+        if matches!(self.state, TransferState::Closed | TransferState::Expired) {
+            self.contents_deleted = true;
+        }
+    }
+
     #[must_use]
     pub fn grants(&self) -> &[RecipientGrant] {
         &self.grants
@@ -834,7 +875,10 @@ impl Transfer {
         }
         let base = self.expires_at();
         let wanted = base + Duration::days(i64::from(days));
-        let ceiling = now + Duration::days(i64::from(MAX_DAYS_VALID));
+        let ceiling = match self.retention {
+            Some(policy) => self.created_at + Duration::days(i64::from(policy.max_transfer_days)),
+            None => now + Duration::days(i64::from(MAX_DAYS_VALID)),
+        };
         let end = wanted.min(ceiling);
         // Whole days from creation, rounded down: the end then never lies past
         // the ceiling. A request that would gain less than a day gains nothing,

@@ -43,12 +43,17 @@ services:
       SENDWERK_STORAGE: /data/chunks
       SENDWERK_DB: /data/transfers.db
       # Mail through your own server, otherwise links go nowhere.
+      # SENDWERK_MAIL_TRANSPORT: smtp
+      # SENDWERK_SMTP_TLS: auto
       # SENDWERK_SMTP_HOST: smtp.example.org
       # SENDWERK_SMTP_PORT: "587"
       # SENDWERK_SMTP_USER: sendwerk
       # SENDWERK_SMTP_PASS: ""
       # SENDWERK_SMTP_FROM: sendwerk@example.org
       # SENDWERK_SMTP_FROM_NAME: Sendwerk
+      # API alternatives: set MAIL_TRANSPORT to resend or brevo.
+      # SENDWERK_MAIL_API_KEY: ""
+      # SENDWERK_MAIL_FROM: sender@example.org
     volumes:
       - sendwerk-data:/data
 

@@ -187,7 +187,16 @@ pub(crate) async fn guard(
     let Ok(Some(transfer)) = state.transfers.get(id) else {
         return ApiError::TransferNotFound.into_response();
     };
-    if transfer.owner() != Some(auth.key.owner.as_str()) {
+    let allowed = if transfer.organization().is_some() {
+        if request.method() == axum::http::Method::GET {
+            crate::organizations::can_read(&state, &auth.user, &transfer)
+        } else {
+            crate::organizations::can_manage(&state, &auth.user, &transfer)
+        }
+    } else {
+        transfer.owner() == Some(auth.key.owner.as_str())
+    };
+    if !allowed {
         return ApiError::Forbidden.into_response();
     }
     if path.starts_with("/download/")

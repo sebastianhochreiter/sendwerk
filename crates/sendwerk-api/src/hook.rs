@@ -1,11 +1,10 @@
 //! Ein Haken nach draussen, damit n8n und Zapier mitreden koennen.
 //!
 //! Ein POST mit JSON, signiert mit HMAC-SHA256, damit die Gegenseite weiss, dass
-//! er von hier kommt. Kein Warteschlange, keine Wiederholung: ein verlorener
-//! Haken ist ein verlorener Haken, und wer mehr braucht, baut sich das hinter
-//! dem Empfaenger. Was nicht ankommt, steht im Log.
+//! er von hier kommt. Die persistente Outbox wiederholt fehlgeschlagene Zustellungen.
 
 use hmac::{Hmac, KeyInit, Mac};
+#[cfg(test)]
 use serde_json::json;
 use sha2::Sha256;
 use std::sync::OnceLock;
@@ -50,57 +49,139 @@ fn signature(secret: &str, body: &str) -> String {
     out
 }
 
-/// Schickt ein Ereignis. Kein `await` fuer den Aufrufer, die Antwort wartet
-/// nicht auf einen fremden Server.
-pub fn send(event: &str, mut payload: serde_json::Value) {
-    let Some(hook) = hook() else {
-        return;
-    };
-    if let Some(map) = payload.as_object_mut() {
-        map.insert("event".into(), json!(event));
-        map.insert(
-            "sent_at".into(),
-            json!(time::OffsetDateTime::now_utc().unix_timestamp()),
-        );
+/// Enable the outbox for this database before constructing the router.
+pub fn configure(db: &sendwerk_db::Store) {
+    if hook().is_some() {
+        db.enable_webhooks();
     }
-    let body = payload.to_string();
-    let url = hook.url.clone();
-    let event = event.to_string();
-    let signature = hook
-        .secret
-        .as_deref()
-        .map(|secret| signature(secret, &body));
+}
 
-    tokio::spawn(async move {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(8))
-            // A signed body must not be sent on to another host that a 307 or
-            // 308 names.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::warn!(%error, "webhook client could not be built");
-                return;
+fn maintenance_active(file: Option<&std::path::PathBuf>) -> bool {
+    file.is_some_and(|path| path.exists())
+}
+
+/// At-least-once delivery: a crash after a successful POST and before ack can
+/// repeat the same event_id, so consumers must deduplicate that ID.
+pub fn spawn(
+    db: std::sync::Arc<sendwerk_db::Store>,
+    maintenance_file: Option<std::path::PathBuf>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let hook = hook()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    Some(tokio::spawn(async move {
+        loop {
+            if maintenance_active(maintenance_file.as_ref()) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
             }
-        };
-        let mut request = client
-            .post(&url)
-            .header("content-type", "application/json")
-            .header("user-agent", "sendwerk-webhook/1")
-            .body(body);
-        if let Some(signature) = signature {
-            request = request.header("x-sendwerk-signature", signature);
-        }
-        match request.send().await {
-            Ok(response) if !response.status().is_success() => {
-                tracing::warn!(status = %response.status(), event, "webhook was not accepted");
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            match db.webhook_deliveries(now, 32, false) {
+                Ok(deliveries) => {
+                    for mut delivery in deliveries {
+                        let mut request = client
+                            .post(&hook.url)
+                            .header("content-type", "application/json")
+                            .header("user-agent", "sendwerk-webhook/1")
+                            .header("x-sendwerk-event-id", &delivery.id)
+                            .body(delivery.body.clone());
+                        if let Some(secret) = &hook.secret {
+                            request = request
+                                .header("x-sendwerk-signature", signature(secret, &delivery.body));
+                        }
+                        let response = request.send().await;
+                        let result = if response.as_ref().is_ok_and(|r| r.status().is_success()) {
+                            db.acknowledge_webhook(&delivery.id)
+                        } else {
+                            delivery.attempts = delivery.attempts.saturating_add(1);
+                            delivery.failed = delivery.attempts >= 12;
+                            delivery.next_at = time::OffsetDateTime::now_utc()
+                                .unix_timestamp()
+                                .saturating_add(retry_delay(delivery.attempts));
+                            tracing::warn!(id = %delivery.id, attempts = delivery.attempts, failed = delivery.failed, "webhook delivery failed");
+                            db.update_webhook(&delivery)
+                        };
+                        if let Err(error) = result {
+                            tracing::warn!(%error, "webhook outbox update failed");
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "webhook outbox read failed"),
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, event, "webhook could not be sent"),
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-    });
+    }))
+}
+
+fn retry_delay(attempt: u16) -> i64 {
+    (2i64.pow(u32::from(attempt.min(12)))).min(3600)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DeliveryQuery {
+    cursor: Option<String>,
+}
+
+pub(crate) async fn list(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    user: crate::auth::CurrentUser,
+    axum::extract::Query(query): axum::extract::Query<DeliveryQuery>,
+) -> Result<axum::Json<serde_json::Value>, crate::ApiError> {
+    let user = user.0.ok_or(crate::ApiError::Unauthorized)?;
+    if !crate::is_admin(&state, &user) {
+        return Err(crate::ApiError::Forbidden);
+    }
+    if let Some(cursor) = &query.cursor
+        && uuid::Uuid::parse_str(cursor)
+            .map(|id| id.to_string())
+            .ok()
+            .as_ref()
+            != Some(cursor)
+    {
+        return Err(crate::ApiError::BadRequest("invalid webhook cursor"));
+    }
+    let (deliveries, next_cursor) = state.db.webhook_page(query.cursor.as_deref())?;
+    Ok(axum::Json(
+        serde_json::json!({"deliveries": deliveries, "next_cursor": next_cursor}),
+    ))
+}
+
+pub(crate) async fn retry(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    user: crate::auth::CurrentUser,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::http::StatusCode, crate::ApiError> {
+    let user = user.0.ok_or(crate::ApiError::Unauthorized)?;
+    if !crate::is_admin(&state, &user) {
+        return Err(crate::ApiError::Forbidden);
+    }
+    if !state
+        .db
+        .retry_webhook(&id, time::OffsetDateTime::now_utc().unix_timestamp())?
+    {
+        return Err(crate::ApiError::BadRequest(
+            "delivery is not in the dead-letter queue",
+        ));
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn discard(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    user: crate::auth::CurrentUser,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::http::StatusCode, crate::ApiError> {
+    let user = user.0.ok_or(crate::ApiError::Unauthorized)?;
+    if !crate::is_admin(&state, &user) {
+        return Err(crate::ApiError::Forbidden);
+    }
+    if !state.db.discard_webhook(&id)? {
+        return Err(crate::ApiError::TransferNotFound);
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -131,5 +212,15 @@ mod tests {
         }
         assert_eq!(payload["event"], "transfer.completed");
         assert_eq!(payload["id"], "abc");
+    }
+
+    #[test]
+    fn maintenance_marker_pauses_delivery() {
+        let marker = std::env::temp_dir().join(format!("sendwerk-hook-{}", uuid::Uuid::new_v4()));
+        assert!(!maintenance_active(None));
+        assert!(!maintenance_active(Some(&marker)));
+        std::fs::write(&marker, b"").unwrap();
+        assert!(maintenance_active(Some(&marker)));
+        std::fs::remove_file(marker).unwrap();
     }
 }
