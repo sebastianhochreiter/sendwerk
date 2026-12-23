@@ -2,8 +2,9 @@
 use crate::mail::*;
 use sendwerk_core::Transfer;
 
-fn config() -> MailerConfig {
+pub(super) fn config() -> MailerConfig {
     MailerConfig {
+        backend: crate::mail::MailBackend::Smtp(crate::mail::SmtpSecurity::Auto),
         host: "127.0.0.1".into(),
         port: 587,
         username: "u".into(),
@@ -16,7 +17,7 @@ fn config() -> MailerConfig {
 
 // Loopback SMTP fixture: exercises actual MIME construction and delivery,
 // not only the text helpers. Timeouts bound failures in the fake relay.
-async fn relay() -> (
+pub(super) async fn relay() -> (
     u16,
     tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
     tokio::task::JoinHandle<()>,
@@ -692,4 +693,84 @@ async fn request_sweep_mails_reminders_and_expiry_exactly_once() {
     server.abort();
     drop(db);
     std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn periodic_sweep_sends_transfer_reminders_and_purges_sessions_once() {
+    use sendwerk_core::{DownloadPolicy, Validity};
+    use sendwerk_db::{Store, TransferRepository, User};
+    use std::{sync::Arc, time::Duration};
+    let (port, mut messages, server) = relay().await;
+    let mut mailer = config();
+    mailer.port = port;
+    let path = std::env::temp_dir().join(format!("sendwerk-reminders-{}", uuid::Uuid::new_v4()));
+    let chunk_path = path.with_extension("chunks");
+    let store = Arc::new(
+        sendwerk_storage::FileSystemChunked::new(&chunk_path)
+            .await
+            .unwrap(),
+    );
+    let db = Arc::new(Store::open(&path).unwrap());
+    let user = User::new("sender@example.org", "Sender", None);
+    db.upsert_user(&user).unwrap();
+    let mut t = Transfer::new(Validity::new(1).unwrap(), DownloadPolicy::new(0));
+    t.set_owner(user.id.clone());
+    t.set_recipients(vec!["receiver@example.org".into()])
+        .unwrap();
+    t.set_lang("en");
+    t.add_file("sample.txt", 0, 4).unwrap();
+    t.complete().unwrap();
+    db.insert(&t).unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    db.create_session("expired-fixture", &user.id, now - 1)
+        .unwrap();
+    db.create_session("valid-fixture", &user.id, now + 3600)
+        .unwrap();
+    let sweep = crate::sweep::spawn(
+        db.clone(),
+        store,
+        Duration::from_millis(50),
+        db.clone(),
+        Some(mailer),
+        "https://example.org".into(),
+        crate::sweep::SweepPolicy {
+            draft_hours: 48,
+            retention_days: 30,
+        },
+    );
+    let mut addresses = Vec::new();
+    for _ in 0..2 {
+        let (to, raw) = tokio::time::timeout(Duration::from_secs(5), messages.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(raw.replace("=\r\n", "").contains(&t.id().to_string()));
+        addresses.push(to);
+    }
+    assert!(
+        addresses
+            .iter()
+            .any(|to| to.contains("receiver@example.org"))
+    );
+    assert!(addresses.iter().any(|to| to.contains("sender@example.org")));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while db.session_user("expired-fixture").unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(db.session_user("valid-fixture").unwrap().is_some());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), messages.recv())
+            .await
+            .is_err(),
+        "a later sweep must not repeat reminders"
+    );
+    sweep.abort();
+    let _ = sweep.await;
+    server.abort();
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(chunk_path).unwrap();
 }

@@ -3,13 +3,13 @@
 //! counts against the issuer's quota; the voucher limits time and uses.
 
 use crate::auth::CurrentUser;
-use crate::{ApiError, AppState, prefix_of, ui};
+use crate::{AppState, prefix_of, ui};
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use sendwerk_core::Voucher;
-use sendwerk_db::{VoucherModifyError, VoucherRepository};
+use sendwerk_db::VoucherRepository;
 use serde::Deserialize;
 use std::collections::HashMap;
 use time::OffsetDateTime;
@@ -58,25 +58,6 @@ pub(crate) fn access_allowed(state: &AppState, headers: &HeaderMap) -> bool {
         .ok()
         .flatten()
         .is_some_and(|voucher| !voucher.closed)
-}
-
-/// Spends one voucher use for a transfer being created. The database does the
-/// check and increment in one write transaction, so two guests cannot both
-/// spend the last use.
-pub(crate) fn consume(
-    state: &AppState,
-    token: &str,
-    transfer_id: &str,
-) -> Result<Voucher, ApiError> {
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    state
-        .db
-        .modify_voucher(token, &mut |voucher| voucher.register_use(now, transfer_id))
-        .map_err(|error| match error {
-            VoucherModifyError::NotFound => ApiError::Forbidden,
-            VoucherModifyError::Rule(_) => ApiError::Forbidden,
-            VoucherModifyError::Db(error) => ApiError::Db(error),
-        })
 }
 
 #[derive(Debug, Deserialize)]

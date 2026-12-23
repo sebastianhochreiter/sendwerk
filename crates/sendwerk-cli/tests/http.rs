@@ -504,3 +504,92 @@ fn receipt_cli_requires_trusted_key_and_distinguishes_tampering() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(msg));
     }
 }
+
+#[test]
+fn upload_refuses_missing_files_and_unusable_server_replies() {
+    let dir = Scratch::new();
+    let path = dir.path().join("a.txt");
+    let missing = dir.path().join("missing.txt");
+    let (base, server) = fixture(vec![]);
+    for raw in [missing.as_path(), dir.path()] {
+        let out = cli(&["--server", &base, "upload", raw.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(raw.to_str().unwrap()));
+    }
+    server.join().unwrap();
+    std::fs::write(&path, b"abc").unwrap();
+    let create = || exchange("POST /rest/transfer", json!({"id":"t","files":[]}));
+    for (steps, want) in [
+        (
+            vec![exchange("POST /rest/transfer", json!({}))],
+            "no transfer id",
+        ),
+        (
+            vec![create(), exchange("POST /rest/transfer/t/file", json!({}))],
+            "no file_id",
+        ),
+        (
+            vec![
+                create(),
+                exchange("POST /rest/transfer/t/file", json!({"file_id":"f"})),
+            ],
+            "no chunk_size",
+        ),
+        (
+            vec![
+                create(),
+                exchange(
+                    "POST /rest/transfer/t/file",
+                    json!({"file_id":"f","chunk_size":4}),
+                ),
+            ],
+            "no chunks",
+        ),
+    ] {
+        let (base, server) = fixture(steps);
+        let out = cli(&[
+            &format!("--server={base}"),
+            "upload",
+            path.to_str().unwrap(),
+        ]);
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(want));
+    }
+}
+
+#[test]
+fn a_download_that_never_progresses_remains_partial() {
+    let dir = Scratch::new();
+    let mut exchanges = vec![exchange(
+        "GET /rest/transfer/t",
+        json!({"files":[{"file_id":"f","name":"example.txt","size":3}]}),
+    )];
+    for _ in 0..6 {
+        exchanges.push(Exchange {
+            request: "GET /download/t/f",
+            status: "200 OK",
+            headers: "",
+            response: String::new(),
+            check: |_, _| {},
+        });
+    }
+    let (base, server) = fixture(exchanges);
+    let out = cli(&[
+        &format!("--server={base}"),
+        "download",
+        "t",
+        "--out",
+        dir.path().to_str().unwrap(),
+    ]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("server sent no more bytes at 0"));
+    assert!(!dir.path().join("example.txt").exists());
+    assert_eq!(
+        std::fs::metadata(dir.path().join("example.txt.part"))
+            .unwrap()
+            .len(),
+        0
+    );
+}

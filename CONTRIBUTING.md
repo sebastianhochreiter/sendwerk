@@ -64,7 +64,7 @@ and the `llvm-tools-preview` Rust component, then run:
 cargo llvm-cov --workspace --all-targets --locked
 ```
 
-The CI floor is 85%. Prefer observable results, failure cases and security
+The CI floor is 90%. Prefer observable results, failure cases and security
 invariants over assertions that only execute a line. Keep new integration tests
 and large test fixtures under `tests/` so their own lines do not inflate the
 application coverage report. Local protocol fixtures bind to loopback and do
