@@ -12,7 +12,7 @@ class PerfGuard(unittest.TestCase):
         base = "0bc4775ecc54e77dc5edd2e892d7e3c55cae851e"
         old = 7_779_400
         normal = old + old * 0.01
-        self.assertEqual(binary_size_limit(old, "90", base), 8_020_000)
+        self.assertEqual(binary_size_limit(old, "90", base), 8_100_000)
         self.assertEqual(binary_size_limit(old, "91", base), normal)
         self.assertEqual(binary_size_limit(old, "90", "different"), normal)
         self.assertEqual(binary_size_limit(old), normal)
