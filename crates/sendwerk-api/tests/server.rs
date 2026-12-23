@@ -276,6 +276,7 @@ async fn demo_configuration_is_applied_and_account_survives_restart() {
         ("SENDWERK_SHUTDOWN_GRACE", "5"),
         ("SENDWERK_TRUST_PROXY", "0"),
     ];
+    let mut first_user_id: Option<String> = None;
     for _ in 0..2 {
         let server = Server::start(&dir.0, &config);
         let response = client
@@ -372,9 +373,17 @@ async fn demo_configuration_is_applied_and_account_survives_restart() {
         assert_eq!(file["chunk_size"], 4);
         assert_eq!(file["chunks"], 2);
         server.stop();
+        let db = sendwerk_db::Store::open(dir.0.join("transfers.db")).unwrap();
+        let users = db.list_users().unwrap();
+        assert_eq!(users.len(), 1);
+        match &first_user_id {
+            Some(first) => assert_eq!(&users[0].id, first, "the account must survive a restart"),
+            None => first_user_id = Some(users[0].id.clone()),
+        }
     }
     let db = sendwerk_db::Store::open(dir.0.join("transfers.db")).unwrap();
     let users = db.list_users().unwrap();
     assert_eq!(users.len(), 1);
     assert!(users[0].admin);
+    assert_eq!(Some(&users[0].id), first_user_id.as_ref());
 }

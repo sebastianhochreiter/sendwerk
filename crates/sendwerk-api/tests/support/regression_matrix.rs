@@ -292,7 +292,8 @@ async fn recipient_pages_obey_lock_expiry_and_download_limit() {
         .unwrap();
     t.receive_chunk(fid, 0).unwrap();
     t.complete().unwrap();
-    t.set_password_hash(Some(auth::hash_async("abcd").await.unwrap()));
+    let password = uuid::Uuid::new_v4().to_string();
+    t.set_password_hash(Some(auth::hash_async(&password).await.unwrap()));
     site.seed(&t);
     let id = t.id();
     let page = format!("/t/{id}/?lang=en");
@@ -312,7 +313,7 @@ async fn recipient_pages_obey_lock_expiry_and_download_limit() {
         .call(
             "POST",
             &format!("/t/{id}/unlock"),
-            "password=abcd",
+            &format!("password={password}"),
             &[
                 ("content-type", "application/x-www-form-urlencoded"),
                 ("x-forwarded-proto", "https"),
@@ -610,6 +611,7 @@ async fn request_uploads_enforce_password_budget_and_preview_lifecycle() {
     use sendwerk_db::RequestRepository;
     let site = Site::new().await;
     let (owner, cookie) = site.user("requester@example.org", false);
+    let password = uuid::Uuid::new_v4().to_string();
     let mut request = sendwerk_core::FileRequest::new(
         "request-id".into(),
         "request-token".into(),
@@ -620,7 +622,7 @@ async fn request_uploads_enforce_password_budget_and_preview_lifecycle() {
         10,
         sendwerk_core::RequestRules {
             total_bytes: 8,
-            password_hash: auth::hash_async("abcd").await.unwrap(),
+            password_hash: auth::hash_async(&password).await.unwrap(),
             ..Default::default()
         },
     )
@@ -638,7 +640,7 @@ async fn request_uploads_enforce_password_budget_and_preview_lifecycle() {
         .call(
             "POST",
             &format!("{base}/unlock"),
-            "password=abcd",
+            &format!("password={password}"),
             &[
                 ("content-type", "application/x-www-form-urlencoded"),
                 ("x-forwarded-proto", "https"),
