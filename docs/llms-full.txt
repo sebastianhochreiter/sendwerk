@@ -50,7 +50,7 @@ one-line installer on Raspberry Pi OS Lite 64-bit.
 
 ## Don't trust us. Check.
 
-Release: Sendwerk 0.10.1 — Audit entries commit with the action they describe, and audit exports report read errors instead of returning an empty history. Linux binaries and containers for amd64 and arm64.
+Release: Sendwerk 0.11.0 — Organizations with roles, a durable signed webhook outbox, per-organization retention and mail relay diagnostics. Linux binaries and containers for amd64 and arm64.
 
 Verify the binary you downloaded against the public GitHub Actions workflow that
 built it. The aarch64 binary has the same checksum and signature files.
