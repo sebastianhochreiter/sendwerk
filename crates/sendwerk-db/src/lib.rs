@@ -1057,8 +1057,9 @@ mod tests {
             team_id: None,
         }));
         store.insert(&c).unwrap();
+        let id_c = c.id().to_string();
         store
-            .record_audit(&event(c.id().as_ref(), "transfer.created"))
+            .record_audit(&event(&id_c, "transfer.created"))
             .unwrap();
         assert!(store.audit_for(&id_a).unwrap().is_empty());
         store
