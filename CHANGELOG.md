@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-23)
+
+Organizations with roles, a durable signed webhook outbox, per-organization retention and mail relay diagnostics.
+
+### Added
 
 - SMTP STARTTLS, implicit TLS and relay support, Resend/Brevo HTTP APIs, and admin mail connection and delivery tests.
 
