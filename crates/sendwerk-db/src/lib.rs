@@ -1031,15 +1031,22 @@ mod tests {
         store
             .record_audit(&event(&id_a, "transfer.created"))
             .unwrap();
-        let mut b = Transfer::new(Validity::default(), DownloadPolicy::default());
-        b.set_organization(Some(sendwerk_core::TransferOrganization {
-            organization_id: "b".into(),
-            team_id: None,
-        }));
-        store.insert(&b).unwrap();
-        for _ in 0..MAX_RETAINED_AUDIT_PER_ORGANIZATION {
+        let mut b_transfers = Vec::new();
+        for _ in 0..2 {
+            let mut b = Transfer::new(Validity::default(), DownloadPolicy::default());
+            b.set_organization(Some(sendwerk_core::TransferOrganization {
+                organization_id: "b".into(),
+                team_id: None,
+            }));
+            store.insert(&b).unwrap();
+            b_transfers.push(b.id().to_string());
+        }
+        for index in 0..MAX_RETAINED_AUDIT_PER_ORGANIZATION {
             store
-                .record_audit(&event(b.id().as_ref(), "recipient.revoked"))
+                .record_audit(&event(
+                    &b_transfers[index % b_transfers.len()],
+                    "recipient.revoked",
+                ))
                 .unwrap();
         }
         // A plain event in a third organization evicts the oldest retained row,
