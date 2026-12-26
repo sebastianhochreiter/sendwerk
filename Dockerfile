@@ -15,7 +15,7 @@
 # that stalled at the same byte, again and again, on the CI runners, whichever
 # registry served it, and this build gates every merge. The slim image has no
 # such layer; musl-tools and pkg-config are installed below anyway.
-FROM public.ecr.aws/docker/library/rust:1.89-slim-bookworm@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0578bba4cfa285bfa37fe6 AS build
+FROM public.ecr.aws/docker/library/rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
 
 # ring assembles C, so the musl target needs a musl C compiler even though the
 # result is a static Rust binary.
